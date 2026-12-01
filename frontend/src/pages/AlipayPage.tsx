@@ -40,6 +40,9 @@ const RECON_LABELS: Record<string, string> = {
   logistics: '物流', salary: '工资外包', refund_in: '退款回流', refund_out: '退款支出',
   internal_transfer: '内部转移', platform_fee: '平台费', platform_deposit: '平台保证金',
   opening: '期初余额', aftersales: '售后',
+  boguan_payment: '博冠货款', refund: '退款', parts: '配件采购',
+  ai_software: 'AI与软件', rent: '房租', sample_development: '样品开发',
+  tax: '税费', deposit: '往来款/押金', pending_review: '待核实', packing: '打包费',
 };
 const RECON_COLOR: Record<string, string> = {
   customer_payment: 'green', factory_payment: 'volcano', promotion: 'purple',

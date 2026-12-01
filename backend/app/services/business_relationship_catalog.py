@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-12-02.2'
+VERSION = '2026-12-02.3'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -30,6 +30,9 @@ NODES = [
     node('finance.verified_parts','逐单核实的采购配件','finance','PartPurchase / PricingSkuCosts.rock_slab','services/verified_parts_cost.py','def verified_rock_cost','仅接已审核岩板纸单逐单已付；单一订单、付款证据、精确SKU与数量一致才替换岩板估算，其余配件仍估算。actual_parts混合归集值不是核实凭据。'),
     node('finance.factory_view','工厂账单分项展示','finance','factory_cost_view / factory_goods_cost / cost_goods','services/order_financials.py','def factory_cost_view','木作+配件+打包；无法拆分旧估算单列；物流安装移到独立列只计一次，原始付款与账单不改写。'),
     node('finance.reconcile_export','月报逐单及导出一致','finance','business-months / per-order-reconcile / export-all','api/reports.py','def _build_reconcile_workbook_all','页面与导出共用逐单口径；工厂账单、物流、安装独立相加；85%基数扣除退款，保护历史人工成本。'),
+    node('finance.mixed_purpose','主力号按用途分类','finance','AlipayFlow.reconciliation_type','services/mixed_account_classification.py','def reclassify','明确用途优先；两端唯一反向才是内部划转。保护人工分类、已核销及已有业务关联；分类本身不新增成本。'),
+    node('finance.flow_review','逐笔财务待核异常','finance','DataException / finance_flow_review','services/finance_review_service.py','def flow_review','原流水金额备注、订单线索及费用归属一并登记；同流水不重复建异常，保留人工处理状态。飞书补充核对表本次已同步，尚未建立自动双向回写。'),
+    node('finance.expense_owner','费用流水唯一引用','finance','alipay_flow_no / payment_account','services/expense_flow_match_service.py','def match_expense_flows','优先排除已被业务账本引用的流水，唯一候选才关联；软件不得因金额相同被配到人工或其他费用。'),
     node('order.history_daily','三个月前订单每日补查','order','historical_orders_daily_v1 / 官方主表与宝贝表','services/historical_order_daily.py','def run_daily','每天正常三报表后独立分段；原导出未知只收取，同日成功不重导；失败不抹掉当天新单成功。'),
     node('order.history_facts','历史主单及子单官方状态','order','Order.status / shop_received_amount / customer_confirmed_date / OrderDetail.line_status','services/historical_order_reconcile.py','def reconcile_in_session','店铺、日期、文件哈希及源时间核对；人工状态与金额保留。historical_audit_v1将已核清的净额/毛额、人工裁定及历史子单归档差异单独记为reviewed；订单身份、状态、金额、物流或官方字段改变即失效，重新核对。'),
     node('order.history_links','历史补查后独立补齐联动','automation','projections: sales_rollup / reconciliation / factory_table / urgent_table','services/historical_order_daily.py','def projections','订单与待联动回执同事务；失败仅补未完联动；工厂仅更新既有行的状态、物流与交期，不创建工厂单，不发图，不出库扣库存，不改人工数量和付款。'),
@@ -174,6 +177,8 @@ def edge(a, b, action, condition, check, path, anchor='', kind='data', evidence=
 
 
 EDGES = [
+    edge('finance.mixed_purpose','finance.flow_review','用途不明逐笔登记待核','主力号待核标签且未被人工关闭','保留原金额；异常不代表新增费用或已完成核销','services/smart_matching_service.py','def run'),
+    edge('finance.mixed_purpose','finance.expense_owner','按用途进入原费用归属','原备注与精确账户可核对','退款易是软件；多个同额候选不猜最近；已引用付款不重复配','services/alipay_flow_router_service.py','def _match_flow'),
     edge('automation.agent','order.history_daily','每日普通拉单后补历史','正常三报表独立收口后','历史失败不影响当天新单；共享浏览器任务互斥','services/agent_ingest_service.py','def _orchestrate_locked'),
     edge('order.history_daily','order.history_facts','校验后更新既有订单','店铺、日期、主子单、哈希一致','不创建不完整订单；未知仅收取原导出','services/historical_order_daily.py','def import_bundle'),
     edge('order.history_facts','order.child','逐子单回填官方状态','宝贝报表精确身份存在','保留人工售后、数量和送达记录','services/historical_order_daily.py','def reconcile_items'),

@@ -52,24 +52,27 @@ def _index_flows_by_amount(flows: list[AlipayFlow]) -> dict[Decimal, list[Alipay
     return idx
 
 
-def _match_flow(amount, when: Optional[date], idx, used: set[str]) -> Optional[AlipayFlow]:
-    """按 |金额| 相等 + 日期最近 (窗口内) 挑一条未用过的流水。"""
-    if amount is None:
+def _match_flow(amount, when: Optional[date], idx, used: set[str], *, account=None,
+                allow_software=False) -> Optional[AlipayFlow]:
+    """Only a unique dated debit can be linked; no nearest-date guess."""
+    if amount is None or when is None or amount <= 0:
         return None
     cands = idx.get(_q2(amount), [])
-    best: Optional[AlipayFlow] = None
-    best_gap = None
+    found = []
+    from app.services.expense_flow_match_service import NON_EXPENSE_TYPES
     for f in cands:
-        if f.transaction_no in used:
+        if (not f.transaction_no or f.transaction_no in used or not f.transaction_time or f.amount >= 0
+                or f.reconciliation_status in {'ignored', 'opening_balance'}
+                or f.reconciliation_type in NON_EXPENSE_TYPES
+                or (account and f.account != account)):
             continue
-        gap = 0
-        if when and f.transaction_time:
-            gap = abs((f.transaction_time.date() - when).days)
-            if gap > _MATCH_WINDOW_DAYS:
-                continue
-        if best is None or (best_gap is not None and gap < best_gap):
-            best, best_gap = f, gap
-    return best
+        from app.services.mixed_account_classification import purpose
+        software = f.reconciliation_type == 'ai_software' or purpose(f) == 'ai_software'
+        if software != allow_software:
+            continue
+        if abs((f.transaction_time.date() - when).days) <= _MATCH_WINDOW_DAYS:
+            found.append(f)
+    return found[0] if len(found) == 1 else None
 
 
 _AFTERSALES_RECON_TYPES = frozenset({
@@ -114,6 +117,8 @@ def create_aftersales_from_flows(db: Session) -> int:
         ).scalars().all()
         if no
     }
+    from app.services.expense_flow_match_service import _referenced_flow_nos
+    existing_flow_nos.update(_referenced_flow_nos(db))
     flows = db.execute(
         select(AlipayFlow).where(
             AlipayFlow.amount < 0,
@@ -124,6 +129,9 @@ def create_aftersales_from_flows(db: Session) -> int:
     locked = field_change_service.human_pks(db, table='alipay_flows', field='reconciliation_type')
     for f in flows:
         if f.transaction_no in existing_flow_nos:
+            continue
+        from app.services.mixed_account_classification import purpose
+        if purpose(f) == 'ai_software':
             continue
         # Personal-account remarks have one audited ledger owner, including pending cases.
         if (f.account == aftersales_payment_link_service.PERSONAL_ACCOUNT
@@ -176,7 +184,8 @@ def match_promotion_flows(db: Session) -> int:
     """15-推广记录: 给缺流水号的推广记录按金额+日期配支付宝流水。"""
     flows = _all_flows(db)
     idx = _index_flows_by_amount(flows)
-    used: set[str] = set()
+    from app.services.expense_flow_match_service import _referenced_flow_nos
+    used = _referenced_flow_nos(db)
     rows = db.execute(
         select(PromotionFlow).where(PromotionFlow.alipay_flow_no.is_(None))
     ).scalars().all()
@@ -195,13 +204,15 @@ def match_daily_operations(db: Session) -> int:
     """16-日常经营: 按金额+日期配流水; 同金额多笔时优先备注/对象有交集的。"""
     flows = _all_flows(db)
     idx = _index_flows_by_amount(flows)
-    used: set[str] = set()
+    from app.services.expense_flow_match_service import _referenced_flow_nos
+    used = _referenced_flow_nos(db)
     rows = db.execute(
         select(DailyOperation).where(DailyOperation.alipay_flow_no.is_(None))
     ).scalars().all()
     n = 0
     for r in rows:
-        f = _match_flow(r.amount, r.record_date, idx, used)
+        f = _match_flow(r.amount, r.record_date, idx, used, account=r.payment_account,
+                        allow_software=r.category == 'AI与软件')
         if f:
             r.alipay_flow_no = f.transaction_no
             used.add(f.transaction_no)
@@ -214,7 +225,8 @@ def match_outsourcing(db: Session) -> int:
     """17-人员外包费用: 按金额+日期配流水 (爱群号等账户支出)。"""
     flows = _all_flows(db)
     idx = _index_flows_by_amount(flows)
-    used: set[str] = set()
+    from app.services.expense_flow_match_service import _referenced_flow_nos
+    used = _referenced_flow_nos(db)
     rows = db.execute(
         select(OutsourcingExpense).where(OutsourcingExpense.alipay_flow_no.is_(None))
     ).scalars().all()

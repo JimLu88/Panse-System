@@ -86,6 +86,12 @@ const CATEGORY_META: Record<CategoryKey, { label: string; color: string; desc: s
 // 每种异常: 归到哪一类 + 友好名称 + 一句话大白话(发生了什么 / 该去哪修)
 type TypeMeta = { category: CategoryKey; label: string; hint: string };
 const TYPE_META: Record<string, TypeMeta> = {
+  finance_flow_review: { category: 'finance', label: '主力号用途及订单成本待核',
+    hint: '逐笔核购买凭证、订单、月份和原已计成本；飞书表补资料后核对，不能把待核当成零，也不能重复加费用。' },
+  coupon_batch_review: { category: 'finance', label: '消费券批次扣费返还待核',
+    hint: '按支付日核对官方规则、确收期限、扣费、退券及返还；核清实际后才冲抵预估。' },
+  finance_order_fee_review: { category: 'finance', label: '消费券流水缺原订单归属',
+    hint: '逐单核原订单及所属年度，不将历史扣款直接重复加到本年费用。' },
   // —— 产品资料问题 ——
   dangling_product_code: { category: 'product', label: '订单的产品编码在产品表里找不到',
     hint: '订单上填的产品编码，在「产品总表」里查不到对应产品。多半是产品还没建档，或编码填错了。请去产品页新建该产品，或修正订单里的编码。' },
