@@ -145,6 +145,7 @@ def _save_auth_notice_open(db: Session, values: set[str]) -> None:
 
 @router.get("/status")
 def status(db: Session = Depends(get_db)):
+    from app.services import historical_order_daily
     hb = web_agent_service.health(db)
     tasks = web_agent_service.list_tasks(db).get("tasks") or [] if hb.get("online") else []
     state = ingest._load_json(db, ingest.KEY_STATE)
@@ -169,6 +170,7 @@ def status(db: Session = Depends(get_db)):
             _freshness(state, ingest.STATE_MAIN_ALIPAY_FLOW, 1),
         ],
         "last_ingest": ingest._load_json(db, ingest.KEY_LAST_INGEST),
+        "historical_orders": historical_order_daily.status(db),
         "orchestration": {**ingest._load_json(db, ingest.KEY_ORCH_STATE),
                           "running": ingest.is_running()},
         "not_ready": [

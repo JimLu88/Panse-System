@@ -54,7 +54,8 @@ def test_gbk_quoted_identity_and_amount():
 
 
 def test_remote_module_is_compilable_without_cli():
-    source = Path(history.__file__).read_text(encoding='utf-8').split('\ndef main():')[0]
+    from app.services import historical_order_reconcile as core
+    source = Path(core.__file__).read_text(encoding='utf-8')
     compile(source, '<remote>', 'exec')
     assert 'def reconcile(' in source
 

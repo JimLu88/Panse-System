@@ -271,7 +271,7 @@ def _ensure_colors(db, token, table, current, expected, day):
             raise RuntimeError("紧急表文字转颜色标签后值不一致，停止同步")
 
 
-def sync_daily(db, rows, *, now=None):
+def sync_daily(db, rows, *, now=None, notify=True):
     if settings.get(db, ENABLED_KEY, env_fallback=False) != "1":
         return {"status": "disabled"}
     if __import__("os").environ.get("PANSE_DISABLE_NOTIFY"):
@@ -280,10 +280,10 @@ def sync_daily(db, rows, *, now=None):
     now = now or datetime.now(_BEIJING)
     day = now.astimezone(_BEIJING).date().isoformat()
     with _lock(db):
-        return _sync(db, rows, day, now.astimezone(_BEIJING).strftime("%Y-%m-%d %H:%M"))
+        return _sync(db, rows, day, now.astimezone(_BEIJING).strftime("%Y-%m-%d %H:%M"), notify=notify)
 
 
-def _sync(db, rows, day, updated_at):
+def _sync(db, rows, day, updated_at, *, notify=True):
     token = settings.get(db, factory.APP_TOKEN_KEY, env_fallback=False) or factory.DEFAULT_APP_TOKEN
     factory_table = settings.get(db, factory.TABLE_ID_KEY, env_fallback=False) or factory.DEFAULT_TABLE_ID
     chat = notify_service.get_alert_chat_id(db)
@@ -333,6 +333,8 @@ def _sync(db, rows, day, updated_at):
     url = f"https://feishu.cn/base/{token}?table={table}"
     state.update(last_date=day, last_count=len(rows), url=url)
     _save(db, state)
+    if not notify:
+        return {"status": "verified", "orders": len(rows), "date": day, "url": url, "table_id": table}
     notice_key = f"urgent_fulfillment_notice:{day}:{table}:{chat}"
     notice = json.loads(settings.get(db, notice_key, env_fallback=False) or "{}")
     if not notice:

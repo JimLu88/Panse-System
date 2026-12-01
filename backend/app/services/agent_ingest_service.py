@@ -3001,6 +3001,16 @@ def _orchestrate_locked(db: Session, *, force: bool = False, quiet: bool = False
     else:
         out["order_sheets"] = {"skipped": "取数未全部成功(有报错/需扫码), 等重新扫码全部成功后再生成下单图"}
 
+    if orders_only or force_orders or "taobao_orders" in plan:
+        # History is independent of today's immutable three-report/password gate.
+        # Run after normal image generation so old orders cannot become new dispatches.
+        try:
+            from app.services import historical_order_daily
+            out["historical_orders"] = historical_order_daily.run_daily(db)
+        except Exception as exc:
+            db.rollback()
+            out["historical_orders"] = {"done": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
+
     out["finished_at"] = datetime.now().isoformat(timespec="seconds")
     _save_json(db, KEY_ORCH_STATE, {**out, "running": False})
     if out.get("manual_request_key"):

@@ -1389,7 +1389,8 @@ def _is_template_demo(record: dict, expected_order_nos: set[str]) -> bool:
 
 
 def _sync_unlocked(db: Session, *, include_images: Optional[bool] = None,
-                   dry_run: bool = False, only_order_nos: set[str] | None = None) -> dict:
+                   dry_run: bool = False, only_order_nos: set[str] | None = None,
+                   existing_only: bool = False) -> dict:
     """单向增量同步系统下单表（只写飞书，绝不把飞书内容回写 ERP）。
 
     成功不发消息；错误由调用方纳入订单自动化告警与重试。
@@ -1593,7 +1594,14 @@ def _sync_unlocked(db: Session, *, include_images: Optional[bool] = None,
                     result["identity_unresolved_count"] = result.get("identity_unresolved_count", 0) + 1
                     result["errors"].append("legacy_identity_unresolved: expected child not synchronized")
                     continue
+            if existing_only and remote is None:
+                result['skipped_missing_remote'] = result.get('skipped_missing_remote', 0) + 1
+                projected_entity_keys.discard(entity_key)
+                continue
             remote_fields = (remote or {}).get("fields") or {}
+            if existing_only:
+                # Historical status reconciliation is not a new production instruction.
+                payload = {k:v for k,v in payload.items() if k in ('订单状态', '物流单号', '交期紧急度', '发货安排', '系统更新时间')}
             proof = row.get('_tracking_clear')
             if proof:
                 from app.services.platform_field_provenance import digest
@@ -1706,6 +1714,10 @@ def _sync_unlocked(db: Session, *, include_images: Optional[bool] = None,
                     result["retired_in_place"] += 1
             elif rec.get("record_id") not in claimed_remote_ids:
                 result["unmatched_preserved"] += 1
+        if existing_only:
+            for change in updates:
+                change['fields'] = {k:v for k,v in change['fields'].items()
+                                    if k in ('订单状态','物流单号','交期紧急度','发货安排','系统更新时间')}
         for change in updates:
             for key in change["fields"]:
                 result["field_changes"][key] = result["field_changes"].get(key, 0) + 1
@@ -1808,7 +1820,7 @@ def _sync_unlocked(db: Session, *, include_images: Optional[bool] = None,
 
 
 def sync(db: Session, *, include_images: Optional[bool] = None,
-         only_order_nos: set[str] | None = None) -> dict:
+         only_order_nos: set[str] | None = None, existing_only: bool = False) -> dict:
     """One writer across timer/order closeout/manual sync; no concurrent replay."""
     if not _SYNC_LOCK.acquire(blocking=False):
         return {"ok": False, "errors": ["factory_sync_busy"], "rows": 0}
@@ -1818,7 +1830,7 @@ def sync(db: Session, *, include_images: Optional[bool] = None,
                                 {"key": _SYNC_ADVISORY_KEY}).scalar()
             if not locked:
                 return {"ok": False, "errors": ["factory_sync_busy"], "rows": 0}
-        return _sync_unlocked(db, include_images=include_images, only_order_nos=only_order_nos)
+        return _sync_unlocked(db, include_images=include_images, only_order_nos=only_order_nos, existing_only=existing_only)
     finally:
         _SYNC_LOCK.release()
 

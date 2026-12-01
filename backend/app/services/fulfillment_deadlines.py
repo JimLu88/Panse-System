@@ -133,7 +133,7 @@ def pending_orders(db, today=None):
     return sorted(rows, key=lambda row: (row["due"] or "9999", row["order_no"]))
 
 
-def refresh_reminder(db):
+def refresh_reminder(db, *, notify=True):
     key = "fulfillment_internal_deadlines"
     rows = pending_orders(db)
     if not rows:
@@ -144,4 +144,4 @@ def refresh_reminder(db):
             title="紧急订单待跟进", body=f"共 {len(rows)} 单\n" + "\n".join(preview),
             related_url="/orders/kanban?view=urgent", context={"rows": rows}, push_notify=False)
     from app.services import urgent_fulfillment_feishu
-    return {"orders": len(rows), "feishu": urgent_fulfillment_feishu.sync_daily(db, rows)}
+    return {"orders": len(rows), "feishu": urgent_fulfillment_feishu.sync_daily(db, rows, notify=notify)}

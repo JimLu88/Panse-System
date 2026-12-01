@@ -84,6 +84,7 @@ export default function WebAgentPage() {
 
   const agent = data?.agent;
   const running = Boolean(data?.orchestration?.running);
+  const history = data?.historical_orders;
   const pendingManual = (data?.orchestration?.pending_manual as { task: string; reason: string }[]) ?? [];
   const noSession = (data?.tasks ?? []).filter((t) => !t.has_session && !t.skip_reason);
 
@@ -137,6 +138,12 @@ export default function WebAgentPage() {
       )}
 
       {/* 待人工卡片 */}
+      {history?.day && (
+        <Alert style={{ marginBottom: 12 }} showIcon
+          type={history.done && !history.held ? 'success' : 'warning'}
+          message={`历史订单每日补查 · ${history.day} · ${history.done ? '补查及联动完成' : '待继续'}`}
+          description={`已完成 ${history.completed}/${history.segments} 段，核对 ${history.orders} 笔主单，更新 ${history.changed} 笔，保留待核对 ${history.held} 项。${history.done ? '' : '已完成部分会保留，下次拉单继续；不影响当天新单推送。'}`} />
+      )}
       {(pendingManual.length > 0 || noSession.length > 0) && (
         <Alert
           type="warning" showIcon style={{ marginBottom: 12 }}

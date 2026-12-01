@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-10-21.2'
+VERSION = '2026-12-02.1'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -27,6 +27,9 @@ def node(id, label, domain, field, path, anchor='', note=''):
 
 
 NODES = [
+    node('order.history_daily','三个月前订单每日补查','order','historical_orders_daily_v1 / 官方主表与宝贝表','services/historical_order_daily.py','def run_daily','每天正常三报表后独立分段；原导出未知只收取，同日成功不重导；失败不抹掉当天新单成功。'),
+    node('order.history_facts','历史主单及子单官方状态','order','Order.status / shop_received_amount / customer_confirmed_date / OrderDetail.line_status','services/historical_order_reconcile.py','def reconcile_in_session','店铺、日期、文件哈希及源时间核对；人工状态与金额保留；已有金额只允许本模块拥有且未被改动的值随新官方快照更新。'),
+    node('order.history_links','历史补查后独立补齐联动','automation','projections: sales_rollup / reconciliation / factory_table / urgent_table','services/historical_order_daily.py','def projections','订单与待联动回执同事务；失败仅补未完联动；工厂仅更新既有行的状态、物流与交期，不创建工厂单，不发图，不出库扣库存，不改人工数量和付款。'),
     node('sync.order_push_command','飞书自主推单指令','sync','message_id / feishu_order_push_active_v1','services/feishu_order_push_service.py','def handle_message','仅可信用户与已配置订单/提醒群；同消息去重，运行或未知不重启；推送状态不执行业务'),
     node('order.linked_topup','实物主单与补差单精确生产关联','order','factory_linked_topup_main:<order_no> / FactoryOrder.same_order_topup','services/factory_linked_topup_service.py','def confirm','沿用已核实账务关系；仅一件主单的定制尺寸及数量证据，事实变化即失效，不改价格或交易备注'),
     {'id':'shipping.batch','label':'官方批量发货表','domain':'shipping',
@@ -168,6 +171,14 @@ def edge(a, b, action, condition, check, path, anchor='', kind='data', evidence=
 
 
 EDGES = [
+    edge('automation.agent','order.history_daily','每日普通拉单后补历史','正常三报表独立收口后','历史失败不影响当天新单；共享浏览器任务互斥','services/agent_ingest_service.py','def _orchestrate_locked'),
+    edge('order.history_daily','order.history_facts','校验后更新既有订单','店铺、日期、主子单、哈希一致','不创建不完整订单；未知仅收取原导出','services/historical_order_daily.py','def import_bundle'),
+    edge('order.history_facts','order.child','逐子单回填官方状态','宝贝报表精确身份存在','保留人工售后、数量和送达记录','services/historical_order_daily.py','def reconcile_items'),
+    edge('order.history_facts','order.history_links','事务保存待联动范围','状态或事实已落库','联动失败单独恢复，不重新导出或下工厂单','services/historical_order_daily.py','def projections'),
+    edge('order.history_links','sync.factory','只刷新已有工厂表行','精确订单过滤及 existing_only','不新建、不发图、不覆盖数量、人工列和顺序','services/factory_dispatch_feishu_service.py','def _sync_unlocked'),
+    edge('order.history_links','feishu.urgent_daily','刷新当日紧急清单','当前订单与精确有效子单','历史退出保留标记；不重复群消息','services/urgent_fulfillment_feishu.py','def sync_daily'),
+    edge('order.history_links','finance.cache','重算变更订单所属日期','成功落库的实际变化日期','旧日期缓存也更新，不只重算昨天','services/historical_order_daily.py','def projections'),
+    edge('order.history_links','automation.alert','重算对账与订单收款异常','官方确认日期及实际收款证据','异常变化不等于资金到账，不改已付账单、退款或流水','services/historical_order_daily.py','def reconcile_payment_alerts'),
     edge('purchase.table_import','purchase.parts','解析并保存采购明细','名称与金额有效；客户明细按日期/供应商/名称/金额/规格/数量/备注和出现次数匹配','同款同价不同客户不得合并；整行金额不按尺寸数量再乘；旧粗键记录不覆盖，跨格式历史记录需单独核对','services/purchase_table_import.py','def import_purchases_table_core'),
     edge('sync.order_push_command','sync.password','补口令续接原手动批次','manual_request_key持久绑定批次，独立订单凭据不被财务编排覆盖','不推断force_orders等于手动；原batch三角色/hash完整性不降级；仅更新同批次推送状态','services/agent_ingest_service.py','def _orchestrate_locked'),
     edge('sync.inbound','sync.order_push_command','识别推送与推送状态','可信消息、用户身份、允许群、完整指令','数量/口令/图片分支不接管；不执行淘宝发货','services/feishu_bot_service.py','def on_message_event'),
@@ -428,6 +439,8 @@ EDGES += [
 ]
 
 FLOWS = [
+    {'id':'historical-orders','name':'每日历史补查 → 主子单状态 → 对账、销售汇总、工厂表、紧急表',
+     'steps':['automation.agent','order.history_daily','order.history_facts','order.child','order.history_links','finance.cache','sync.factory','feishu.urgent_daily','automation.alert']},
     {'id':'customer-feedback','name':'店铺口碑：每周两次 → 中差评/问大家 → 去重判读 → 飞书提醒',
      'steps':['marketing.feedback_read','marketing.feedback_judgment','sync.feedback_receipt']},
     {'id':'campaign-execution','name':'活动报名程序：官方发现 → ERP准备 → Web Agent → 官方对账 → 飞书',

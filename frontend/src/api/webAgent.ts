@@ -31,6 +31,8 @@ export interface WebAgentStatus {
     pending?: number; errors?: number; files?: IngestFile[];
   };
   orchestration: Record<string, unknown> & { running: boolean };
+  historical_orders?: { day?: string; done: boolean; segments: number; completed: number;
+    orders: number; changed: number; held: number; errors: string[]; updated_at?: string };
   not_ready: { item: string; reason: string }[];
   shipping_password?: { configured: boolean; received_at: string | null; hint: string };
 }

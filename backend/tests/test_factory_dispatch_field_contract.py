@@ -72,6 +72,21 @@ def test_partial_shipment_does_not_promote_siblings(db_session):
     assert all(r['物流单号'] is None for r in rows)
 
 
+def test_history_updates_existing_status_without_create_quantity_or_image(db_session,monkeypatch):
+    seed(db_session, ('signed','signed'))
+    records=[{'record_id':'existing','fields':{'订单号':'TEST-PARENT','子订单号':'TEST-LINE-0',
+        '工厂下单号':'100','订单状态':'生产中','订购数量':18,'确认成品数量':18,
+        '工厂下单图':[{'file_token':'keep'}],'系统排序键':'user-order','同事备注':'keep'}}]
+    calls=mock_remote(monkeypatch,records)
+    result=d.sync(db_session,include_images=False,only_order_nos={'TEST-PARENT'},existing_only=True)
+    assert result['ok'] and result['created']==0 and result['updated']==1, result['errors']
+    assert 'create' not in calls
+    assert records[0]['fields']['订单状态']=='已签收'
+    assert records[0]['fields']['订购数量']==18 and records[0]['fields']['确认成品数量']==18
+    assert records[0]['fields']['工厂下单图']==[{'file_token':'keep'}]
+    assert records[0]['fields']['系统排序键']=='user-order' and records[0]['fields']['同事备注']=='keep'
+
+
 def test_partial_refund_keeps_delivered_line(db_session):
     seed(db_session)
     line = db_session.query(OrderDetail).one()
