@@ -101,6 +101,16 @@ def test_socket_override_metadata_not_treated_as_money():
     assert len(parts)==1
 
 
+def test_fixed_socket_shipping_moves_out_of_factory_bill_without_changing_total():
+    o=Order(order_no='fixed-socket',paid_amount=D('100'),remark='追加一个插座',is_refill=False)
+    b=f.physical_cost_breakdown(o)
+    assert b['cap_mode']=='插座追加固定'
+    v=f.factory_cost_view(o,breakdown=b)
+    assert v['parts']==55 and v['product']==55
+    assert v['freight_embedded']==8
+    assert b['final']==63
+
+
 def test_financial_reports_do_not_reprice_mixed_custom_order_by_length(db_session,monkeypatch):
     from app.services import order_cost_service
     o=Order(order_no='mixed-table-cabinet',platform='淘宝',status='signed',

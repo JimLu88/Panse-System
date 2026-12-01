@@ -301,7 +301,7 @@ def physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=True) -> di
             return {"factory_wood": Decimal("0"), "estimate_part": _sock_cost,
                     "packing": Decimal("0"), "precap_total": _sock_cost,
                     "cap_mode": "插座追加固定",
-                    "logistics_component": Decimal("0"), "install_component": Decimal("0"),
+                    "logistics_component": Decimal("8"), "install_component": Decimal("0"),
                     "cap_label": f"备注纯插座+实付100倍数 → 55×{_q}个+运费8, 不吃账单/估值",
                     "final": _sock_cost}
     _al, _el = getattr(o, "actual_logistics", None), getattr(o, "est_logistics", None)
