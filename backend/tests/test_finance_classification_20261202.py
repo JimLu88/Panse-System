@@ -46,6 +46,14 @@ def test_no_two_debits_can_consume_same_transfer_credit(db_session):
     assert not mixed.paired_transfer(db_session, a)
     assert not mixed.paired_transfer(db_session, b)
 
+
+def test_transfer_pair_is_unique_across_all_accounts(db_session):
+    a = flow(db_session, 'three-accounts', -100, account='企业号')
+    flow(db_session, 'three-accounts', -100, account='佳宝号')
+    b = flow(db_session, 'three-accounts', 100)
+    assert not mixed.paired_transfer(db_session, a)
+    assert not mixed.paired_transfer(db_session, b)
+
 def test_software_name_never_creates_customer_refund(db_session):
     from app.models.order import Order
     from app.services.alipay_flow_router_service import create_aftersales_from_flows
