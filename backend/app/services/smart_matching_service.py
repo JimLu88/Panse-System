@@ -147,16 +147,17 @@ def _classify(flow: AlipayFlow, lk: _Lookups, db: Optional[Session] = None) -> O
     if db is not None:
         from app.services import account_registry_service as _reg
         if _reg.is_boguan_account(db, flow.account):
+            if flow.account == '主力号':
+                from app.services.mixed_account_classification import classify
+                return classify(db, flow)
             from app.services import internal_accounts as _ia
             if _ia.is_internal_flow(db, flow):
-                return "internal_transfer"      # 货款户内部挪钱(对方是我方账户主人/内部人员) → 只对账不记账
+                return 'internal_transfer'
             if customer_refund_remark.expense_category(flow):
                 return customer_refund_remark.expense_category(flow)
-            # 混合户: 支出且备注是配件材料(岩板/玻璃/榉木/轨道…) → 不当博冠货款, 留未归类供配件采购归账
-            # (用户 2026-06-29: 爱群号既有博冠货款也有零星配件采购)。货款("X月货款"/博冠)无材料词 → 仍博冠货款。
             if amt < 0 and _is_parts_flow(flow):
                 return None
-            return "boguan_payment"             # 货款户其余流水 → 博冠货款(走 #8 专用对账, 不进通用工厂对账)
+            return 'boguan_payment'
 
     # 段 0: 用户写死的确定性规则, 优先于一切 (理财转移/平台代扣费/保证金)
     if _matches(desc, INTERNAL_TRANSFER_KEYS):
@@ -227,6 +228,9 @@ def reclassify_refund_mislabels(db: Session, *, account: Optional[str] = None) -
     for f in rows:
         if str(f.id) in _locked or f.id in managed:
             continue
+        from app.services.mixed_account_classification import purpose
+        if purpose(f) == 'ai_software':
+            continue
         if f.reconciliation_type not in {'factory_payment', 'boguan_payment', 'other', 'refund', 'aftersales'}:
             continue
         desc = " ".join(filter(None, [f.counterparty, f.remark, f.transaction_type]))
@@ -253,6 +257,9 @@ def reclassify_refund_mislabels(db: Session, *, account: Optional[str] = None) -
 def run(db: Session, *, account: Optional[str] = None) -> MatchResult:
     """扫所有 reconciliation_type 为空的流水, 自动打标."""
     # 每次自动分类前先修复历史误分类，避免旧的 factory_payment 标签永久绕过空值扫描。
+    if account in (None, '主力号'):
+        from app.services.mixed_account_classification import reclassify
+        reclassify(db, account='主力号', apply=True)
     reclassify_refund_mislabels(db, account=account)
     lk = _build_lookups(db)
     stmt = select(AlipayFlow).where(AlipayFlow.reconciliation_type.is_(None))
@@ -266,6 +273,9 @@ def run(db: Session, *, account: Optional[str] = None) -> MatchResult:
             r.reconciliation_type = category
             tagged[category] = tagged.get(category, 0) + 1
     db.flush()
+    if account in (None, '主力号'):
+        from app.services.finance_review_service import register_pending
+        register_pending(db)
     return MatchResult(
         total_scanned=len(rows),
         tagged=tagged,

@@ -34,6 +34,8 @@ from app.services import field_change_service
 
 # 日期窗口缺省 ±N 天; system_settings.expense_match_window_days 可覆盖
 DEFAULT_WINDOW_DAYS = 10
+NON_EXPENSE_TYPES = frozenset({'internal_transfer', 'platform_deposit', 'deposit',
+                               'opening', 'pending_review'})
 
 
 @dataclass
@@ -62,11 +64,19 @@ def _q2(v) -> Decimal:
 def _referenced_flow_nos(db: Session) -> set[str]:
     """已被任何业务表引用的流水号 — 不再当候选, 防一条流水配两笔支出。"""
     out: set[str] = set()
+    from app.models.order import FactoryOrder
+    from app.models.finance import RefillRecord, FactoryReconciliation, PackingPaymentAllocation
+    from app.models.factory_settlement import FactorySettlementPayment
+    from app.models.aftersales_payment import AfterSalesPaymentLink
     for model in (PartPurchase, PromotionFlow, OutsourcingExpense, DailyOperation,
-                  AfterSales, BrandMarketing):
+                  AfterSales, BrandMarketing, FactoryOrder, RefillRecord,
+                  FactoryReconciliation, FactorySettlementPayment):
         for no in db.execute(select(model.alipay_flow_no)).scalars().all():
             if no:
                 out.add(no)
+    for model in (AfterSalesPaymentLink, PackingPaymentAllocation):
+        out.update(db.scalars(select(AlipayFlow.transaction_no).join(
+            model, model.alipay_flow_id == AlipayFlow.id)))
     return out
 
 
@@ -80,18 +90,20 @@ def _expense_flow_index(db: Session, used: set[str]) -> dict[Decimal, list[Alipa
         )
     ).scalars().all()
     for f in flows:
-        if not f.transaction_no or f.transaction_no in used:
+        if (not f.transaction_no or f.transaction_no in used
+                or f.reconciliation_status == 'ignored'
+                or f.reconciliation_type in NON_EXPENSE_TYPES):
             continue
         idx.setdefault(_q2(f.amount), []).append(f)
     return idx
 
 
 def _candidates(idx, used: set[str], amount, when: Optional[date], window: int) -> list[AlipayFlow]:
-    if amount is None or Decimal(str(amount)) <= 0:
+    if amount is None or Decimal(str(amount)) <= 0 or when is None:
         return []
     out = []
     for f in idx.get(_q2(amount), []):
-        if f.transaction_no in used:
+        if f.transaction_no in used or not f.transaction_time:
             continue
         if when and f.transaction_time:
             if abs((f.transaction_time.date() - when).days) > window:
@@ -133,6 +145,11 @@ def match_expense_flows(db: Session, *, actor: Optional[str] = None) -> ExpenseM
             if amount is None or Decimal(str(amount)) <= 0:
                 continue
             cands = _candidates(idx, used, amount, when, window)
+            from app.services.mixed_account_classification import purpose
+            software = src == '日常经营' and r.category == 'AI与软件'
+            cands = [f for f in cands if
+                     (f.reconciliation_type == 'ai_software' or purpose(f) == 'ai_software') == software
+                     and (src != '日常经营' or not r.payment_account or f.account == r.payment_account)]
             label = get_label(r)
             if len(cands) == 1:
                 f = cands[0]

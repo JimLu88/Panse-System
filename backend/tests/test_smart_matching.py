@@ -184,13 +184,13 @@ def test_order_key_normalization():
 # -------- 账户角色闸① (用户 2026-06-29, #1+#2): 货款户/内部户按账户归类, 不被误打 factory_payment --------
 
 def test_boguan_account_flow_not_factory_payment(db_session):
-    """博冠货款户(主力号)流水即便对方名含"工厂" → boguan_payment 而非 factory_payment(根治僵尸复发)。"""
+    """主力号不再凭工厂名兜底货款；无用途证据保留待核。"""
     from app.services import account_registry_service as reg
     reg.invalidate()
     f = _flow(db_session, "GB", -1000, counterparty="某某工厂", account="主力号")
     smart_matching_service.run(db_session)
     db_session.refresh(f)
-    assert f.reconciliation_type == "boguan_payment"
+    assert f.reconciliation_type == "pending_review"
 
 
 def test_boguan_account_parts_remark_left_unclassified(db_session):
@@ -214,7 +214,7 @@ def test_boguan_account_goods_payment_still_boguan(db_session):
 
 
 def test_internal_counterparty_flow_internal_transfer(db_session):
-    """对手方是内部人员(魏佳英)+ 转账 → internal_transfer(只对账不记账)。"""
+    """只有人员姓名而没有资金两端证据，不认定为内部互转。"""
     from app.services import account_registry_service as reg
     reg.invalidate()
     f = _flow(db_session, "GI", -2000, counterparty="魏佳英", account="主力号")
@@ -222,7 +222,7 @@ def test_internal_counterparty_flow_internal_transfer(db_session):
     db_session.flush()
     smart_matching_service.run(db_session)
     db_session.refresh(f)
-    assert f.reconciliation_type == "internal_transfer"
+    assert f.reconciliation_type == "pending_review"
 
 
 def test_revenue_account_customer_payment_unaffected(db_session):

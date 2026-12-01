@@ -1,6 +1,6 @@
 {
-  "version": "2026-12-02.1",
-  "reviewed_at": "2026-12-01T17:09:44.425220+00:00",
+  "version": "2026-12-02.2",
+  "reviewed_at": "2026-12-01T18:27:34.086216+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "540f5f942e1ac76d7fe1355b14a366bf059f7afabf334ad4d4232232055b8e8a",
+    "backend/app/services/business_relationship_catalog.py": "e13007c1b1b3115bec94f17264fcd9e416ce87726bd2fcd4b048d531aa644bba",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -103,10 +103,10 @@
     "backend/app/services/platform_scan_service.py": "f62656f2a831377445b7268ee7c5597035f16cac666211ff044dcca1a17c3021",
     "backend/app/services/customer_refund_remark.py": "6b997d88aca48fa4035f3ffd98bda38c796f2d9f44849cd3c40a51f97cefb624",
     "backend/app/services/aftersales_payment_link_service.py": "69ef5a04973955e5f571b4259c757ab37b0b55e3e4f40426ea80991970426bcf",
-    "backend/app/services/smart_matching_service.py": "ab030114256c43e90bdab309751b2d2c301d34856da18f9f66b8b9f17d48a09b",
+    "backend/app/services/smart_matching_service.py": "9b8f1fa24a40e7c5c9a6771fa1b35d29b09dfd3b2b8f7c3a908baaf59e4a9348",
     "backend/app/services/alipay_import.py": "ee0e0406eea6385fefe4d27a963d13bd7b2918ea6012a223dcdfa22a5d1d01de",
     "backend/app/services/excel_importer.py": "4e81e90a782646072eecac10c6d0b93f8331ee2c6eab583b3e77d05cfb35388e",
-    "backend/app/services/alipay_flow_router_service.py": "8109f548184c65ad4ee1785934b1e8b33f32512ae3e0f95a4bea45fbb88e7f1c",
+    "backend/app/services/alipay_flow_router_service.py": "2866860a0d5cbc20ab2a792ec01c5dba940c3bf358d2e17dfa7636908fa1348e",
     "backend/app/models/factory_forward.py": "a9eda313442a0ad089d07d41beb2d9e6760f8aac8306616c827dc59c6ae03dfe",
     "backend/app/services/factory_forward_service.py": "2b385c2a777feb24b0a20482847369f6ad583a13486c5e63745b339386b4618b",
     "backend/app/services/factory_size_delivery_service.py": "edb8ba0d224a80fe6739348acf49b32d6828612b1287ecb8a89f763411400bd2",
@@ -146,7 +146,10 @@
     "backend/app/services/urgent_note_highlights.py": "ac0a1269922e6cc256de25566e806fe4dd322adc39f797a3d7d7c598915f50a7",
     "backend/app/services/factory_provisional_quantity_service.py": "0042ff753c1e58df44c08a71406d2f240a9006c494a6475d0cf4083ad33bcb6b",
     "backend/app/services/historical_order_daily.py": "7135f0cd589bf8cf9391b0d14d203b80b26a62a680ba53e65e2923bc136e3901",
-    "backend/app/services/historical_order_reconcile.py": "e8cef441f1b0c1eb5973d3ef385c0ea8c76fa102bb6e72d3deee35051ffe4654"
+    "backend/app/services/historical_order_reconcile.py": "e8cef441f1b0c1eb5973d3ef385c0ea8c76fa102bb6e72d3deee35051ffe4654",
+    "backend/app/services/finance_review_service.py": "bc464aef97dbd4d2e709a71940b968ecffda7d080d5559e3bcb46c395c33c900",
+    "backend/app/services/mixed_account_classification.py": "d0c455465ab97d10561c12458e3787b9a0a32871caa09d780c5fa2a995141ba2",
+    "backend/app/services/expense_flow_match_service.py": "353fb44cb74bfceec8b00da496a3335b07ae5e4e09ba97378c47e0d1ab9b0ed9"
   },
   "scoped_review_20261116": {
     "paths": [
