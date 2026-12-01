@@ -219,6 +219,14 @@ export interface BusinessMonthRow {
   promo_expense: number;
   promo_ratio: number;
   factory_bill: number;
+  factory_goods_cost: number;
+  factory_wood_cost: number;
+  factory_parts_cost: number;
+  factory_packing_cost: number;
+  factory_unsplit_cost: number;
+  factory_cost_estimated: boolean;
+  freight_display: number;
+  install_display: number;
   effective_cost?: number;            // 商品成本(含定制推演)
   cogs_estimated?: boolean;
   freight_expense?: number;           // 物流费
@@ -264,6 +272,9 @@ export interface PerOrderRow {
   refund_amount: number;
   revenue: number;
   cost_goods: number;
+  cost_parts?: number;
+  cost_unsplit?: number;
+  parts_purchase_evidence?: { purchase_nos: string[]; actual_rock: number; remaining_estimate: number } | null;
   cost_freight: number;
   cost_install: number;
   cost_platform: number;

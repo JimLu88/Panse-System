@@ -672,6 +672,14 @@ def _business_month(db: Session, year: int, month: int) -> dict:
         "promo_ratio": promo_ratio,
         "factory_bill": round(factory_bill, 2),
         "effective_cost": round(cogs, 2),                        # 商品成本 (Σ逐单 actual/theoretical)
+        "factory_goods_cost": round(float(s['factory_view']['product']), 2),
+        "factory_wood_cost": round(float(s['factory_view']['wood']), 2),
+        "factory_parts_cost": round(float(s['factory_view']['parts']), 2),
+        "factory_packing_cost": round(float(s['factory_view']['packing']), 2),
+        "factory_unsplit_cost": round(float(s['factory_view']['unallocated']), 2),
+        "factory_cost_estimated": s['factory_estimated'],
+        "freight_display": round(freight + float(s['factory_view']['freight_embedded']), 2),
+        "install_display": round(install_upstairs + float(s['factory_view']['install_embedded']), 2),
         "cogs_estimated": cogs_estimated,                        # 含推演(工厂未对账)
         "freight_expense": round(freight, 2),                    # 物流费
         "install_upstairs_expense": round(install_upstairs, 2),  # 安装上楼
@@ -755,6 +763,10 @@ def business_monthly_table(
         "promo_ratio": round(total_promo / total_real_rev * 100, 1) if total_real_rev else 0.0,
         "factory_bill": _sum("factory_bill"),
         "effective_cost": _sum("effective_cost"),
+        **{key: _sum(key) for key in ('factory_goods_cost', 'factory_wood_cost',
+             'factory_parts_cost', 'factory_packing_cost', 'factory_unsplit_cost',
+             'freight_display', 'install_display')},
+        "factory_cost_estimated": _any("factory_cost_estimated"),
         "cogs_estimated": _any("cogs_estimated"),
         "freight_expense": _sum("freight_expense"),
         "install_upstairs_expense": _sum("install_upstairs_expense"),
@@ -824,19 +836,20 @@ def per_order_reconcile(
         refund = float(o.refund_amount or 0)
         revenue = paid - refund
         b = _ofin.cost_breakdown(o, coef, Decimal("0"), db=db)   # 售后逐单口径; db→定制套常规款
-        pb = _ofin.physical_cost_breakdown(o, db)               # 物理成本加法拆解; db→定制套常规款
+        pb = _ofin.physical_cost_breakdown(o, db, allow_regular_size=False)
+        view = _ofin.factory_cost_view(o, db, breakdown=pb)
         goods = float(b["physical"]); freight = float(b["freight"]); install = float(b["install_upstairs"])
         # 展示口径 (2026-07-12 用户定版): 物流/安装仍折在商品成本里(成本合计口径一分不变);
         # 物流/安装列改为【展示值】= 单列实报(纯账单非定制/样块运费5) + 折在商品成本里的分量
         # (引擎按分支吐 logistics_component/install_component, 不可拆分支=0)。
         # 成本合计只计单列实报部分(freight/install 原值), 展示分量不重复计入。
-        _logi_disp = round(freight + float(pb.get("logistics_component", 0) or 0), 2)
-        _inst_disp = round(install + float(pb.get("install_component", 0) or 0), 2)
+        _logi_disp = round(freight + float(view['freight_embedded']), 2)
+        _inst_disp = round(install + float(view['install_embedded']), 2)
         platform = float(b["platform"]); tax = float(b["tax"])
         aftersales = float(as_by_order.get(o.order_no, 0))
         cost_total = goods + freight + install + platform + tax + aftersales
         net = revenue - cost_total
-        cost_estimated = o.actual_cost is None   # 用推演成本(未对账), 非工厂实报
+        cost_estimated = view['estimated']
         # 工厂成本核对: 预算(定价表) vs 实际(工厂账单 actual_cost, 仅木作) + 木作差额
         _ps = _ps_by_code.get(o.sku_code) or (_ps_by_sku.get(o.sku) if o.sku else None)
         _qty = int(o.qty or 1)
@@ -858,16 +871,19 @@ def per_order_reconcile(
             "order_date": o.order_date.isoformat() if o.order_date else None,
             "paid_amount": round(paid, 2), "refund_amount": round(refund, 2), "revenue": round(revenue, 2),
             # cost_freight/cost_install = 展示值(含折在商品成本里的分量); cost_total 用单列实报原值, 不重复计
-            "cost_goods": round(goods, 2), "cost_freight": _logi_disp, "cost_install": _inst_disp,
+            "cost_goods": round(float(view['product']), 2), "cost_freight": _logi_disp, "cost_install": _inst_disp,
             # 物理成本(商品成本)加法拆解 — 导出逐项公式回推: 商品成本 = 工厂木作 + 定价表估算 + 打包 (或 实付×85%)
-            "cost_factory_wood": round(float(pb["factory_wood"]), 2),
-            "cost_estimate_part": round(float(pb["estimate_part"]), 2),
-            "cost_packing": round(float(pb["packing"]), 2),
+            "cost_factory_wood": round(float(view['wood']), 2),
+            "cost_estimate_part": round(float(view['parts'] + view['unallocated']), 2),
+            "cost_parts": round(float(view['parts']), 2),
+            "cost_unsplit": round(float(view['unallocated']), 2),
+            "cost_packing": round(float(view['packing']), 2),
+            "parts_purchase_evidence": view['parts_evidence'],
             "cost_cap_mode": pb["cap_mode"],
             # 悬浮窗引擎口径 (2026-07-12): 物流/安装分量单独给前端, 配件=商品成本−木作−打包−分量,
             # 不再用"定价表配件+残差"念经(残差会把实配件差/分支差全冤成物流安装)
-            "cost_logi_component": round(float(pb.get("logistics_component", 0) or 0), 2),
-            "cost_inst_component": round(float(pb.get("install_component", 0) or 0), 2),
+            "cost_logi_component": 0.0,
+            "cost_inst_component": 0.0,
             "cost_platform": round(platform, 2), "cost_tax": round(tax, 2), "cost_aftersales": round(aftersales, 2),
             "cost_total": round(cost_total, 2), "net_profit": round(net, 2),
             "net_margin": round(net / revenue * 100, 1) if revenue else 0.0,
@@ -971,9 +987,9 @@ def per_order_reconcile_export(
     ctr = Alignment(horizontal="center", vertical="center")
     rgt = Alignment(horizontal="right")
 
-    headers = ["订单号", "产品", "订单金额", "退款", "真实收入", "商品成本", "物流", "安装",
+    headers = ["订单号", "产品", "订单金额", "退款", "真实收入", "工厂账单", "物流", "安装",
                "平台扣点", "税", "售后", "成本合计", "净利", "净利率", "支付宝", "对账", "问题",
-               "工厂账单", "预算木作", "预估配件", "预估打包", "实际木作", "木作差额"]
+               "木作账单状态", "预算木作", "预估配件", "预估打包", "实际木作", "木作差额"]
     widths = [20, 24, 11, 10, 11, 11, 8, 8, 10, 7, 8, 11, 11, 9, 9, 9, 10, 10, 11, 11, 11, 11, 11]
     FACTORY_FROM = 18
 
@@ -1070,9 +1086,9 @@ def per_order_reconcile_export(
 
 def _build_reconcile_workbook_all(db: Session, months: list[tuple[int, int]]):
     """逐单核对 多月工作簿: 每月一 sheet; **每个金额都可公式回推**:
-    真实收入=实付−退款; 商品成本=工厂木作+定价表估算+打包(或 实付×85%); 成本合计=商品成本+物流+安装+平台+税+售后;
+    真实收入=实付−退款; 工厂账单=木作+配件及待拆估算+打包; 成本合计=工厂账单+物流+安装+平台+税+售后;
     净利=收入−成本合计; 净利率=净利/收入; 木作差额=实际−预算 —— 全为 Excel 公式, 改任一基础值自动重算。
-    颜色+来源列+批注 标注: 绿=工厂账单实报 / 蓝=定价表推演 / 橙=实付×85%兜底封顶。纯函数, 便于测试。"""
+    颜色+来源列+批注 标注: 绿=已核实 / 蓝=含估算 / 橙=净收入×85%兜底封顶。纯函数, 便于测试。"""
     import openpyxl
     from openpyxl.comments import Comment
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -1093,8 +1109,8 @@ def _build_reconcile_workbook_all(db: Session, months: list[tuple[int, int]]):
     rgt = Alignment(horizontal="right")
 
     HEAD = ["订单号", "产品", "下单日", "实付", "退款", "真实收入",
-            "工厂木作账单", "定价表估算(配件+物流+安装)", "打包", "商品成本",
-            "物流(额外)", "安装(额外)", "平台扣点", "税", "售后", "成本合计", "净利", "净利率",
+            "木作(含估算)", "配件及待拆估算", "打包", "工厂账单",
+            "物流", "安装", "平台扣点", "税", "售后", "成本合计", "净利", "净利率",
             "成本来源", "预算木作", "实际木作", "木作差额"]
     WID = [20, 22, 11, 10, 9, 11, 12, 20, 8, 11, 10, 10, 10, 8, 8, 11, 11, 9, 18, 10, 10, 10]
     # 列号 (1-indexed): D实付 E退款 F收入 | G工厂木作 H定价估算 I打包 J商品成本 | K物流 L安装 M平台 N税 O售后 P成本合计 Q净利 R净利率 | S来源 T预算木作 U实际木作 V木作差额
@@ -1114,8 +1130,8 @@ def _build_reconcile_workbook_all(db: Session, months: list[tuple[int, int]]):
             continue
         any_sheet = True
         ws = wb.create_sheet(title=f"{yy}-{mm:02d}")
-        ws.cell(1, 1, "图例: 绿=工厂账单实报 · 蓝=定价表推演 · 橙=实付×85%兜底/封顶 ｜ 蓝字均为公式(改任一基础值自动重算): "
-                      "真实收入=实付−退款 · 商品成本=工厂木作+定价估算+打包(或实付×85%) · 物流/安装列=展示值(已折在商品成本, 合计不重复计) · 净利=收入−成本合计").font = Font(size=9, color=GREY)
+        ws.cell(1, 1, "图例: 绿=已核实 · 蓝=含估算 · 橙=净收入×85%兜底/封顶 ｜ "
+                      "工厂账单=木作+配件及待拆估算+打包；物流、安装独立计入合计一次。净利=收入−成本合计；待拆估算不是实际配件账单。").font = Font(size=9, color=GREY)
         ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(HEAD))
         for ci, h in enumerate(HEAD, 1):
             c = ws.cell(2, ci, h)
@@ -1135,20 +1151,19 @@ def _build_reconcile_workbook_all(db: Session, months: list[tuple[int, int]]):
             ri = ws.max_row + 1
             cap = r.get("cost_cap_mode", "none")
             if cap == "none":
-                src, col, fillc = (("工厂账单实报", GREEN, fill_actual) if r.get("cost_reconciled")
-                                   else ("定价表推演", BLUE, fill_est))
-                goods_cell = f"=G{ri}+H{ri}+I{ri}"            # 商品成本 = 工厂木作 + 定价估算 + 打包
+                src, col, fillc = (("已核实", GREEN, fill_actual) if not r.get("cost_estimated")
+                                   else ("含估算", BLUE, fill_est))
             elif cap.endswith("85"):
-                src, col, fillc = "实付×85%(" + cap + ")", ORANGE, fill_cap
-                goods_cell = f"=D{ri}*0.85"                   # 兜底/封顶 = 实付×85%
+                src, col, fillc = "净收入×85%(" + cap + ")", ORANGE, fill_cap
             else:   # 归零 等
                 src, col, fillc = cap, GREY, fill_sum
-                goods_cell = float(r["cost_goods"])           # 归零等: 直接取实值
+            # 分项已按同一计算结果拆好；封顶无法拆分的余额留在H，不能再加封顶前的打包。
+            goods_cell = f"=G{ri}+H{ri}+I{ri}"
             ws.cell(ri, 1, r["order_no"]); ws.cell(ri, 2, r["product_name"]); ws.cell(ri, 3, r["order_date"])
             _money(C_PAID, ri, r["paid_amount"])
             _money(C_REFUND, ri, r["refund_amount"] or None, color=ORANGE)
             ws.cell(ri, C_REV, f"=D{ri}-E{ri}").number_format = MONEY        # 真实收入=实付−退款
-            # 商品成本拆解: 工厂木作 + 定价表估算 + 打包 (= 商品成本); 封顶单商品成本=实付×85%
+            # H不再包含已独立列出的物流/安装；无法拆分的历史估算明确保留。
             _money(C_FWOOD, ri, r.get("cost_factory_wood"), color=GREY)
             _money(C_EST, ri, r.get("cost_estimate_part"), color=GREY)
             _money(C_PACK, ri, r.get("cost_packing"), color=GREY)
@@ -1157,16 +1172,15 @@ def _build_reconcile_workbook_all(db: Session, months: list[tuple[int, int]]):
             gc.font = Font(color=col, bold=True, size=10)
             gc.comment = Comment(
                 f"成本来源: {src}\n"
-                f"商品成本 = 工厂木作账单(G) + 定价表估算·配件物流安装(H) + 打包(I);\n"
-                f"工厂账单未到→工厂木作=0、整件走定价表估算(H); 走兜底/封顶时 商品成本=实付×0.85(G/H/I 仅供参考)。", "系统")
+                f"工厂账单 = 木作(G) + 配件及待拆估算(H) + 打包(I)。\n"
+                f"H中配件 {r.get('cost_parts', 0):.2f}，待拆估算 {r.get('cost_unsplit', 0):.2f}；"
+                f"待拆估算不代表真实采购。兜底基数为扣退款后的净收入。", "系统")
             fr_c = _money(C_FREIGHT, ri, r["cost_freight"]); ins_c = _money(C_INSTALL, ri, r["cost_install"])
-            fr_c.comment = Comment("展示口径(2026-07-12): 含折在商品成本里的物流分量; 成本合计不重复计。", "系统")
-            ins_c.comment = Comment("展示口径(2026-07-12): 含折在商品成本里的安装分量; 成本合计不重复计。", "系统")
+            fr_c.comment = Comment("从原物理成本拆出的物流加单列物流；工厂账单已扣除该分量，合计只计一次。", "系统")
+            ins_c.comment = Comment("从原物理成本拆出的安装加单列安装；工厂账单已扣除该分量，合计只计一次。", "系统")
             _money(C_PLAT, ri, r["cost_platform"]); _money(C_TAX, ri, r["cost_tax"]); _money(C_AS, ri, r["cost_aftersales"] or None)
-            # 成本合计直写数值 (2026-07-12): K/L 是展示值(多含折在商品成本里的分量), 公式 J+K+L+… 会重复计
-            tc = ws.cell(ri, C_TOTAL, float(r["cost_total"])); tc.number_format = MONEY
-            tc.comment = Comment("成本合计 = 商品成本+平台+税+售后+单列实报的物流/安装; "
-                                 "物流/安装列为展示口径(已折在商品成本), 不重复相加。", "系统")
+            tc = ws.cell(ri, C_TOTAL, f"=SUM(J{ri}:O{ri})"); tc.number_format = MONEY
+            tc.comment = Comment("工厂账单+物流+安装+平台扣点+税+售后；各列互不重叠。", "系统")
             nc = ws.cell(ri, C_NET, f"=F{ri}-P{ri}"); nc.number_format = MONEY; nc.font = Font(bold=True, size=10)  # 净利=收入−成本合计
             ws.cell(ri, C_MARGIN, f"=IF(F{ri}=0,0,Q{ri}/F{ri})").number_format = PCT   # 净利率
             sc = ws.cell(ri, C_SRC, src); sc.font = Font(color=col, size=9); sc.alignment = ctr

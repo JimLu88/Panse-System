@@ -550,13 +550,19 @@ function BusinessMonthlyTab() {
             </Space>
           ),
         },
-        { title: '工厂账单', dataIndex: 'factory_bill', width: 95, render: fmtY },
         {
-          title: '商品成本', dataIndex: 'effective_cost', width: 100,
-          render: estCell('cogs_estimated', '未对账月用逐单成本估算(含定制推演)'),
+          title: '工厂账单', dataIndex: 'factory_goods_cost', width: 110,
+          render: (v: number, r: BusinessMonthRow) => <Tooltip title={<div>
+            木作：{fmtY(r.factory_wood_cost)}<br />
+            配件：{fmtY(r.factory_parts_cost)}<br />
+            打包：{fmtY(r.factory_packing_cost)}<br />
+            {r.factory_unsplit_cost !== 0 && <>待拆分估算：{fmtY(r.factory_unsplit_cost)}<br /></>}
+            原木作账单汇总：{fmtY(r.factory_bill)}（核对参考，不重复计入支出）<br />
+            {r.factory_cost_estimated ? '含未取得实际账单的逐单估算；可在逐单核对中查看。' : '按逐单成本汇总。'}
+          </div>}><span style={{ color: r.factory_cost_estimated ? '#1677ff' : undefined }}>{fmtY(v)}{r.factory_cost_estimated && <sup>估</sup>}</span></Tooltip>,
         },
-        { title: '物流费', dataIndex: 'freight_expense', width: 85, render: fmtY },
-        { title: '安装上楼', dataIndex: 'install_upstairs_expense', width: 90, render: fmtY },
+        { title: '物流费', dataIndex: 'freight_display', width: 85, render: fmtY },
+        { title: '安装上楼', dataIndex: 'install_display', width: 90, render: fmtY },
         {
           title: '售后赔付', dataIndex: 'aftersales_compensation', width: 100,
           render: (v: number, r: BusinessMonthRow) => (
@@ -611,15 +617,15 @@ function BusinessMonthlyTab() {
                   <span>= 净利润</span><span>{fmtY(v)} ({pct(r.net_profit_rate)})</span>
                 </div>
                 <div style={{ marginTop: 6, marginBottom: 2, opacity: 0.8 }}>── 支出合计 拆解 ──</div>
-                {line('商品成本', r.effective_cost)}
+                {line('工厂账单（木作、配件、打包）', r.factory_goods_cost)}
                 {line('推广费', r.promo_expense)}
                 {line('平台扣点', r.platform_deduction)}
                 {line('税费', r.tax_expense)}
                 {line('人员外包', r.outsourcing_expense)}
                 {line('固定成本', r.fixed_costs)}
                 {line('售后赔付', r.aftersales_compensation)}
-                {line('物流费', r.freight_expense)}
-                {line('安装上楼', r.install_upstairs_expense)}
+                {line('物流费', r.freight_display)}
+                {line('安装上楼', r.install_display)}
                 {line('补单成本', r.refill_cost)}
               </div>
             );
@@ -663,9 +669,10 @@ function BusinessMonthlyTab() {
         message={<span>全系统统一口径(与 经营状况/逐单核对/数据大盘 完全一致)。<Tag color="blue" style={{ marginLeft: 6 }}>估</Tag> 蓝色 = 预估值</span>}
         description={
           <Typography.Text style={{ fontSize: 12 }}>
-            净利润 = 真实收入(实付−退款) − 支出合计。<b>支出合计</b> = 商品成本 + 物流 + 安装上楼 + 平台扣点 + 税 + 额外售后 + 推广 + 人员 + 固定成本 + 补单成本。
+            净利润 = 真实收入(实付−退款) − 支出合计。<b>支出合计</b> = 工厂账单 + 物流 + 安装上楼 + 平台扣点 + 税 + 额外售后 + 推广 + 人员 + 固定成本 + 补单成本。
             <br />
-            <b>平台扣点</b> = 实付−店铺实收(含手续费/活动/平台优惠券, 真实)；<b>商品成本</b> = 已对账用实际, 未对账用逐单推演(蓝色)；
+            <b>工厂账单</b> = 逐单木作 + 配件 + 打包；物流和安装单列，各计一次。蓝色表示含估算，无法拆开的旧估算在明细注明。
+            <b>平台扣点</b>按确认费用或现有费率规则计算；
             <b>额外售后</b> = 退款之外的额外赔付(货损/补发运费/万师傅扣款…, 按订单归属；客户退款已在收入扣过, 不算售后)；
             <b>人员外包</b> = 有录入用实际, 5月起无录入按¥10,000/月(财务系数设置可改)；
             <b>固定成本</b>(房租等)在「逐单核对」页设置；<b>补单</b>=刷单纯成本(平台扣点+税+佣金, 本金回流不算收入)。
@@ -698,14 +705,14 @@ function BusinessMonthlyTab() {
             profitRate={r.net_profit_rate}
             kpis={[
               { label: '销售额', value: fmtY(r.real_revenue) },
-              { label: '商品成本', value: fmtY(r.effective_cost) },
+              { label: '工厂账单', value: fmtY(r.factory_goods_cost) },
               { label: '推广费', value: fmtY(r.promo_expense) },
             ]}
             moreRows={[
               { label: '真实订单', value: `${fmt(r.real_order_count)} 笔` },
-              { label: '工厂账单', value: fmtY(r.factory_bill) },
-              { label: '物流费', value: fmtY(r.freight_expense) },
-              { label: '安装上楼', value: fmtY(r.install_upstairs_expense) },
+              { label: '木作原始账单（参考）', value: fmtY(r.factory_bill) },
+              { label: '物流费', value: fmtY(r.freight_display) },
+              { label: '安装上楼', value: fmtY(r.install_display) },
               { label: '售后赔付', value: fmtY(r.aftersales_compensation) },
               { label: '平台扣点', value: fmtY(r.platform_deduction) },
               { label: '税费', value: fmtY(r.tax_expense) },

@@ -487,6 +487,17 @@ def _order_category_consumption(o: Order, mat_info, bom_by_pcsku, bom_by_pc) -> 
     """
     ov = getattr(o, "parts_override", None)
     if ov is not None:                       # 逐单配件覆盖(追加/补差单人工指定): 用它替代整单BOM (空 {}=不配配件)
+        if ov.get('socket_addon_confirmed') or ov.get('confirmed_socket_qty'):
+            qty = Decimal(str(ov.get('socket_qty') or ov.get('confirmed_socket_qty') or 0))
+            unit = Decimal(str(ov.get('parts_unit_cost') or ov.get('confirmed_socket_unit_cost') or 0))
+            if qty <= 0 or qty != qty.to_integral_value() or unit <= 0:
+                raise ValueError('已确认插座记录缺少有效数量或单位成本')
+            amount = qty * unit
+            if ov.get('confirmed_socket_total') is not None and Decimal(str(ov['confirmed_socket_total'])) != amount:
+                raise ValueError('已确认插座数量与成本不一致')
+            return {'电力轨道': {'amount': amount, 'materials': [{
+                'material_code': 'OVERRIDE', 'part_name': '已确认追加插座', 'category': '电力轨道',
+                'qty': float(qty), 'unit': '个', 'price': float(unit), 'amount': float(amount), 'override': True}]}}
         out: dict = {}
         for cat, amt in (ov or {}).items():
             d = Decimal(str(amt))

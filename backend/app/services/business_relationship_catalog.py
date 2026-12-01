@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-12-02.1'
+VERSION = '2026-12-02.2'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -27,6 +27,9 @@ def node(id, label, domain, field, path, anchor='', note=''):
 
 
 NODES = [
+    node('finance.verified_parts','逐单核实的采购配件','finance','PartPurchase / PricingSkuCosts.rock_slab','services/verified_parts_cost.py','def verified_rock_cost','仅接已审核岩板纸单逐单已付；单一订单、付款证据、精确SKU与数量一致才替换岩板估算，其余配件仍估算。actual_parts混合归集值不是核实凭据。'),
+    node('finance.factory_view','工厂账单分项展示','finance','factory_cost_view / factory_goods_cost / cost_goods','services/order_financials.py','def factory_cost_view','木作+配件+打包；无法拆分旧估算单列；物流安装移到独立列只计一次，原始付款与账单不改写。'),
+    node('finance.reconcile_export','月报逐单及导出一致','finance','business-months / per-order-reconcile / export-all','api/reports.py','def _build_reconcile_workbook_all','页面与导出共用逐单口径；工厂账单、物流、安装独立相加；85%基数扣除退款，保护历史人工成本。'),
     node('order.history_daily','三个月前订单每日补查','order','historical_orders_daily_v1 / 官方主表与宝贝表','services/historical_order_daily.py','def run_daily','每天正常三报表后独立分段；原导出未知只收取，同日成功不重导；失败不抹掉当天新单成功。'),
     node('order.history_facts','历史主单及子单官方状态','order','Order.status / shop_received_amount / customer_confirmed_date / OrderDetail.line_status','services/historical_order_reconcile.py','def reconcile_in_session','店铺、日期、文件哈希及源时间核对；人工状态与金额保留。historical_audit_v1将已核清的净额/毛额、人工裁定及历史子单归档差异单独记为reviewed；订单身份、状态、金额、物流或官方字段改变即失效，重新核对。'),
     node('order.history_links','历史补查后独立补齐联动','automation','projections: sales_rollup / reconciliation / factory_table / urgent_table','services/historical_order_daily.py','def projections','订单与待联动回执同事务；失败仅补未完联动；工厂仅更新既有行的状态、物流与交期，不创建工厂单，不发图，不出库扣库存，不改人工数量和付款。'),
@@ -293,8 +296,13 @@ EDGES = [
     edge('finance.estimate','finance.actual','禁止估算覆盖实账','recompute_and_save','actual_cost不清空或重写','services/order_cost_service.py','def recompute_and_save',kind='protect'),
     edge('finance.estimate','finance.cash_forecast','形成活跃订单未来支出预估','未开工厂账单；打包订单月晚于已结算水位线','已付款配件和已关闭月结的打包费不得再次预留现金','services/cash_flow_service.py','def _factory_estimate_split'),
     edge('purchase.parts','finance.cash_forecast','扣除已付且逐单核实的岩板','岩板纸单逐单已付且有精确订单号和支付宝流水','仅扣该单岩板预估上限；群单和待核行不扣','services/cash_flow_service.py','def _paid_rock_slip_allocations'),
+    edge('purchase.parts','finance.verified_parts','已审核采购进入配件证据','仅明确审核类型、支付凭据、唯一订单和精确SKU数量','采购与BOM混合归集值不视为真实单笔采购','services/verified_parts_cost.py','def verified_rock_cost'),
+    edge('purchase.parts','finance.actual','归集实际采购与BOM估算','旧配件核对归集过程','混合actual_parts不冒称实账；插座确认元数据仅按数量乘单价计配件，供应商和运费不作配件金额','services/parts_recon_service.py','def _order_category_consumption'),
     edge('finance.estimate','finance.profit','缺实际时的估算口径','遵守成本优先级','展示估算/实账差异','services/order_financials.py','def cost_breakdown'),
     edge('finance.actual','finance.profit','汇总真实分项成本','账单匹配及口径正确','木作不等于全部成本','services/order_financials.py','def physical_cost_breakdown'),
+    edge('finance.verified_parts','finance.actual','真实采购替换对应估算','已审核单行岩板采购且精确数量和SKU匹配','不能整张采购单重复分配，未覆盖配件继续估算，不覆盖采购源字段','services/verified_parts_cost.py','def verified_rock_cost'),
+    edge('finance.actual','finance.factory_view','物理成本拆分展示','逐单成本事实及旧人工裁定','不以长度匹配给混合定制单降成本；拆不清部分明确留作估算','services/order_financials.py','def factory_cost_view'),
+    edge('finance.factory_view','finance.reconcile_export','统一月报及逐单导出','同一会计订单范围','总额=工厂账单+物流+安装+平台+税+售后；配件来源可追溯','api/reports.py','def per_order_reconcile'),
     edge('finance.freight','finance.profit','计入整单费用','费用已匹配','不擅自均摊到每个子SKU','services/order_financials.py','def cost_breakdown'),
     edge('factory.order','stock.lock','生成物料占用','工厂单发起锁库','锁库不代表消耗','services/inventory_lock_service.py','def lock_for_factory_order'),
     edge('bom.lines','stock.lock','BOM决定占用量','精确SKU/工厂单','单位、数量、锁库身份一致','services/inventory_lock_service.py','def lock_for_factory_order'),

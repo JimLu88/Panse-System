@@ -18,7 +18,7 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.models.order import Order
 from app.services import settings_service
@@ -236,7 +236,7 @@ def returned_expenses(o: Order) -> dict:
     return {"packing": packing, "freight": freight, "install": install}
 
 
-def physical_cost_breakdown(o: Order, db=None) -> dict:
+def physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=True) -> dict:
     """物理产品成本(商品成本)的加法拆解 + 封顶 —— 供逐单核对导出逐项公式回推。physical_cost() 复用本函数。
 
     返回:
@@ -251,6 +251,10 @@ def physical_cost_breakdown(o: Order, db=None) -> dict:
     口径同历史(2026-06-20/25): 工厂账单只含木作→非木作按定价表补; 定制单缺配件→至少实付×85%;
     推演成本>实付→实付×85%; 定金/分期/差价片段(实付<成本×50%)→实付×85%。
     """
+    # All callers of an attached order use the same evidence-aware calculation.
+    explicit_db = db is not None
+    if db is None and isinstance(o, Order):
+        db = object_session(o)
     if is_returned_refund(o, db):
         packing = returned_expenses(o)["packing"]
         return {"factory_wood": Decimal("0"), "estimate_part": Decimal("0"),
@@ -335,6 +339,19 @@ def physical_cost_breakdown(o: Order, db=None) -> dict:
                 "install_component": Decimal("0"),
                 "cap_label": "人工确认本单仅插座55元与独立快递8元；其余定制成本归主单",
                 "final": _socket_cost + _socket_freight}
+
+    # A recorded explicit material-cost decision takes precedence over generic
+    # addon/whole-furniture estimates. Buyer messages cannot set accounting cost.
+    import re
+    _manual_material = re.search(r'纯材料费用.*?成本设置为\s*(\d+(?:\.\d+)?)', _material_note)
+    if (_manual_material and o.actual_cost is None and not o.is_refill
+            and o.theoretical_cost is not None
+            and _d(o.theoretical_cost) == _d(_manual_material.group(1))):
+        value = _d(o.theoretical_cost)
+        return {'factory_wood': Decimal(0), 'estimate_part': value, 'packing': Decimal(0),
+                'precap_total': value, 'final': value, 'cap_mode': '人工确认材料成本',
+                'cap_label': '商家成本备注与已保存理论成本一致；不追加整件打包物流估值',
+                'logistics_component': Decimal(0), 'install_component': Decimal(0)}
 
     # 非产品单(官方服务/专链/邮费/补拍/安装/送货)整单成本归零 (用户 2026-06-26; 复用系统权威检测器
     # zero_cost_reason — 不含样块/样品[另按实际¥13], 不含差价[走片段规则])。否则残留 配件/物流 估值。
@@ -425,6 +442,10 @@ def physical_cost_breakdown(o: Order, db=None) -> dict:
     # 配件项改按预估优先 (用户 2026-07-13: "¥352 这种多出来的费用搞不清楚就按配件预估走" ——
     # 归集来的 actual_parts 来源难核, 定价表 est_parts 更可信; est_parts 没配(≤0)才退回归集值)。
     _aparts = getattr(o, "actual_parts", None)
+    from app.services.verified_parts_cost import verified_rock_cost
+    _verified_parts = verified_rock_cost(db, o)
+    if _verified_parts is not None and _aparts is None:
+        _aparts = _verified_parts['amount']
     _wce_frag = _d(getattr(o, "wood_cost_est", None))
     if (_aparts is not None and o.actual_cost is None
             and _wce_frag > 0 and _d(o.paid_amount) < _wce_frag):
@@ -444,7 +465,8 @@ def physical_cost_breakdown(o: Order, db=None) -> dict:
     if _aparts is not None:
         factory_wood = nz(o.actual_cost, getattr(o, "wood_cost_est", None))
         _pp = _d(getattr(o, "est_parts", None))
-        _parts_term = _pp if _pp > 0 else _d(_aparts)
+        _parts_term = (_verified_parts['amount'] if _verified_parts is not None
+                       else _pp if _pp > 0 else _d(_aparts))
         estimate_part = nz(_al, _el) + nz(_ai, _ei) + _parts_term   # 物流 + 安装 + 配件(预估优先)
         precap = factory_wood + estimate_part + packing
         cost = precap if precap > 0 else Decimal("0")
@@ -455,6 +477,7 @@ def physical_cost_breakdown(o: Order, db=None) -> dict:
             "cap_label": ("逐项计价(木作+物流+安装+打包+配件[定价表预估优先"
                           + ("" if _pp > 0 else "; 无预估→归集值") + "]), 不占比不封顶"),
             "final": cost,
+            "parts_evidence": _verified_parts,
         }
 
     # 物流/安装分量跟踪 (2026-07-12 用户: 逐单核对表拆列显示) —— 记录 final 里"可拆出"的
@@ -498,7 +521,7 @@ def physical_cost_breakdown(o: Order, db=None) -> dict:
         # 套常规同尺寸款 (第二阶段, 用户拍板 2026-07-02): db 提供 + 定制单 + 过全部护栏 → 直接用常规款
         # physical(完整物理成本), 不叠 est_ 也不 floor。护栏(多商品/片段/缺尺寸/超大)在 regular_size_cost
         # 内部判, 不命中(cost=None)则落下面原逻辑(theoretical+est+floor)。db=None(其余调用点)保持旧口径不变。
-        if db is not None and _is_custom:
+        if db is not None and explicit_db and allow_regular_size and _is_custom:
             from app.services.order_cost_service import regular_size_cost
             _rc, _kind = regular_size_cost(db, o)
             if _rc is not None:
@@ -573,14 +596,14 @@ def _has_bigger_main_order(db, o: Order) -> bool:
     return row is not None
 
 
-def physical_cost(o: Order, db=None) -> Decimal:
+def physical_cost(o: Order, db=None, *, allow_regular_size=True) -> Decimal:
     """物理产品成本 = 工厂实报成本优先, 否则系统推算 (含木作/打包/外采配件)。
 
     实现委托 physical_cost_breakdown(o)["final"](单一真源, 同时供导出逐项公式回推)。口径:
     非木作补回(工厂账单只含木作→按定价表补配件/物流/安装) / 定制单缺配件→实付×85% /
     推演成本>实付→实付×85% / 定金片段(实付<成本×50%)→实付×85%。详见 physical_cost_breakdown。
     db 传入: 定制单套常规同尺寸款(第二阶段); db=None 保持旧口径(其余调用点不受影响)。"""
-    return physical_cost_breakdown(o, db)["final"]
+    return physical_cost_breakdown(o, db, allow_regular_size=allow_regular_size)["final"]
 
 
 def platform_deduction(o: Order, coef: dict) -> Decimal:
@@ -627,6 +650,8 @@ def cost_breakdown(o: Order, coef: dict, as_avg: Decimal = Decimal("0"),
     """会计总成本逐项明细 (供页面"说明里列明细")。
     aftersales 显式传入(按订单归属, 退款外额外售后)时直接用它; 否则回退 本单冗余列→人均均摊(旧)。
     db 传入: 商品成本走"定制套常规款"口径(第二阶段); db=None 保持旧口径。"""
+    if db is None and isinstance(o, Order):
+        db = object_session(o)
     if is_returned_refund(o, db):
         expenses = returned_expenses(o)
         extra = (_d(aftersales) if aftersales is not None
@@ -640,7 +665,9 @@ def cost_breakdown(o: Order, coef: dict, as_avg: Decimal = Decimal("0"),
                 "paid": _d(o.paid_amount)}
     from app.services import sku_utils
     paid = _d(o.paid_amount)
-    phys = physical_cost(o, db)
+    # Reporting must not revalue a mixed/custom order from a length-only match.
+    # Keep the existing monthly valuation unless exact procurement evidence replaces it.
+    phys = physical_cost(o, db, allow_regular_size=False)
     # 双算护栏(2026-06-20): theoretical_cost(=定价表物理总成本)已内含预测物流+安装;
     # 用 theoretical 的单不再单独加运费/安装行(否则双算)。
     # 已补非木作的工厂账单单(wood_cost_est 非空): physical_cost 已用 theoretical 的非木作部分
@@ -682,6 +709,45 @@ def accounting_cost(o: Order, coef: dict, as_avg: Decimal = Decimal("0"),
                     aftersales: "Decimal | None" = None) -> Decimal:
     """会计总成本 (全扣项)。"""
     return cost_breakdown(o, coef, as_avg, aftersales)["total"]
+
+
+def factory_cost_view(o: Order, db=None, *, breakdown=None) -> dict:
+    """Product = wood + accessories + packing; show transport separately once.
+
+    Undecomposable legacy estimates stay visible as an unallocated amount. They
+    must not be relabelled as actual accessories or subtracted twice.
+    """
+    b = breakdown if breakdown is not None else physical_cost_breakdown(o, db, allow_regular_size=False)
+    final = _d(b['final'])
+    freight = _d(b.get('logistics_component'))
+    install = _d(b.get('install_component'))
+    split_ok = freight >= 0 and install >= 0 and freight + install <= final
+    if not split_ok:
+        freight = install = Decimal(0)
+    product = final - freight - install
+    wood, packing = _d(b['factory_wood']), _d(b['packing'])
+    parts = product - wood - packing
+    unallocated = Decimal(0)
+    additive = _d(b['precap_total']) == final and parts >= 0 and split_ok
+    if additive and wood == 0 and o.actual_cost is None and b['cap_mode'] == 'none':
+        # A whole-product estimate is not a giant accessory bill. Decompose only
+        # when the saved per-order wood/parts components actually reconcile.
+        w, p = _d(o.wood_cost_est), _d(o.est_parts)
+        if w + p + packing == product:
+            wood, parts = w, p
+        else:
+            unallocated, parts = parts, Decimal(0)
+    elif not additive:
+        wood = parts = packing = Decimal(0)
+        unallocated = product
+    evidence = b.get('parts_evidence')
+    estimated = bool(unallocated or (wood and o.actual_cost is None)
+                     or (packing and o.actual_packing is None)
+                     or (parts and (not evidence or evidence['remaining_estimate'] > 0)))
+    return {'product': product, 'wood': wood, 'parts': parts, 'packing': packing,
+            'unallocated': unallocated, 'freight_embedded': freight,
+            'install_embedded': install, 'estimated': estimated,
+            'parts_evidence': evidence}
 
 
 def net_profit(o: Order, coef: dict, as_avg: Decimal = Decimal("0"),
@@ -783,13 +849,19 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
     ).scalars().all()
     revenue = refund = goods = freight = install = platform = tax = aftersales = Decimal("0")
     goods_est = False
+    factory_view = {k: Decimal(0) for k in ('product', 'wood', 'parts', 'packing',
+                                          'unallocated', 'freight_embedded', 'install_embedded')}
+    factory_estimated = False
     as_count = 0
     for o in orders:
         rf = _d(o.refund_amount)
         revenue += _d(o.paid_amount) - rf
         refund += rf
-        # Preserve the existing sold-order valuation; returned orders need DB return evidence.
-        b = cost_breakdown(o, coef, Decimal("0"), db=db if is_returned_refund(o, db) else None)
+        b = cost_breakdown(o, coef, Decimal("0"), db=db)
+        view = factory_cost_view(o, db)
+        for key in factory_view:
+            factory_view[key] += view[key]
+        factory_estimated = factory_estimated or view['estimated']
         goods += b["physical"]; freight += b["freight"]; install += b["install_upstairs"]
         platform += b["platform"]; tax += b["tax"]
         _as = _d(as_by_order.get(o.order_no, 0))
@@ -814,6 +886,7 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
         "returned_count": sum(is_returned_refund(o, db) for o in orders),
         "revenue": revenue, "refund": refund,
         "goods": goods, "goods_estimated": goods_est,
+        "factory_view": factory_view, "factory_estimated": factory_estimated,
         "freight": freight, "install": install, "platform": platform,
         "tax": tax, "aftersales": aftersales, "aftersales_count": as_count, "order_cost": order_cost,
         "promo": promo, "outsourcing": outsourcing, "outsourcing_estimated": os_est,

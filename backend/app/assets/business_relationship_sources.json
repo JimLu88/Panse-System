@@ -1,6 +1,6 @@
 {
-  "version": "2026-12-02.1",
-  "reviewed_at": "2026-12-01T17:09:44.425220+00:00",
+  "version": "2026-12-02.2",
+  "reviewed_at": "2026-12-01T18:27:11.363149+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -80,7 +80,7 @@
     "backend/app/services/order_completeness_incident.py": "a9beafb42609a5a8bf9a5a3ed9bf987adae0ca898fafeb6a3e69c87d62cfd3d6",
     "backend/app/services/order_cost_service.py": "50c8c82536280d2a5d21a79a505cba06b652531620e9598e2e214e2d5f0ae3d7",
     "backend/app/services/order_delivery_completion_service.py": "bb85aa2a8954a336301f39a31e1e689af5aa7f3993c97bfd24f285272c871eee",
-    "backend/app/services/order_financials.py": "56c1ac3d343155b8c81ca16e29c7d56ca28b990c3952a5a1976b55f20301ba3a",
+    "backend/app/services/order_financials.py": "1606f4925dc2a58dcd288b7e60f21e38b6421d4fde1596b689cf8337a4772a62",
     "backend/app/services/order_line_delivery_service.py": "b3c8ef3f699d4854768562b837ca9b5ce547a2bcfbc8e2759530a565858da79d",
     "backend/app/services/order_purchase_facts.py": "f0420fc5a60e22f365924755c8c74ff77df0b84bd37a06fff3ea9b254de44ae3",
     "backend/app/services/order_sheet_archive_service.py": "fb95e0ac4eb466b2774af99eb6dcc624eebd889a6931bf5a6ecad8d88410fd90",
@@ -146,7 +146,10 @@
     "backend/app/services/urgent_note_highlights.py": "ac0a1269922e6cc256de25566e806fe4dd322adc39f797a3d7d7c598915f50a7",
     "backend/app/services/factory_provisional_quantity_service.py": "0042ff753c1e58df44c08a71406d2f240a9006c494a6475d0cf4083ad33bcb6b",
     "backend/app/services/historical_order_daily.py": "7135f0cd589bf8cf9391b0d14d203b80b26a62a680ba53e65e2923bc136e3901",
-    "backend/app/services/historical_order_reconcile.py": "e8cef441f1b0c1eb5973d3ef385c0ea8c76fa102bb6e72d3deee35051ffe4654"
+    "backend/app/services/historical_order_reconcile.py": "e8cef441f1b0c1eb5973d3ef385c0ea8c76fa102bb6e72d3deee35051ffe4654",
+    "backend/app/services/verified_parts_cost.py": "4afd8285cad6b82886232941d976b6aef9e1c4a1043917540590631ac311384c",
+    "backend/app/api/reports.py": "34d0d5c2aa6546bd87be3d03967262b990eaca902aba49282e0577d9a7d7186e",
+    "backend/app/services/parts_recon_service.py": "10627d9d3e5f2dd87bde2b0e6f44e0250eb016e6d3f05f839446f2b50b428984"
   },
   "scoped_review_20261116": {
     "paths": [

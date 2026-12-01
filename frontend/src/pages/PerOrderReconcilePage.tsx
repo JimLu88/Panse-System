@@ -79,47 +79,17 @@ export default function PerOrderReconcilePage() {
   const setItem = (i: number, patch: Partial<FixedCostItem>) =>
     setDraft((d) => d.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
 
-  // 商品成本悬浮: 计算公式 + 本单实际分项拆解 (推演 / 仅木作入账 / 片段封顶 / 无定价兜底)
   const costCell = () => (v: number, r: PerOrderRow) => {
-    const reconciled = r.factory_bill_recorded;                 // 工厂账单已入账=已对账
-    // 引擎口径 (2026-07-12): 直接用引擎的分段, 不再"定价表配件+残差"反推 ——
-    // 残差会把 实配件差/分支差 全部冤枉成"物流安装"(实测…185740 差111被冤)。
-    const cap = r.cost_cap_mode || 'none';
-    const w = r.cost_factory_wood ?? 0;                         // 引擎木作段(实报或推演)
-    const k = r.cost_packing ?? 0;                              // 引擎打包段(实际优先)
-    const li = Math.round(((r.cost_logi_component ?? 0) + (r.cost_inst_component ?? 0)) * 100) / 100;
-    const p = Math.round((v - w - k - li) * 100) / 100;         // 配件及其他 = 剩余段(实配件单=实配件)
-    // 单列物流/安装 = 物流列+安装列 里没折进商品成本的部分(样块运费5/纯账单单的实报运费安装)
-    const liExtra = Math.round(((r.cost_freight ?? 0) + (r.cost_install ?? 0) - li) * 100) / 100;
-    let body: JSX.Element;
-    if (cap === '退货已入库') {
-      body = <div>退货已确认入库，退回商品不重复计损。<br />原打包：{yuan2(k)}<br />原发货物流：{yuan2(r.cost_freight)}<br />原安装：{yuan2(r.cost_install)}<br />售后：{yuan2(r.cost_aftersales)}<br />以上费用分别计入成本合计。</div>;
-    } else if (cap.endsWith('85')) {
-      body = <div>{cap}: 按「实付 × 85%」= <b>{yuan(v)}</b>(下方分段仅供参考)</div>;
-    } else {
-      body = (
-        <div>
-          {reconciled ? '实际木作(工厂账单)' : '木作(定价表/推演)'} {yuan(w)}<br />
-          + 配件及其他 {yuan(p)} + 打包 {yuan(k)} + 物流安装 {yuan(li)}<br />
-          = <b>{yuan(v)}</b>
-          {liExtra > 0.005 && (
-            <><br />另有单列物流/安装 <b>{yuan(liExtra)}</b>(计入成本合计, 不在商品成本内, 如样块运费5)</>
-          )}
-        </div>
-      );
-    }
-    const tip = (
-      <div style={{ fontSize: 12, lineHeight: 1.7, maxWidth: 310 }}>
-        <div style={{ marginBottom: 4 }}>
-          <b>商品成本 = 木作 + 配件 + 打包 + 物流安装(引擎口径{cap !== 'none' ? ` · ${cap}` : ''})</b>
-        </div>
-        {body}
-        <div style={{ color: '#8c8c8c', marginTop: 6 }}>
-          各段有实报用实报, 否则定价表估; 物流安装与下方物流/安装列同源(0=该分支折算在配件段, 如定制占比)。
-          {r.cost_estimated ? ' 本单工厂未对账=全推演(蓝色)。' : ' 本单木作已对工厂账单。'}
-        </div>
-      </div>
-    );
+    const tip = <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+      <b>工厂账单 = 木作 + 配件 + 打包</b><br />
+      木作：{yuan2(r.cost_factory_wood ?? 0)}<br />
+      配件：{yuan2(r.cost_parts ?? 0)}<br />
+      打包：{yuan2(r.cost_packing ?? 0)}<br />
+      {!!r.cost_unsplit && <>待拆分估算：{yuan2(r.cost_unsplit)}<br /></>}
+      {r.parts_purchase_evidence && <>已核采购：{r.parts_purchase_evidence.purchase_nos.join('、')}，仅替换对应配件估算。<br /></>}
+      物流 {yuan2(r.cost_freight)}、安装 {yuan2(r.cost_install)}另列，各计一次。<br />
+      {r.cost_estimated ? '含估算；有木作账单不代表所有配件已核实。' : '按本单成本依据计算。'}
+    </div>;
     return <Tooltip title={tip}><span style={{ color: r.cost_estimated ? '#1677ff' : undefined }}>{yuan(v)}</span></Tooltip>;
   };
 
@@ -140,7 +110,7 @@ export default function PerOrderReconcilePage() {
       render: (v: number) => v > 0 ? <Text type="warning">−{yuan(v)}</Text> : '—' },
     { title: '真实收入', dataIndex: 'revenue', width: 90, align: 'right',
       render: (v: number) => <Text strong>{yuan(v)}</Text> },
-    { title: '商品成本', dataIndex: 'cost_goods', width: 90, align: 'right', render: costCell() },
+    { title: '工厂账单', dataIndex: 'cost_goods', width: 90, align: 'right', render: costCell() },
     { title: '物流', dataIndex: 'cost_freight', width: 70, align: 'right', render: (v: number) => yuan(v) },
     { title: '安装', dataIndex: 'cost_install', width: 70, align: 'right', render: (v: number) => yuan(v) },
     { title: '平台扣点', dataIndex: 'cost_platform', width: 80, align: 'right', render: (v: number) => yuan(v) },
@@ -293,14 +263,14 @@ export default function PerOrderReconcilePage() {
         message="每笔订单的完整成本拆解 — 与「经营状况」同口径(会计成本)"
         description={
           <Text style={{ fontSize: 12 }}>
-            净利 = 真实收入(实付−退款) − 成本合计(商品+平台扣点+税+额外售后+单列实报的物流/安装)。
-            <b>物流/安装列=展示值</b>(实际账单金额, 多数单已折在商品成本里, 合计不重复计);
+            净利 = 真实收入(实付−退款) − 成本合计(工厂账单+物流+安装+平台扣点+税+额外售后)。
+            <b>工厂账单=木作+配件+打包</b>，物流和安装单列，各计一次；无法拆分的旧估算单独注明。
 
-            <b style={{ color: '#1677ff' }}>蓝色商品成本=推演</b>(工厂未对账,实际成本到位后覆盖);
+            <b style={{ color: '#1677ff' }}>蓝色表示含估算</b>，逐单采购核实后仅替换对应配件；
             <b>支付宝「已覆盖」</b>=该单已配上支付宝到账流水;<b>对账「推演」</b>=用估算成本。
             <br /><b style={{ color: '#389e0d' }}>工厂成本核对</b>:预算木作/配件/打包来自定价表(预估);
             <b>实际木作</b>=工厂账单(actual_cost,仅木作,「已入账」才有);
-            <b>木作差额</b>=实际−预算(<Text type="danger">正=工厂报价超预算</Text>)。配件/打包工厂账单不含、恒为预估。
+            <b>木作差额</b>=实际−预算(<Text type="danger">正=工厂报价超预算</Text>)。配件及打包的实际与估算来源分别核对。
             合计行下方再减该月<b>推广费、人员成本</b> = 本月真实净利。
           </Text>
         } />
@@ -328,7 +298,7 @@ export default function PerOrderReconcilePage() {
             profitRate={r.net_margin}
             kpis={[
               { label: '销售额', value: yuan(r.revenue) },
-              { label: '商品成本', value: yuan(r.cost_goods) },
+              { label: '工厂账单', value: yuan(r.cost_goods) },
               { label: '总成本', value: yuan(r.cost_total) },
             ]}
             moreRows={[
