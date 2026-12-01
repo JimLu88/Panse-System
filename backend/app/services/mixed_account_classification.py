@@ -28,7 +28,7 @@ def paired_transfer(db, flow):
     # Both sides must be unique; two debits cannot share one credit.
     own = db.scalars(select(AlipayFlow.id).where(
         AlipayFlow.transaction_no == flow.transaction_no,
-        AlipayFlow.account == flow.account,
+        AlipayFlow.account != rows[0].account,
         AlipayFlow.amount == flow.amount,
     )).all()
     return len(own) == 1 and own[0] == flow.id
