@@ -9,7 +9,7 @@ PUT  /api/web-agent/settings   — 修改 (订单默认1天 / 余额流水默认
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Header
@@ -46,13 +46,18 @@ def _freshness(state: dict, category: str, interval_days: int) -> dict:
     if last:
         try:
             dt = datetime.fromisoformat(last)
-            if dt > datetime.now() - timedelta(days=interval_days):
+            # Legacy local timestamps and newer offset-aware receipts coexist.
+            # Interpret legacy values in the ERP business timezone, never the host timezone.
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
+            now = datetime.now(timezone.utc)
+            if dt > now - timedelta(days=interval_days):
                 status = "fresh"
-            elif dt > datetime.now() - timedelta(days=interval_days * 2):
+            elif dt > now - timedelta(days=interval_days * 2):
                 status = "due"
             else:
                 status = "stale"
-        except ValueError:
+        except (ValueError, TypeError):
             pass
     return {"category": category, "last_success": last,
             "interval_days": interval_days, "status": status}
