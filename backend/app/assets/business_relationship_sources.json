@@ -1,6 +1,6 @@
 {
   "version": "2026-12-02.1",
-  "reviewed_at": "2026-12-01T16:52:34.813038+00:00",
+  "reviewed_at": "2026-12-01T17:02:21.159518+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -145,8 +145,8 @@
     "backend/app/services/urgent_fulfillment_feishu.py": "e933dd6f90b512b839f59087be1c96694acc2bc4b3f49f69589fa6f04fc9eefb",
     "backend/app/services/urgent_note_highlights.py": "ac0a1269922e6cc256de25566e806fe4dd322adc39f797a3d7d7c598915f50a7",
     "backend/app/services/factory_provisional_quantity_service.py": "0042ff753c1e58df44c08a71406d2f240a9006c494a6475d0cf4083ad33bcb6b",
-    "backend/app/services/historical_order_daily.py": "b172715a12ff5e58dfb2a25a4a541d5d89d99430d195ec8bb6b1b08e6538fddc",
-    "backend/app/services/historical_order_reconcile.py": "ca0affb9902304941c04efce19c20dcbf78d0bfc84a570d8dc55143ab84d8c34"
+    "backend/app/services/historical_order_daily.py": "09b875dc1b7f11738a94ec42d5cdc15510b91baacc11761305507cd2ec88ddb4",
+    "backend/app/services/historical_order_reconcile.py": "d028fe4a3ec06d53b9bd965291e5e213b2f4b73049aadd4cef81697d4b9dbb42"
   },
   "scoped_review_20261116": {
     "paths": [

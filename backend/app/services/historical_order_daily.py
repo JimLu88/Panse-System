@@ -80,6 +80,9 @@ def decode_bundle(scope, result):
         raise ValueError('history_row_count_mismatch')
     items = parse_items(raw['_items.csv'], rows)
     return {'rows': rows, 'shop_names': [scope['shop_name']],
+            'erp_shop_names': ([scope['shop_name'], '畔色店']
+                               if scope['shop_id'] == '431991266' and scope['shop_name'] == '畔色木作'
+                               else [scope['shop_name']]),
             'source_sha256': hashlib.sha256(raw['_orders.csv']).hexdigest(),
             'observed_at': stamp.isoformat()}, items
 
@@ -125,7 +128,7 @@ def reconcile_items(db, payload, items):
         order = db.scalar(select(Order).where(Order.order_no == row['order_no']))
         matches = list(db.scalars(select(OrderDetail).where(OrderDetail.order_no == row['order_no'],
                          OrderDetail.sub_order_no == row['sub_order_no'], OrderDetail.source == 'import').with_for_update()))
-        if (not order or order.platform != '淘宝' or order.shop not in payload['shop_names']
+        if (not order or order.platform != '淘宝' or order.shop not in payload.get('erp_shop_names', payload['shop_names'])
                 or str(order.order_date) != row['order_date'] or len(matches) != 1):
             held.append({'order_no':row['order_no'],'sub_order_no':row['sub_order_no'],'reason':'missing_or_ambiguous_child'})
             continue

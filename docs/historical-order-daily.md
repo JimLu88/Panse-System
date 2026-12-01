@@ -8,6 +8,8 @@
 
 已有非空金额或物流与官方冲突：只允许本模块之前写入且当前未被改动的值随新官方快照更新，其余记录为待核对。ERP没有的主单/子单保留缺口证据，不生成缺明细的生产单。
 
+官方店铺 431991266 / 畔色木作对应 ERP 旧标签“畔色店”（见 Order.shop 的既有模型约定）。补查兼容两种 ERP 标签，不改原标签及分店税费配置；其他店铺、空标签仍保留身份缺口。
+
 ERP入口为 `app.services.historical_order_daily.run_daily(db)`，日常由 `_orchestrate_locked` 调用，状态保存在 `historical_orders_daily_v1`。Web-Agent入口为 `POST /api/orders/history/run` 和 `GET /api/orders/history/result/{key}`，沿用认证、订单专用登录、运行互斥和按需唤醒。原始文件在输出目录 `_historical_orders/<scope hash>/`，文件名以下划线开头，普通导入扫描不会误吞。
 
 Windows运行目录包含其他已安装未提交改动，新模块按哈希安装，main/jobs仅作小补丁，禁止用旧干净工作树整文件覆盖。安装回执与原文件备份在 `outputs/history-daily-20261202/`。

@@ -64,6 +64,20 @@ def test_parent_human_aftersales_also_protects_children(db_session):
     assert result['children']['held'][0]['reason']=='human_child_status_lock'
 
 
+def test_legacy_erp_shop_label_joins_official_identity_without_changing_tax_label(db_session):
+    order,line=seed(db_session);order.shop='畔色店';db_session.commit()
+    result=daily.import_bundle(db_session,*fixture())
+    assert order.status==line.line_status=='signed'
+    assert order.shop=='畔色店' and result['changed_orders']==1
+
+
+def test_other_shop_is_never_inferred_from_matching_number(db_session):
+    order,line=seed(db_session);order.shop='孚格店';db_session.commit()
+    result=daily.import_bundle(db_session,*fixture())
+    assert order.status==line.line_status=='paid'
+    assert result['held'][0]['reason']=='erp_shop_mismatch'
+
+
 def test_hash_and_scope_fail_before_writes(db_session):
     order,line=seed(db_session); scope,receipt=fixture();receipt['files'][0]['sha256']='bad'
     with pytest.raises(ValueError,match='hash'):daily.import_bundle(db_session,scope,receipt)

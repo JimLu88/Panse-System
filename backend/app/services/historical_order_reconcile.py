@@ -96,7 +96,7 @@ def reconcile_in_session(db, payload, apply=False, expected=None):
         if str(order.order_date) != row['order_date']:
             held.append({'order_no': row['order_no'], 'reason': 'order_date_mismatch'})
             continue
-        if order.platform != '淘宝' or not order.shop or order.shop not in payload['shop_names']:
+        if order.platform != '淘宝' or not order.shop or order.shop not in payload.get('erp_shop_names', payload['shop_names']):
             held.append({'order_no': row['order_no'], 'reason': 'erp_shop_mismatch'})
             continue
         changes = {}
