@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "c4116812b77a950d54e4c5fff597d41367314610fb6cc3678b83defab1fa40a3",
+    "backend/app/services/business_relationship_catalog.py": "540f5f942e1ac76d7fe1355b14a366bf059f7afabf334ad4d4232232055b8e8a",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -145,8 +145,8 @@
     "backend/app/services/urgent_fulfillment_feishu.py": "e933dd6f90b512b839f59087be1c96694acc2bc4b3f49f69589fa6f04fc9eefb",
     "backend/app/services/urgent_note_highlights.py": "ac0a1269922e6cc256de25566e806fe4dd322adc39f797a3d7d7c598915f50a7",
     "backend/app/services/factory_provisional_quantity_service.py": "0042ff753c1e58df44c08a71406d2f240a9006c494a6475d0cf4083ad33bcb6b",
-    "backend/app/services/historical_order_daily.py": "09b875dc1b7f11738a94ec42d5cdc15510b91baacc11761305507cd2ec88ddb4",
-    "backend/app/services/historical_order_reconcile.py": "d028fe4a3ec06d53b9bd965291e5e213b2f4b73049aadd4cef81697d4b9dbb42"
+    "backend/app/services/historical_order_daily.py": "7135f0cd589bf8cf9391b0d14d203b80b26a62a680ba53e65e2923bc136e3901",
+    "backend/app/services/historical_order_reconcile.py": "e8cef441f1b0c1eb5973d3ef385c0ea8c76fa102bb6e72d3deee35051ffe4654"
   },
   "scoped_review_20261116": {
     "paths": [

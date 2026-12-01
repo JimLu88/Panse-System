@@ -21,6 +21,22 @@ STATUSES = {"交易成功": "signed", "交易关闭": "cancelled",
             "等待买家付款": "pending_payment"}
 
 
+def audit_guard(order):
+    """A reviewed difference expires as soon as its business context changes."""
+    return {f: str(getattr(order, f)) if getattr(order, f) is not None else None
+            for f in ('order_no', 'order_date', 'platform', 'shop', 'status',
+                      'paid_amount', 'refund_amount', 'shop_received_amount',
+                      'tracking_no', 'carrier')}
+
+
+def reviewed_difference(order, field, official):
+    audit = (order.platform_field_state or {}).get('historical_audit_v1') or {}
+    if not audit.get('evidence_sha256') or audit.get('guard') != audit_guard(order):
+        return False
+    return any(r.get('field') == field and r.get('official') == str(official)
+               for r in audit.get('reviewed', []))
+
+
 def parse(raw, shop_id, start, end, shop_names):
     for encoding in ("utf-8-sig", "gb18030"):
         try:
@@ -84,7 +100,7 @@ def reconcile_in_session(db, payload, apply=False, expected=None):
     status_locked = human_pks(db, table='orders', field='status')
     extra_locks = {f: human_pks(db, table='orders', field=f)
                    for f in ('customer_confirmed_date', 'tracking_no', 'carrier')}
-    ops, held, unchanged, accepted = [], [], 0, []
+    ops, held, unchanged, accepted, reviewed = [], [], 0, [], []
     observed = datetime.fromisoformat(payload['observed_at'])
     if observed.tzinfo is None:
         raise ValueError('history_source_time_required')
@@ -116,6 +132,11 @@ def reconcile_in_session(db, payload, apply=False, expected=None):
                 value = date.fromisoformat(value)
             old = getattr(order, field)
             if old != value:
+                if reviewed_difference(order, field, value):
+                    reviewed.append({'order_no':order.order_no, 'field':field,
+                                     'before':str(old), 'official':str(value),
+                                     'reason':'audited_basis_difference'})
+                    continue
                 # An explicit aftersales/status decision remains authoritative.
                 # Editing gross paid/refund amounts must not freeze unrelated
                 # later official completion. Financial protections stay intact.
@@ -136,7 +157,7 @@ def reconcile_in_session(db, payload, apply=False, expected=None):
     fingerprint = hashlib.sha256(json.dumps(ops, sort_keys=True).encode()).hexdigest()
     result = {'source_sha256': payload['source_sha256'], 'observed_at': payload['observed_at'],
               'rows': len(payload['rows']), 'changed_orders': len(ops), 'unchanged': unchanged,
-              'held': held, 'ops': ops, 'fingerprint': fingerprint, 'applied': apply}
+              'held': held, 'reviewed': reviewed, 'ops': ops, 'fingerprint': fingerprint, 'applied': apply}
     if apply:
         if not expected or expected['source_sha256'] != payload['source_sha256']:
             raise ValueError('source_changed')

@@ -28,7 +28,7 @@ def node(id, label, domain, field, path, anchor='', note=''):
 
 NODES = [
     node('order.history_daily','三个月前订单每日补查','order','historical_orders_daily_v1 / 官方主表与宝贝表','services/historical_order_daily.py','def run_daily','每天正常三报表后独立分段；原导出未知只收取，同日成功不重导；失败不抹掉当天新单成功。'),
-    node('order.history_facts','历史主单及子单官方状态','order','Order.status / shop_received_amount / customer_confirmed_date / OrderDetail.line_status','services/historical_order_reconcile.py','def reconcile_in_session','店铺、日期、文件哈希及源时间核对；人工状态与金额保留；已有金额只允许本模块拥有且未被改动的值随新官方快照更新。'),
+    node('order.history_facts','历史主单及子单官方状态','order','Order.status / shop_received_amount / customer_confirmed_date / OrderDetail.line_status','services/historical_order_reconcile.py','def reconcile_in_session','店铺、日期、文件哈希及源时间核对；人工状态与金额保留。historical_audit_v1将已核清的净额/毛额、人工裁定及历史子单归档差异单独记为reviewed；订单身份、状态、金额、物流或官方字段改变即失效，重新核对。'),
     node('order.history_links','历史补查后独立补齐联动','automation','projections: sales_rollup / reconciliation / factory_table / urgent_table','services/historical_order_daily.py','def projections','订单与待联动回执同事务；失败仅补未完联动；工厂仅更新既有行的状态、物流与交期，不创建工厂单，不发图，不出库扣库存，不改人工数量和付款。'),
     node('sync.order_push_command','飞书自主推单指令','sync','message_id / feishu_order_push_active_v1','services/feishu_order_push_service.py','def handle_message','仅可信用户与已配置订单/提醒群；同消息去重，运行或未知不重启；推送状态不执行业务'),
     node('order.linked_topup','实物主单与补差单精确生产关联','order','factory_linked_topup_main:<order_no> / FactoryOrder.same_order_topup','services/factory_linked_topup_service.py','def confirm','沿用已核实账务关系；仅一件主单的定制尺寸及数量证据，事实变化即失效，不改价格或交易备注'),

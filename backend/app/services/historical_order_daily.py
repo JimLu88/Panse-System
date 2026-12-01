@@ -123,13 +123,20 @@ def reconcile_items(db, payload, items):
     from app.services.field_change_service import human_pks
     parent_locks = human_pks(db, table='orders', field='status')
     line_locks = human_pks(db, table='order_details', field='line_status')
-    changed, held, accepted = [], [], set()
+    changed, held, accepted, reviewed = [], [], set(), []
     for row in items:
         order = db.scalar(select(Order).where(Order.order_no == row['order_no']))
         matches = list(db.scalars(select(OrderDetail).where(OrderDetail.order_no == row['order_no'],
                          OrderDetail.sub_order_no == row['sub_order_no'], OrderDetail.source == 'import').with_for_update()))
         if (not order or order.platform != '淘宝' or order.shop not in payload.get('erp_shop_names', payload['shop_names'])
                 or str(order.order_date) != row['order_date'] or len(matches) != 1):
+            if (order and not matches and order.platform == '淘宝'
+                    and order.shop in payload.get('erp_shop_names', payload['shop_names'])
+                    and str(order.order_date) == row['order_date']
+                    and core.reviewed_difference(order, 'child:'+row['sub_order_no'], row['status'])):
+                reviewed.append({'order_no':row['order_no'], 'sub_order_no':row['sub_order_no'],
+                                 'reason':'audited_legacy_child_archived'})
+                continue
             held.append({'order_no':row['order_no'],'sub_order_no':row['sub_order_no'],'reason':'missing_or_ambiguous_child'})
             continue
         line = matches[0]
@@ -155,7 +162,7 @@ def reconcile_items(db, payload, items):
         order = db.scalar(select(Order).where(Order.order_no == no))
         order.platform_field_state = {**(order.platform_field_state or {}), 'historical_children': {
             'observed_at':payload['observed_at'], 'source_sha256':payload['source_sha256']}}
-    return {'changed':len(changed), 'order_nos':sorted(set(changed)), 'held':held}
+    return {'changed':len(changed), 'order_nos':sorted(set(changed)), 'held':held, 'reviewed':reviewed}
 
 
 def import_bundle(db, scope, result):
