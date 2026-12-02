@@ -28,7 +28,7 @@ def node(id, label, domain, field, path, anchor='', note=''):
 
 NODES = [
     node('product.gallery_annotations','ERP图片标注与星级','product','GalleryAnnotation.path/product_code/revision/payload/sha256','models/gallery_annotation.py','class GalleryAnnotation','独立图库元数据；不改产品材质、价格和原图。图片变化重新审核，版本号阻止并发覆盖。'),
-    node('product.gallery_curation','图片审核保存','product','purposes/parts/materials/rating/reviewed/external_use','services/gallery_curation.py','def save','产品编码精确隔离；买家秀确认真实客户来源和使用许可；建议标签不自动批准。'),
+    node('product.gallery_curation','图片审核保存','product','purposes/parts/materials/rating/reviewed/external_use','services/gallery_curation.py','def save','产品编码精确隔离；大原图可仅标注；说明图仅内部整理；外发保持格式/大小及客户授权校验；建议标签不自动批准。'),
     node('product.gallery_editor','图库编辑接口','product','图库二级标注评分入口','api/gallery_curation.py','def save_image','只允许登录的管理员和操作员修改；前端分页48张，原图按需预览。'),
     node('product.gallery_mount','图库接口挂载','product','直接挂载完整路径的APIRouter','main.py','app.include_router(gallery_curation_api.router)','兼容运行容器FastAPI；必须用实际app的OpenAPI和HTTP验证，独立路由测试不能替代挂载验收。'),
     node('product.gallery_move','图片整理与标注迁移','product','moved_paths / annotation revision','api/gallery.py','def move_images','仅成功移动后迁移元数据；同名不覆盖；异常遗留旧路径不可外发。'),

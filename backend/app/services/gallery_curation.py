@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.models.gallery_annotation import GalleryAnnotation
 from app.models.product import Product
 
-PURPOSES = ['整体实拍', '尺寸图', '部位细节', '材质图', '买家秀/评价图']
+INTERNAL_PURPOSES = ['宣传说明', '安装说明', '保养说明', '非产品图片']
+PURPOSES = ['整体实拍', '尺寸图', '部位细节', '材质图', '买家秀/评价图'] + INTERNAL_PURPOSES
 PARTS = ['整体', '桌腿', '柜腿', '床腿', '床板', '椅腿', '靠背', '坐面', '扶手', '台面', '柜门', '侧板', '抽屉', '抽屉围板', '抽屉底板', '背板', '层板', '五金', '把手', '脚垫', '走线孔', '内部', '木纹', '封边', '插座', '灯带']
 MATERIALS = ['樱桃木', '黑胡桃木', '榉木', '新西兰松木', '实木多层板', '岩板', '美耐板', '防火板', '珐琅板', '玻璃', '不锈钢']
 VARIANTS = ['', 'glass', 'open', 'stone', 'perforated']
@@ -25,7 +26,7 @@ class AnnotationInput(BaseModel):
     # Binds the user's visible preview to the exact file reviewed.
     fingerprint: str = Field(min_length=1, max_length=100)
     rating: int = Field(default=0, ge=0, le=5, strict=True)
-    purposes: list[str] = Field(default_factory=list, max_length=5)
+    purposes: list[str] = Field(default_factory=list, max_length=9)
     parts: list[str] = Field(default_factory=list, max_length=24)
     materials: list[str] = Field(default_factory=list, max_length=16)
     description: str = Field(default='', max_length=500)
@@ -55,6 +56,8 @@ class AnnotationInput(BaseModel):
             raise ValueError('可外发图片需完成内容核对、用途和评分')
         if self.external_use and self.customer_photo and not self.customer_use_approved:
             raise ValueError('客户图需确认可使用且已处理个人信息')
+        if self.external_use and any(p in INTERNAL_PURPOSES for p in self.purposes):
+            raise ValueError('说明及非产品图片仅用于图库整理，请另审发送版')
         return self
 
 
@@ -108,8 +111,8 @@ def save(db: Session, value: AnnotationInput, user: str) -> dict:
     before = fingerprint(path)
     if before != value.fingerprint:
         raise HTTPException(409, '原图已变化，请刷新预览后重新核对')
-    if path.stat().st_size > 30 * 1024 * 1024:
-        raise HTTPException(422, '图片超过30MB，请先处理')
+    # Large originals still need tags. Delivery has its own strict size gate;
+    # metadata-only reviews hash in bounded chunks without decoding the image.
     if value.external_use:
         from PIL import Image, UnidentifiedImageError
         try:

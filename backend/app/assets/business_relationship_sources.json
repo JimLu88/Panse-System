@@ -1,6 +1,6 @@
 {
   "version": "2026-12-02.4",
-  "reviewed_at": "2026-12-02T14:16:29.817014+00:00",
+  "reviewed_at": "2026-12-02T14:38:15.347947+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -157,7 +157,7 @@
     "backend/app/api/gallery_curation.py": "9fde6b43eae1489dae16209f0f1a8d17673db8b0bcfa9870fbe0b440f6cf1037",
     "backend/app/api/cs_integration.py": "03331f9253a9dac0cd7f1ec1331b1a5c6f0f9cf30b51f8cb3db385378b034ba4",
     "backend/app/models/gallery_annotation.py": "19817af814fff2399476a9c8c744518e9516316b9de986a393c675f65cd12242",
-    "backend/app/services/gallery_curation.py": "d13d2a17b2b4658dbb1f9ba4ea1a7b03fdeb7560155802a5da86e977289d57ee",
+    "backend/app/services/gallery_curation.py": "d5df19b773390506a32a2473c2b5e2eeff4c5195163edf2fefafa6a63224961e",
     "backend/app/main.py": "61412b7f3b361956c6c7745405d3d0c4c9b12a90524f7399281f6f69afadaa4c"
   },
   "scoped_review_20261116": {

@@ -67,6 +67,28 @@ def test_exact_product_and_suggestions_not_approved(data):
     with pytest.raises(HTTPException): service.save(db, value(root, path.replace(CODE, OTHER).replace('测试柜','同编号')), 'test')
 
 
+def test_large_original_can_be_catalogued_but_not_exported(data):
+    db, root, path = data
+    with (root/path).open('ab') as stream:
+        stream.seek(31*1024*1024)
+        stream.write(b'\0' * (31*1024*1024))
+    result=service.save(db,value(root,path,external_use=False), 'test')
+    assert result['reviewed'] and not result['sendable']
+    assert service.approved(db,CODE)==[]
+    with pytest.raises(HTTPException) as error:
+        service.save(db,value(root,path,revision=1,external_use=True), 'test')
+    assert error.value.status_code==422
+    assert not service.serialize(db.get(GalleryAnnotation,path))['sendable']
+
+
+@pytest.mark.parametrize('purpose',service.INTERNAL_PURPOSES)
+def test_editorial_content_is_catalogued_without_becoming_product_photo(data,purpose):
+    db,root,path=data
+    result=service.save(db,value(root,path,external_use=False,purposes=[purpose]),'test')
+    assert result['purposes']==[purpose] and not result['sendable']
+    with pytest.raises(ValidationError):value(root,path,purposes=[purpose])
+
+
 @pytest.mark.parametrize('change', [dict(rating=6), dict(rating=1.5), dict(parts=['未知部位']),
     dict(external_use=True, reviewed=False), dict(external_use=True, rating=0),
     dict(external_use=True, customer_photo=True), dict(purposes=['买家秀/评价图']), dict(variant='any')])
