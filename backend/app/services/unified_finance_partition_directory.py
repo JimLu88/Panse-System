@@ -42,7 +42,7 @@ def _matches_properties(actual_properties, wanted):
     actual = actual_properties.get('filter_info', {})
     expected = wanted['filter_info']
     actual_hidden = actual_properties.get('hidden_fields')
-    return (actual.get('conjunction') == 'and' and not actual.get('condition_omitted')
+    return (isinstance(actual, dict) and actual.get('conjunction') == 'and' and not actual.get('condition_omitted')
             and _filter_signature(actual.get('conditions', [])) == _filter_signature(expected['conditions'])
             and isinstance(actual_hidden, list) and all(isinstance(v, str) for v in actual_hidden)
             and sorted(actual_hidden) == sorted(wanted['hidden_fields']))
@@ -50,7 +50,7 @@ def _matches_properties(actual_properties, wanted):
 
 def _assert_properties(actual_properties, wanted, logical):
     actual = actual_properties.get('filter_info', {})
-    if (actual.get('conjunction') != 'and' or actual.get('condition_omitted')
+    if (not isinstance(actual, dict) or actual.get('conjunction') != 'and' or actual.get('condition_omitted')
             or _filter_signature(actual.get('conditions', [])) != _filter_signature(wanted['filter_info']['conditions'])):
         raise ValueError('partition_directory_filter_readback_failed:' + logical)
     if not _matches_properties(actual_properties, wanted):
@@ -58,7 +58,18 @@ def _assert_properties(actual_properties, wanted, logical):
 
 
 def _read_properties(client, plan):
-    return client.request('GET', client.table_path(plan['directory']) + '/views/' + plan['view_id']).get('view', {}).get('property', {})
+    view = client.request('GET', client.table_path(plan['directory']) + '/views/' + plan['view_id']).get('view')
+    if not isinstance(view, dict):
+        raise ValueError('partition_navigation_view_readback_invalid:' + plan['logical'])
+    properties = view.get('property')
+    # Feishu returns explicit null for a new, unconfigured grid. This is
+    # empty metadata only; active and pending filters still require exact
+    # readback below and must never be inferred from an empty response.
+    if properties is None:
+        return {}
+    if not isinstance(properties, dict):
+        raise ValueError('partition_navigation_view_property_invalid:' + plan['logical'])
+    return properties
 
 
 def _adopt_pending(client, entry, pending):

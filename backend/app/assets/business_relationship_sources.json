@@ -1,6 +1,6 @@
 {
   "version": "2026-12-03.unified-finance",
-  "reviewed_at": "2026-12-02T22:13:16.994081+00:00",
+  "reviewed_at": "2026-12-02T22:42:51.918489+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -192,7 +192,7 @@
     "backend/app/services/unified_finance_inventory_bridge.py": "4a01b79a6b8e71292585182891d8f62d96f4b1407fb92c77c8b6c5e854764c5e",
     "backend/app/services/unified_finance_sharding.py": "f235e33432448d8891bc55eb4f500fe1814dc8e46ffc4bf361cc82ca8e0a451f",
     "backend/app/services/unified_finance_formula_topology.py": "d0d9c55a86b5b7116210d83e79f1e6e61b0e9a18a6b96b9573b9cfa670c7540a",
-    "backend/app/services/unified_finance_partition_directory.py": "0b4275843f60b29a62c88d65c64f098a61d07398065a8f726d8ae9aad79eff5c"
+    "backend/app/services/unified_finance_partition_directory.py": "79e217d2bbe775439994134a0e579f4fc2d7495ac3d7f8c6a75b93eba352277a"
   },
   "scoped_review_20261116": {
     "paths": [
