@@ -3,6 +3,8 @@
 Public entry point: build_snapshot(db=None, snapshot_path=..., supplements_path=...,
                                   source=None, supplements=None, as_of=None, year=2026).
 Returns the ledger's integer-fen normalized contract alongside INTERNAL raw tables.
+Pure health/task history is captured as full-history SQL aggregate evidence;
+its original detail stays in ERP and is never represented as copied raw rows.
 Only ``normalized`` is suitable for result projection; raw tables are not an API
 payload. No legacy calculation, import, event, synchronization or write is called.
 
@@ -110,6 +112,7 @@ def snapshot_from_session(db) -> dict:
         if isolation not in {"repeatable read", "serializable"} or readonly != "on":
             raise ValueError("existing finance source transaction must be repeatable-read and read-only")
     tables = {}
+    status_evidence = {}
     missing = []
     with db.no_autoflush:
         available = set(inspect(db.connection()).get_table_names())
@@ -133,13 +136,14 @@ def snapshot_from_session(db) -> dict:
             settings = [_jsonable(dict(row)) for row in rows]
         # Additional business/status pages use strict per-table column lists,
         # inside this exact same transaction. Never SELECT * from chat/users.
-        for name, rows in capture_catalog_tables(db).items():
+        for name, rows in capture_catalog_tables(db, status_evidence=status_evidence).items():
             tables.setdefault(name, rows)
         missing = [name for name in missing if name not in tables]
     observed = datetime.now(timezone.utc)
     return {"observed_at": observed.isoformat(),
             "as_of": observed.astimezone(timezone(timedelta(hours=8))).date().isoformat(), "tables": tables,
             "settings": settings, "missing_tables": missing,
+            "catalog_status_aggregates": status_evidence,
             "consistency": "repeatable_read_read_only" if dialect == "postgresql" else "caller_transaction",
             "version": {"source": "sqlalchemy_read_only"}}
 
@@ -1262,6 +1266,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
     """Normalize a clean SQLAlchemy Session OR saved audit JSON, without writes."""
     from app.services.unified_finance_source_catalog import (
         SOURCE_TABLES as CATALOG_SOURCE_TABLES, build_catalog_sources,
+        status_aggregates, catalog_record_counts,
     )
     if db is not None and (source is not None or snapshot_path is not None):
         raise ValueError("choose Session or frozen source, not both")
@@ -1280,7 +1285,9 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         {k:v for k,v in row.items() if k in SOURCE_COLUMN_ALLOWLIST[name]}
         for row in rows] if name in SOURCE_COLUMN_ALLOWLIST else rows)
         for name, rows in tables.items() if name in permitted_tables}
+    del tables
     raw["settings"] = [_jsonable(r) for r in raw.get("settings", []) if r.get("key") in SETTING_KEYS and not r.get("is_secret")]
+    status_evidence = status_aggregates(raw)
     if as_of is not None and not iso_day(as_of):
         raise ValueError("explicit source cutoff is invalid")
     cutoff = iso_day(as_of) if as_of is not None else (iso_day(raw.get("as_of")) or iso_day(raw.get("observed_at")))
@@ -1295,9 +1302,12 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
                             date_evidence=date_evidence if date_evidence is not None else raw.get("date_evidence"),
                             product_lineage_evidence=product_lineage_evidence if product_lineage_evidence is not None else raw.get('product_lineage_evidence'))
     normalized = normalizer.run()
-    fingerprint = _digest({"tables": raw["tables"], "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
+    source_identity = {"tables": raw["tables"], "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
                            "date_evidence": normalizer.date_evidence,
-                           "product_lineage_evidence":normalizer.product_lineage_evidence})
+                           "product_lineage_evidence":normalizer.product_lineage_evidence}
+    if status_evidence:
+        source_identity['catalog_status_aggregates'] = status_evidence
+    fingerprint = _digest(source_identity)
     financial_fingerprint = _digest({"tables": {name: raw["tables"].get(name) for name in SOURCE_TABLES},
                                      "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
                                      "date_evidence": normalizer.date_evidence,
@@ -1315,9 +1325,11 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
             "source_code_version": raw.get("version"), "source_mode": "session" if db is not None else "frozen",
             "tables": raw["tables"], "settings": raw["settings"], "normalized": normalized,
             "read_only": True, "business_writes": False,
-            "source_counts": {k: len(v) for k, v in raw["tables"].items()},
+            "source_counts": catalog_record_counts(raw),
             "consistency": raw.get("consistency", "frozen_files"),
             "supplement_observed_at": extra.get("observed_at")}
+    if status_evidence:
+        result['catalog_status_aggregates'] = status_evidence
     result["source_datasets"] = build_source_datasets(result)
     result["source_datasets"].update(build_catalog_sources(snapshot=result))
     return result

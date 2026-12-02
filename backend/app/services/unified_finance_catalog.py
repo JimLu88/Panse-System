@@ -11,7 +11,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 
 _DATA_PATH = Path(__file__).with_name("unified_finance_catalog_data.json")
@@ -54,9 +54,12 @@ def get_catalog(bindings: Mapping[str, Mapping[str, Any]] | None = None) -> dict
     """
     catalog = deepcopy(_approved_catalog())
     by_key = {row["table_key"]: row for row in catalog["tables"] + catalog["support_tables"]}
-    directory_keys={'finance_results_directory','business_sources_directory','tools_status_directory'}
+    directory_keys={'finance_results_directory','business_sources_directory','tools_status_directory',
+                    'partition_directory','case_partition_directory'}
     catalog['directories']=[]
     assigned: set[tuple[str, str]] = set()
+    navigation_views=set()
+    navigation_tables=set()
     for key, binding in (bindings or {}).items():
         if key not in by_key:
             if key in directory_keys:
@@ -66,7 +69,36 @@ def get_catalog(bindings: Mapping[str, Mapping[str, Any]] | None = None) -> dict
             raise ValueError(f"未知财务目录键: {key}")
         row = by_key[key]
         table_id = binding.get("feishu_table_id") or binding.get("table_id")
-        if table_id:
+        if binding.get('partition_navigation') is True:
+            parts=binding.get('parts')
+            if (binding.get('verified') is not True or not isinstance(parts,list) or not parts
+                    or any(not isinstance(part,Mapping) for part in parts)):
+                raise ValueError('分表导航缺少已核验的完整物理分片')
+            def exact_identity(value, *, require_view=False):
+                url=_safe_feishu_url(value.get('feishu_url'))
+                base=value.get('base_id');table=value.get('table_id')
+                if not url or not base or not table or value.get('verified') is not True:
+                    raise ValueError('分表链接身份不完整')
+                parsed=urlparse(url);query=parse_qs(parsed.query)
+                if parsed.path.rstrip('/')!='/base/'+str(base) or query.get('table')!=[str(table)]:
+                    raise ValueError('分表链接与已核验表身份不一致')
+                if require_view and (len(query.get('view',[]))!=1 or not query['view'][0]):
+                    raise ValueError('分表导航缺少独立视图')
+                return (str(base),str(table)),query.get('view',[''])[0]
+            nav_identity,view=exact_identity(binding,require_view=True)
+            if (*nav_identity,view) in navigation_views:
+                raise ValueError('两个固定结果表不能共用同一个分表导航视图')
+            navigation_views.add((*nav_identity,view));navigation_tables.add(nav_identity)
+            for part in parts:
+                identity,_=exact_identity(part)
+                if identity in assigned:
+                    raise ValueError('两个固定结果表不能共用同一个飞书物理表')
+                assigned.add(identity)
+            if binding.get('part_count',len(parts))!=len(parts):
+                raise ValueError('分表导航记录的片数与明细不一致')
+            row['feishu_parts']=deepcopy(parts)
+            row['partition_count']=len(parts)
+        elif table_id:
             identity = (str(binding.get("base_id") or row["base_key"]), str(table_id))
             if identity in assigned:
                 raise ValueError("两个固定结果表不能共用同一个飞书物理表")
@@ -76,6 +108,8 @@ def get_catalog(bindings: Mapping[str, Mapping[str, Any]] | None = None) -> dict
         row['retained_notes_url']=_safe_feishu_url(binding.get('retained_notes_url'))
         row["binding_status"] = "verified" if table_id and binding.get("verified") is True else "not_verified"
         row["binding_verified_at"] = binding.get("verified_at") if row["binding_status"] == "verified" else None
+    if assigned & navigation_tables:
+        raise ValueError('分表导航不能充当财务明细表')
     return catalog
 
 

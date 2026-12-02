@@ -16,6 +16,9 @@ from sqlalchemy.orm import Session
 from app.models.unified_finance import UnifiedFinanceBatch, UnifiedFinanceControl, UnifiedFinanceNote, UnifiedFinanceRow
 
 
+_STAGE_FLUSH_ROWS = 500
+
+
 def digest(value) -> str:
     from app.services.unified_finance_hash import canonical_digest
     return canonical_digest(value)
@@ -53,8 +56,13 @@ def bump_note_revision(db: Session) -> int:
 
 
 def stage(db: Session, snapshot: dict, result: dict) -> UnifiedFinanceBatch:
-    """Store immutable inputs + expected independent results; never auto-publish."""
-    if result.get('input_hash')!=digest(snapshot):
+    """Stage bounded row batches; caller commits or rolls back the one transaction.
+
+    Flush releases pending ORM objects, but never commits a partial result or
+    publishes it. Any error still requires the caller's transaction rollback.
+    """
+    input_hash = digest(snapshot)
+    if result.get('input_hash')!=input_hash:
         raise ValueError('calculation_input_mismatch')
     if result.get('result_hash')!=digest({k:v for k,v in result.items() if k!='result_hash'}):
         raise ValueError('calculation_result_tampered')
@@ -66,7 +74,7 @@ def stage(db: Session, snapshot: dict, result: dict) -> UnifiedFinanceBatch:
     note_revision = state.revision
     if snapshot.get('note_revision',0)!=note_revision:
         raise ValueError('notes_changed_during_calculation')
-    identity = {'source': snapshot.get('fingerprint') or digest(snapshot),
+    identity = {'source': snapshot.get('fingerprint') or input_hash,
                 'formula': result.get('formula_version') or result.get('engine_formula_version') or 'unified-v1',
                 'engine':result.get('engine_formula_version'),'calculation_hash':result['result_hash'],'notes': note_revision}
     fingerprint = digest(identity)
@@ -103,6 +111,7 @@ def stage(db: Session, snapshot: dict, result: dict) -> UnifiedFinanceBatch:
             datasets[name]=values.get('rows',[])
         else:
             datasets[name]=values
+    pending_rows = 0
     for table_key, values in datasets.items():
         seen=set(); rows=[]
         for index, value in enumerate(values):
@@ -111,8 +120,13 @@ def stage(db: Session, snapshot: dict, result: dict) -> UnifiedFinanceBatch:
             if row_id in seen:
                 raise ValueError(f'duplicate_result_identity:{table_key}:{row_id}')
             seen.add(row_id)
-            rows.append((row_id,digest(row)))
-            db.add(UnifiedFinanceRow(batch_id=batch.id,table_key=table_key,row_id=row_id,content_hash=digest(row),payload=row))
+            content_hash = digest(row)
+            rows.append((row_id,content_hash))
+            db.add(UnifiedFinanceRow(batch_id=batch.id,table_key=table_key,row_id=row_id,content_hash=content_hash,payload=row))
+            pending_rows += 1
+            if pending_rows >= _STAGE_FLUSH_ROWS:
+                db.flush()
+                pending_rows = 0
         manifest['counts'][table_key]=len(rows)
         manifest['row_sets'][table_key]=digest(sorted(rows))
     batch.source_manifest=copy.deepcopy(manifest)

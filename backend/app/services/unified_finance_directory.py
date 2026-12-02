@@ -190,11 +190,23 @@ normalizer. Publication is supplied evidence, never inferred from can_publish.
             rows.append(_status_row(key, specs[key]['name'], message, batch_id,
                 status='source_missing' if missing else 'connected_empty', detail={'sources': list(names), 'missing': missing}))
         output[key] = rows
-    coverage = [{'id': name, 'record_count': count, 'source_version': snapshot.get('source_version'),
-                 'status': 'captured'} for name, count in sorted(snapshot.get('source_counts', {}).items())]
-    output['foundation_01'] = [_fields(row, 'foundation_01', batch_id,
-        source_label='本批数据库取数覆盖；原始文件全量覆盖须另有导出回执。') for row in coverage] or [
-        _status_row('foundation_01', specs['foundation_01']['name'], '本批没有提供来源表覆盖清单，未宣称文件导出完整。', batch_id)]
+    from app.services.unified_finance_source_catalog import status_aggregates
+    aggregates = status_aggregates(snapshot)
+    output['foundation_01'] = []
+    for name, count in sorted(snapshot.get('source_counts', {}).items()):
+        row = {'id': name, 'record_count': count, 'source_version': snapshot.get('source_version'),
+               'status': 'captured'}
+        label = '本批数据库取数覆盖；原始文件全量覆盖须另有导出回执。'
+        if name in aggregates:
+            evidence = aggregates[name]
+            row.update(status='aggregated' if count else 'aggregated_empty',
+                       capture_mode=evidence['mode'], detail_rows_captured=0,
+                       detail_location=evidence['detail_location'], coverage=evidence['coverage'])
+            label = '运行日志按全历史汇总计数；本批未复制逐条日志，明细保留在原ERP。'
+        output['foundation_01'].append(_fields(row, 'foundation_01', batch_id, source_label=label))
+    if not output['foundation_01']:
+        output['foundation_01'] = [_status_row('foundation_01', specs['foundation_01']['name'],
+            '本批没有提供来源表覆盖清单，未宣称文件导出完整。', batch_id)]
     evidence=snapshot.get('account_control_evidence') or {}
     for document in evidence.get('documents',[]):
         # Preserve exact document identity/control facts without copying every
@@ -262,7 +274,7 @@ def _link(binding):
 
 
 def directory_rows(catalog, bindings, snapshot, result, batch_id, *, support_rows=None, formula_inputs=None):
-    """One master directory of all 188 physical tables plus two local shortcuts."""
+    """One logical business entry; overflow links enumerate every physical part."""
     physical = physical_specs(catalog)
     specs = {s['table_key']: s for s in catalog['tables'] + catalog['support_tables']}
     supplied = {**(support_rows or {}), **(formula_inputs or {})}
@@ -296,13 +308,18 @@ def directory_rows(catalog, bindings, snapshot, result, batch_id, *, support_row
             status = '本批写入清单尚未提供'
         if not url:
             status = '物理表身份尚未核实；' + status
+        part_count = binding.get('part_count', 1)
+        if type(part_count) is not int or part_count < 1:
+            raise ValueError('directory_invalid_partition_count:' + key)
+        if part_count > 1:
+            status += f'；共{part_count}张明细，请从全部明细入口查看。'
         row = {'内容/订单': table['name'], '分类': groups.get(table['base_key'], table['base_key']),
                '日期': str(snapshot.get('as_of', '')), '处理结果': status,
                '记录编号': f'{batch_id}:directory:{key}', '批次': str(batch_id), '来源编号': key,
                '详情': _json({'table_key': key, 'dataset': dataset, 'allowed_note': bool(spec.get('allowed_note') and not spec.get('read_only')),
                              'source_status': source.get('status'), 'base_key': table['base_key']})}
         if url:
-            row['表格链接'] = {'text': '打开表格', 'link': url}
+            row['表格链接'] = {'text': '打开全部明细' if part_count > 1 or binding.get('partition_navigation') else '打开表格', 'link': url}
         if count is not None:
             row['记录数'] = count
         rows.append((table['base_key'], row))

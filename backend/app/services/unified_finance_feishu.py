@@ -219,8 +219,26 @@ class ShadowFeishu:
                 raise ValueError('table_rename_unknown_readback_required:'+key)
             else:
                 renames.append(spec)
-        if len(existing)+len(missing)>80:
+        remote_ids={table['table_id'] for table in existing}
+        remote_names={table['name'] for table in existing}
+        # A timed-out create can still be in flight. Reserve its slot until an
+        # exact ID (or the claimed name before an ID exists) is read back.
+        unconfirmed=sum(1 for table in self.state['tables'].values()
+            if table.get('app_token')==app
+            and (table['table_id'] not in remote_ids if table.get('table_id')
+                 else table.get('name') not in remote_names))
+        projected_tables=len(existing)+len(missing)+unconfirmed
+        if projected_tables>80:
             raise ValueError('shadow_base_capacity_budget_exceeded')
+        if missing:
+            # The platform limit includes dashboards and foreign tables. Read
+            # it only for new tables; a failed/incomplete GET is never zero.
+            dashboard_total=self.request('GET',f'/bitable/v1/apps/{app}/dashboards',
+                params={'page_size':1}).get('total')
+            if type(dashboard_total) is not int or dashboard_total<0:
+                raise ValueError('shadow_dashboard_total_unverified')
+            if projected_tables+dashboard_total>100:
+                raise ValueError('shadow_base_table_dashboard_limit_exceeded')
         for spec,table in found:
             adopt(spec,table)
         self.checkpoint(self.state)

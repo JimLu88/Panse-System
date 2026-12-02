@@ -104,6 +104,8 @@ IMPLEMENTATION_FILES = (
     "unified_finance_hash.py",
     "unified_finance_inventory.py", "unified_finance_inventory_bridge.py", "unified_finance_period_control.py",
     "unified_finance_checkpoint.py",
+    "unified_finance_sharding.py", "unified_finance_formula_topology.py",
+    "unified_finance_partition_directory.py",
 )
 
 
@@ -280,6 +282,7 @@ def run_shadow(db: Session, *, capture: Callable[[], dict], adapter: ExternalAda
                  cutoff=snapshot["as_of"], financial_complete=result["can_publish"],
                  exception_count=len(result["datasets"]["exceptions"]),
                  blocking_count=sum(1 for row in result["datasets"]["exceptions"] if row["blocking"]))
+            del raw
             batch = store.stage(db, snapshot, result)
             persist_inventory_baseline(db, snapshot, batch)
             persist_account_controls(db, snapshot, batch.id)
@@ -323,9 +326,17 @@ def run_shadow(db: Session, *, capture: Callable[[], dict], adapter: ExternalAda
                 raise ValueError("external_result_set_mismatch")
             save("external_verified", verification=verification)
 
+            # The original input is already sealed in the batch archive. Keep
+            # its comparison digest, not another full live object graph while
+            # independently recapturing and recalculating all current facts.
+            original_result_hash = digest(_financial_result_identity(result))
+            original_can_publish = result["can_publish"]
+            del kwargs, snapshot, result
+
             current_raw = capture()
             current_notes = _note_revision(db)
             current = canonical_snapshot(apply_notes(db, current_raw), current_notes)
+            del current_raw
             current["implementation_hash"] = implementation_fingerprint()
             if current["implementation_hash"] != implementation_hash:
                 save("stale_formula", error_code="implementation_changed_before_publication", complete=False, published=False)
@@ -335,12 +346,12 @@ def run_shadow(db: Session, *, capture: Callable[[], dict], adapter: ExternalAda
                 return copy.deepcopy(state)
             # Fresh computation also catches a changed engine implementation.
             current_result = calculate(current)
-            if digest(_financial_result_identity(current_result)) != digest(_financial_result_identity(result)):
+            if digest(_financial_result_identity(current_result)) != original_result_hash:
                 save("stale_formula", error_code="formula_changed_before_publication", complete=False, published=False)
                 return copy.deepcopy(state)
             from app.services.unified_finance_cases import reconcile_cases
             reconcile_cases(db,current,current_result,batch_id=batch.id,observed_at=_stamp())
-            if not result["can_publish"]:
+            if not original_can_publish:
                 batch.verification = {**batch.verification, **verification, "state": "financial_blocked"}
                 save("financial_blocked", complete=True, published=False)
                 return copy.deepcopy(state)
@@ -400,13 +411,13 @@ def run_daily_shadow(db: Session | None = None, *, source_db: Session | None = N
     canonical = canonical_snapshot(apply_notes(db, raw, persist=False), notes)
     canonical["implementation_hash"] = implementation_fingerprint()
     run_key = f"daily-{as_of}-{digest(canonical)[:16]}"
-    first = True
+    del canonical
+    first_snapshot = [raw]
+    del raw
 
     def capture_once_then_refresh():
-        nonlocal first
-        if first:
-            first = False
-            return raw
+        if first_snapshot:
+            return first_snapshot.pop()
         return capture()
 
     return run_shadow(db, capture=capture_once_then_refresh, adapter=adapter,

@@ -77,6 +77,34 @@ def test_support_formula_tables_are_owned_by_formula_writer_only():
     assert '核对草稿' in rows['control_04'][0]['处理结果']
 
 
+def test_status_aggregate_coverage_does_not_claim_captured_log_details():
+    import json
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from tests.test_unified_finance_source_status_aggregate import populate
+    from app.services.unified_finance_source_catalog import capture_catalog_tables, catalog_record_counts
+    engine = create_engine('sqlite:///:memory:')
+    try:
+        with Session(engine) as db:
+            populate(db, count=4)
+            aggregate = {}
+            tables = capture_catalog_tables(db, status_evidence=aggregate)
+        s = snapshot()
+        s.update(tables=tables, catalog_status_aggregates=aggregate)
+        s['source_counts'] = catalog_record_counts(s)
+        rows = foundation_rows(s, result(), 7)['foundation_01']
+        for name in aggregate:
+            row = next(row for row in rows if row['来源编号'] == name)
+            detail = json.loads(row['详情'])
+            assert detail['record_count'] == 4
+            assert detail['status'] == 'aggregated'
+            assert detail['detail_rows_captured'] == 0
+            assert detail['detail_location'] == 'original_erp_table'
+            assert '全历史' in row['处理结果'] and '未复制逐条日志' in row['处理结果']
+    finally:
+        engine.dispose()
+
+
 def test_actual_support_rows_are_mapped_without_mutating_sources():
     s = snapshot()
     s['normalized'] = {'cash_events': [{'id': 'C1', 'date': '2026-11-02', 'amount_cents': -1234}],

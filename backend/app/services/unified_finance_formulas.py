@@ -25,19 +25,71 @@ MAIN_KNOWN_FLAGS={
 
 
 class FormulaCalculation:
-    def __init__(self,client,batch_id,*,prepared_fields=None):
+    def __init__(self,client,batch_id,*,prepared_fields=None,table_parts=None,
+                 formula_generation=None,formula_budget=None):
         self.client=client;self.batch=str(batch_id)
         # This map belongs to one preparation only. The client itself remains
         # uncached, so execute and final verification always reread live fields.
-        self.fields=prepared_fields if prepared_fields is not None else {}
+        self.topology=None
+        if table_parts is not None and (formula_generation is not None or any(len(parts)>1 for parts in table_parts.values())):
+            from app.services.unified_finance_formula_topology import FormulaTopology
+            self.topology=FormulaTopology(table_parts,formula_generation,budget=formula_budget)
+        self.physical_fields=prepared_fields if prepared_fields is not None else {}
+        self.fields={} if self.topology else self.physical_fields
+        self._formula_names={}
         self.formulas={}
 
     def prepare_fields(self,key):
+        if self.topology:
+            parts=self.topology.physical_keys(key)
+            for physical in parts:
+                if physical not in self.physical_fields:
+                    self.physical_fields[physical]=self.client.fields(physical)
+            common=set(self.physical_fields[parts[0]])
+            for physical in parts[1:]:
+                common.intersection_update(self.physical_fields[physical])
+            view=self.fields.setdefault(key,{})
+            view.clear()
+            for name in common:
+                first=self.physical_fields[parts[0]][name]
+                if any(self.physical_fields[physical][name]['type']!=first['type'] for physical in parts):
+                    raise ValueError('shard_field_type_changed:'+key+':'+name)
+                view[name]=first
+            for logical,actual in self._formula_names.get(key,{}).items():
+                if all(actual in self.physical_fields[physical] for physical in parts):
+                    view[logical]=self.physical_fields[parts[0]][actual]
+            return view
         if key not in self.fields:
             self.fields[key]=self.client.fields(key)
         return self.fields[key]
 
     def ensure_input_field(self,key,spec):
+        if self.topology:
+            self.prepare_fields(key)
+            name=spec['field_name'];parts=self.topology.physical_keys(key)
+            # Check every target before creating the first field. External or
+            # old-generation fields count against the real metadata budget.
+            for physical in parts:
+                fields=self.physical_fields[physical]
+                found=fields.get(name)
+                if found and found['type']!=spec['type']:
+                    raise ValueError('field_type_changed:'+physical+':'+name)
+                self.topology.budget.field(physical,fields,name)
+            for physical in parts:
+                fields=self.physical_fields[physical]
+                if name in fields:
+                    continue
+                try:
+                    created=self.client.request('POST',self.client.table_path(physical)+'/fields',json=spec)['field']
+                    if (created.get('field_name')!=name or created.get('type')!=spec['type']
+                            or not created.get('field_id')):
+                        raise ValueError('owned_field_create_readback_failed')
+                except Exception:
+                    self.physical_fields.pop(physical,None)
+                    self.fields.pop(key,None)
+                    raise
+                fields[name]=created
+            return self.prepare_fields(key)[name]
         current=self.prepare_fields(key)
         found=current.get(spec['field_name'])
         if found:
@@ -68,10 +120,67 @@ class FormulaCalculation:
                     self.ensure_input_field(key,field(name,2,formatter='0'))
 
     def ref(self,key,name,current=False):
+        if self.topology:
+            return self.topology.ref(key,name,current)
         fid=self.fields[key][name]['field_id']
         return f'CurrentValue.$field[{fid}]' if current else f'bitable::$table[{self.client.state["tables"][key]["table_id"]}].$field[{fid}]'
 
     def formula(self,key,name,expression):
+        if self.topology:
+            self.prepare_fields(key)
+            actual_name=self.topology.field_name(name)
+            compiled={}
+            def table_id(referenced):
+                value=self.client.state['tables'][referenced]
+                # Every formula-connected shard must remain in one Base.
+                destination_base=self.client.state['tables'][physical].get('app_token')
+                if destination_base and value.get('app_token')!=destination_base:
+                    raise ValueError('formula_cross_base_reference:'+referenced)
+                return value['table_id']
+            def field_id(logical,physical,column):
+                self.prepare_fields(logical)
+                actual=self._formula_names.get(logical,{}).get(column,column)
+                found=self.physical_fields[physical].get(actual)
+                if not found or not found.get('field_id'):
+                    raise ValueError('formula_dependency_field_missing:'+physical+':'+actual)
+                if found['type']==20 and column not in self._formula_names.get(logical,{}):
+                    raise ValueError('formula_generation_dependency_not_installed:'+logical+':'+column)
+                return found['field_id']
+            for physical in self.topology.physical_keys(key):
+                self.topology.budget.field(physical,self.physical_fields[physical],actual_name)
+                value=self.topology.compile(expression,key,physical,table_id=table_id,field_id=field_id)
+                self.topology.budget.expression(physical,actual_name,value)
+                compiled[physical]=value
+            for physical,value in compiled.items():
+                fields=self.physical_fields[physical]
+                found=fields.get(actual_name)
+                try:
+                    if found:
+                        if found['type']!=20 or found.get('property',{}).get('formula_expression')!=value:
+                            previous=found.get('property',{}).get('formula_expression')
+                            approved=self.client.state.get('formula_upgrade_from',{}).get(physical+':'+actual_name)
+                            if (found['type']!=20 or not approved or digest(previous)!=approved
+                                    or self.client.state.get('published_batches')):
+                                raise ValueError('formula_changed:'+actual_name)
+                            found=self.client.request('PUT',self.client.table_path(physical)+'/fields/'+found['field_id'],
+                                json=field(actual_name,20,formula_expression=value))['field']
+                    else:
+                        found=self.client.request('POST',self.client.table_path(physical)+'/fields',
+                            json=field(actual_name,20,formula_expression=value))['field']
+                    if (found.get('field_name')!=actual_name or found.get('type')!=20 or not found.get('field_id')
+                            or found.get('property',{}).get('formula_expression')!=value):
+                        raise ValueError('owned_formula_create_readback_failed:'+physical+':'+actual_name)
+                except Exception:
+                    # An unknown POST can have created the column. Never retry
+                    # creation with stale metadata on this preparation object.
+                    self.physical_fields.pop(physical,None)
+                    self.fields.pop(key,None)
+                    raise
+                fields[actual_name]=found
+                self.formulas[physical+':'+actual_name]=value
+            self._formula_names.setdefault(key,{})[name]=actual_name
+            self.prepare_fields(key)
+            return self.ref(key,name)
         f=self.fields[key].get(name)
         if f:
             if f['type']!=20 or f.get('property',{}).get('formula_expression')!=expression:
@@ -87,6 +196,8 @@ class FormulaCalculation:
         return self.ref(key,name)
 
     def filtered(self,source,column,dest,matches,*,extra=None,function='SUM'):
+        if self.topology:
+            return self.topology.filtered(source,column,dest,matches,extra=extra,function=function)
         conditions=[f'{self.ref(source,a,True)}={self.ref(dest,b)}' for a,b in matches]
         if extra:
             conditions.extend(extra)
@@ -202,6 +313,35 @@ class FormulaCalculation:
         expected['calculation_02']={self.batch+':'+r['id']:{name:r[key] for name,key in mapping.items() if key not in ('order_cost_cents','period_cost_cents')} for r in result['datasets']['orders']}
         return expected
 
+    def records(self,key):
+        """Read each physical shard once; never substitute an older formula field."""
+        if not self.topology:
+            yield from self.client.records(key)
+            return
+        aliases=self._formula_names.get(key,{})
+        for physical in self.topology.physical_keys(key):
+            for record in self.client.records(physical):
+                fields=dict(record['fields'])
+                for logical,actual in aliases.items():
+                    fields.pop(logical,None)
+                    if actual in record['fields']:
+                        fields[logical]=record['fields'][actual]
+                yield {**record,'fields':fields}
+
+    def actual_formula_name(self,key,name):
+        """Logical amount/known flag -> this preparation's physical column."""
+        return self._formula_names.get(key,{}).get(name,name)
+
+    def visible_formula_names(self,physical):
+        """Only the installed generation; callers hide other type-20 fields."""
+        prefix=physical+':'
+        return {identity[len(prefix):] for identity in self.formulas if identity.startswith(prefix)}
+
+    def formula_aliases(self,key):
+        if self.topology:
+            return dict(self._formula_names.get(key,{}))
+        return {name:name for name in self.visible_formula_names(key)}
+
     def verify(self,result,*,attempts=8,wait_seconds=2,extra_expected=None,known_flags=None):
         expected=self.expected_values(result)
         expected.update(extra_expected or {})
@@ -210,7 +350,7 @@ class FormulaCalculation:
             last=[];observed={}
             for table,rows in expected.items():
                 found={}
-                for record in self.client.records(table):
+                for record in self.records(table):
                     f=record['fields']
                     if scalar(f.get('批次'))!=self.batch:
                         continue

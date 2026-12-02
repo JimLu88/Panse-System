@@ -22,6 +22,7 @@ dependencies = [
     "pillow>=10.0",
     "msoffcrypto-tool>=5.1",
     "sqlglot>=25.0",
+    "ijson==3.4.0.post0",
 ]
 
 [project.optional-dependencies]

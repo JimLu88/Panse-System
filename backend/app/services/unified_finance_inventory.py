@@ -556,7 +556,8 @@ def calculate_inventory(facts, *, previous=None):
     for (group, when), rows in dates.items():
         if len(rows) > 1 and (any(type(e.get("sequence")) is not int for e in rows)
                 or len({e["sequence"] for e in rows}) != len(rows)):
-            fault("event_order_unconfirmed", when, group)
+            fault("event_order_unconfirmed", digest([group, when]), group,
+                  source_id=when, occurred_on=when)
     timeline.sort(key=lambda e: (e["occurred_on"], e.get("sequence") if type(e.get("sequence")) is int else 0, str(e["id"])))
 
     def add_claim(lot, event, start, end, sign):

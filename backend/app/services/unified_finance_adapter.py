@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import gzip
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -16,6 +15,10 @@ from app.services.unified_finance_directory import (
     DIRECTORY_FIELDS, directory_rows, display_plan, foundation_rows, project_table,
 )
 from app.services.unified_finance_rolling import RollingShadowFeishu, archive_batch
+from app.services.unified_finance_hash import archive_digest
+from app.services.unified_finance_sharding import (
+    parts_for, plan_table, split_rows, append_logical, read_union,
+)
 
 
 class UnifiedFinanceFeishuAdapter:
@@ -38,6 +41,7 @@ class UnifiedFinanceFeishuAdapter:
             except Exception as exc:
                 first_error=first_error or exc
         self._clients=[]
+        self._plans.clear()
         if first_error is not None:
             raise first_error
 
@@ -72,9 +76,8 @@ class UnifiedFinanceFeishuAdapter:
                 # Archive hashes were verified on creation; re-check when a
                 # previous version is about to be retired after a restart.
                 if str(batch_id) not in checked:
-                    with gzip.open(path,'rt',encoding='utf-8') as stream:
-                        if digest(json.load(stream))!=proof['sha256']:
-                            raise ValueError('previous_batch_archive_changed')
+                    if archive_digest(path)!=proof['sha256']:
+                        raise ValueError('previous_batch_archive_changed')
                     checked.add(str(batch_id))
             checked=set()
             client=RollingShadowFeishu(self.credential_db,self.persistent_state,save,archive_check=archived)
@@ -111,25 +114,33 @@ class UnifiedFinanceFeishuAdapter:
             if position%10==0 or position==len(specs):
                 client.state['schema_progress']={'verified_tables':position,'total_tables':len(specs),'last_table':spec['key']}
                 client.checkpoint(client.state)
-        calc=FormulaCalculation(client,batch.id,prepared_fields=prepared_fields)
-        ext.install_extension_inputs(calc)
-        from app.services.unified_finance_inventory import install_inventory_formulas
-        from app.services.unified_finance_inventory_bridge import install_inventory_bridge
-        install_inventory_formulas(calc)
-        install_inventory_bridge(calc)
-        calc.install()
-        ext.install_extensions(calc)
-        inputs={k:v['records'] for k,v in calc.write_inputs(result,write=False).items()}
-        for key,rows in ext.build_extension_rows(calc,result,snapshot).items():
-            merged={r['记录编号']:r for r in inputs.get(key,[])}
-            for row in rows:
-                identity=row['记录编号']
-                original=merged.get(identity,{})
-                if any(name in original and original[name]!=value for name,value in row.items()):
-                    raise ValueError('extension_input_conflict:'+identity)
-                merged[identity]={**original,**row}
-            inputs[key]=list(merged.values())
-        expected=calc.expected_values(result);expected.update(ext.expected_extension_values(calc,result))
+        def calculation(topology,fields):
+            from app.services.unified_finance_formula_topology import topology_generation
+            value=FormulaCalculation(client,batch.id,prepared_fields=fields,
+                table_parts=topology or None,formula_generation=topology_generation(topology) if topology else None)
+            ext.install_extension_inputs(value)
+            from app.services.unified_finance_inventory import install_inventory_formulas
+            from app.services.unified_finance_inventory_bridge import install_inventory_bridge
+            install_inventory_formulas(value)
+            install_inventory_bridge(value)
+            value.install()
+            ext.install_extensions(value)
+            return value
+        def input_rows(calc):
+            values={k:v['records'] for k,v in calc.write_inputs(result,write=False).items()}
+            for key,rows in ext.build_extension_rows(calc,result,snapshot).items():
+                merged={r['记录编号']:r for r in values.get(key,[])}
+                for row in rows:
+                    identity=row['记录编号']
+                    original=merged.get(identity,{})
+                    if any(name in original and original[name]!=value for name,value in row.items()):
+                        raise ValueError('extension_input_conflict:'+identity)
+                    merged[identity]={**original,**row}
+                values[key]=list(merged.values())
+            return values
+        prior_topology=client.state.get('formula_partition_topology',{})
+        calc=calculation(prior_topology,prepared_fields)
+        inputs=input_rows(calc)
         sealed={s['table_key']:project_table(s,snapshot,result,batch.id) for s in catalog['tables']}
         supports=foundation_rows(snapshot,result,batch.id,catalog=catalog)
         if set(supports)&set(inputs):
@@ -140,12 +151,36 @@ class UnifiedFinanceFeishuAdapter:
         sealed.pop('control_04',None)
         sealed.pop('control_06',None)
         specs_by_key={s['key']:s for s in specs}
+        if isinstance(client,RollingShadowFeishu):
+            for key,rows in {**inputs,**sealed}.items():
+                plan_table(client,specs_by_key[key],rows)
+            from app.services.unified_finance_formula_topology import FORMULA_LOGICAL_TABLES
+            topology={key:parts_for(client.state,key) for key in inputs if key in FORMULA_LOGICAL_TABLES
+                      if len(parts_for(client.state,key))>1}
+            if topology!=prior_topology:
+                # New physical sources require a new formula generation. Old
+                # columns stay intact, including already published formulas.
+                calc=calculation(topology,calc.physical_fields)
+                inputs=input_rows(calc)
+                client.state['formula_partition_topology']=topology
+                client.checkpoint(client.state)
+        expected=calc.expected_values(result);expected.update(ext.expected_extension_values(calc,result))
         bindings={key:{'table_id':t['table_id'],'base_id':t['app_token'],
             'feishu_url':f'https://my.feishu.cn/base/{t["app_token"]}?table={t["table_id"]}',
             'verified':True} for key,t in client.state['tables'].items() if t.get('table_id')}
         if isinstance(client,RollingShadowFeishu):
             for key,binding in bindings.items():
                 binding['feishu_url']=client.current_view_url(key)
+            from app.services.unified_finance_partition_directory import prepare_partition_navigation, prepare_case_navigation
+            parts={key:parts_for(client.state,key) for key in {**inputs,**sealed}}
+            counts={physical:len(values) for key,rows in {**inputs,**sealed}.items()
+                    for physical,values in split_rows(client,key,rows).items()}
+            navigation=prepare_partition_navigation(client,catalog,parts,batch.id,counts)
+            bindings.update(navigation['bindings_override'])
+            sealed.update(navigation['sealed_tables'])
+            # Case rows are written after the independent freshness check, so
+            # their navigation has its own operational table and stable URL.
+            bindings['control_06']=prepare_case_navigation(client,batch.id)
         directories=directory_rows(catalog,bindings,snapshot,result,batch.id,
             support_rows=supports,formula_inputs=inputs)
         for key in directories:
@@ -154,27 +189,53 @@ class UnifiedFinanceFeishuAdapter:
                 if spec['field_name'] not in existing:
                     calc.ensure_input_field(key,spec)
         sealed.update(directories)
+        if isinstance(client,RollingShadowFeishu):
+            for key in directories:
+                plan_table(client,specs_by_key[key],sealed[key])
+            # The shared partition directory is small, but its own route is
+            # still prepared and checked instead of bypassing ownership.
+            for key in navigation['sealed_tables']:
+                plan_table(client,{'key':key,'name':'分表核对目录','base_key':'finance_results',
+                                  'fields':DIRECTORY_FIELDS},sealed[key])
         month_keys={s['table_key'] for s in catalog['tables']+catalog['support_tables'] if s.get('dataset')=='months'}|{'calculation_04'}
         # API-created tables have an additional primary text field. Give it a
         # meaningful label/value, rather than exposing an empty first column.
         for key,rows in {**inputs,**sealed}.items():
-            fields=calc.prepare_fields(key)
-            primary=next((f for f in fields.values() if f.get('is_primary')),None)
-            if primary and primary['type']==1:
-                name=primary['field_name']
-                desired_primary='期间' if key in month_keys else '名称'
-                if name in ('多行文本','名称') and name!=desired_primary and desired_primary not in fields:
-                    renamed=client.request('PUT',client.table_path(key)+'/fields/'+primary['field_id'],
-                        json={'field_name':desired_primary,'type':1})['field']
-                    fields.pop(name)
-                    fields[desired_primary]={**primary,**renamed}
-                    name=desired_primary
-                for row in rows:
-                    row.setdefault(name,str(row.get('内容/订单') or row.get('月份') or row['记录编号']))
+            primary_names=set()
+            for physical in parts_for(client.state,key):
+                fields=calc.physical_fields.get(physical)
+                if fields is None:
+                    fields=client.fields(physical);calc.physical_fields[physical]=fields
+                primary=next((f for f in fields.values() if f.get('is_primary')),None)
+                if primary and primary['type']==1:
+                    name=primary['field_name']
+                    desired_primary='期间' if key in month_keys else '名称'
+                    if name in ('多行文本','名称') and name!=desired_primary and desired_primary not in fields:
+                        renamed=client.request('PUT',client.table_path(physical)+'/fields/'+primary['field_id'],
+                            json={'field_name':desired_primary,'type':1})['field']
+                        if renamed.get('field_name')!=desired_primary or renamed.get('type')!=1:
+                            raise ValueError('partition_primary_rename_failed:'+physical)
+                        for row in rows:
+                            if name in row:
+                                value=row.pop(name)
+                                if desired_primary in row and row[desired_primary]!=value:
+                                    raise ValueError('partition_primary_value_conflict:'+physical)
+                                row[desired_primary]=value
+                        fields.pop(name)
+                        fields[desired_primary]={**primary,**renamed}
+                        name=desired_primary
+                    primary_names.add(name)
+            if len(primary_names)>1:
+                raise ValueError('partition_primary_field_name_conflict:'+key)
+            if primary_names:
+                name=next(iter(primary_names))
+                for row in rows:row.setdefault(name,str(row.get('内容/订单') or row.get('月份') or row['记录编号']))
         contract={'formula_hash':digest(calc.formulas),'input_set_hash':digest(inputs),
                   'formula_set_hash':digest(expected),'sealed_set_hash':digest(sealed)}
         return {'calc':calc,'inputs':inputs,'expected':expected,'sealed':sealed,'contract':contract,
-                'catalog':catalog,'specs_by_key':specs_by_key}
+                'catalog':catalog,'specs_by_key':specs_by_key,
+                'navigation_activation_plan':navigation['activation_plan'] if isinstance(client,RollingShadowFeishu) else [],
+                'partition_bindings':navigation['bindings_override'] if isinstance(client,RollingShadowFeishu) else {}}
 
     def prepare(self,*,snapshot,result,batch,state,checkpoint):
         self.prepared_batch_id=batch.id
@@ -193,8 +254,9 @@ class UnifiedFinanceFeishuAdapter:
 
     def _readback(self,client,key,wanted,batch_id):
         expected={row['记录编号']:row for row in wanted};actual={}
-        controlled_numbers={name for name,f in client.fields(key).items() if f['type']==2}
-        for record in client.records(key):
+        controlled_numbers={name for part in parts_for(client.state,key)
+                            for name,f in client.fields(part).items() if f['type']==2}
+        for record in read_union(client,key):
             f=record['fields']
             if scalar(f.get('批次'))!=str(batch_id):
                 continue
@@ -234,15 +296,21 @@ class UnifiedFinanceFeishuAdapter:
         if plan is None:
             raise ValueError('external_prepare_required')
         calc=plan['calc'];client=calc.client
+        if isinstance(client,RollingShadowFeishu):
+            self.finalize_status({'batch_id':batch.id,'state':'syncing','cutoff':snapshot.get('as_of')},
+                                 publish_binding=False)
         for key,rows in plan['inputs'].items():
-            client.append_records(key,rows)
+            append_logical(client,key,rows)
         input_readback={k:self._readback(client,k,rows,batch.id) for k,rows in plan['inputs'].items()}
         if digest(input_readback)!=plan['contract']['input_set_hash']:
             raise ValueError('input_manifest_readback_mismatch')
+        del input_readback
         verification=calc.verify(result,extra_expected=ext.expected_extension_values(calc,result),
             known_flags=getattr(ext,'KNOWN_FLAGS',{}))
         if verification['state']!='passed':
             return verification
+        checked_fields=verification['checked_fields']
+        del verification
         # Re-read formulas after calculation; edits cannot pass on stale metadata.
         for key in {s.split(':')[0] for s in calc.formulas}:
             current=client.fields(key)
@@ -266,38 +334,51 @@ class UnifiedFinanceFeishuAdapter:
         table_specs={s['table_key']:s for s in plan['catalog']['tables']+plan['catalog'].get('support_tables',[])}
         # Formula and operand tables also get a current-version view/binding.
         for key in plan['inputs']:
-            fields=client.fields(key)
-            visible={name for name,f in fields.items() if f['type'] in (2,20)}|{'名称','内容/订单','月份','订单编号','分类'}
-            url=current_view(key,visible,monthly=key=='calculation_04')
-            table=client.state['tables'][key]
-            bindings[key]={'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True}
+            physical_bindings=[]
+            for physical in parts_for(client.state,key):
+                fields=client.fields(physical)
+                visible=({name for name,f in fields.items() if f['type']==2}
+                    |calc.visible_formula_names(physical)|{'名称','内容/订单','月份','订单编号','分类'})
+                url=current_view(physical,visible,monthly=key=='calculation_04')
+                table=client.state['tables'][physical]
+                physical_bindings.append({'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True})
+            bindings[key]={**physical_bindings[0],**plan.get('partition_bindings',{}).get(key,{})}
+            if len(physical_bindings)>1:bindings[key]['parts']=physical_bindings
         for key,rows in plan['sealed'].items():
             spec=table_specs.get(key,plan.get('specs_by_key',{}).get(key,{'key':key}))
-            client.append_records(key,rows)
+            append_logical(client,key,rows)
             actual_sealed[key]=self._readback(client,key,rows,batch.id)
-            fields=client.fields(key)
-            visible=set(display_plan(spec,fields)['visible_fields'])
-            if '名称' in fields:
-                visible.add('名称');visible.discard('内容/订单')
-            url=current_view(key,visible,monthly=spec.get('dataset')=='months')
-            table=client.state['tables'][key]
-            bindings[key]={'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True}
-            if isinstance(client,RollingShadowFeishu) and spec.get('allowed_note') and not spec.get('read_only'):
-                owned=client.state.get('rolling',{}).get(key,{}).get('rows',{})
-                if any(str(r['batch_id'])!=str(batch.id) for r in owned.values()):
-                    bindings[key]['retained_notes_url']=client.retained_notes_view(key,visible_fields=visible)
+            physical_bindings=[]
+            for physical in parts_for(client.state,key):
+                fields=client.fields(physical)
+                visible=set(display_plan(spec,fields)['visible_fields'])
+                if '名称' in fields:
+                    visible.add('名称');visible.discard('内容/订单')
+                url=current_view(physical,visible,monthly=spec.get('dataset')=='months')
+                table=client.state['tables'][physical]
+                binding={'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True}
+                if isinstance(client,RollingShadowFeishu) and spec.get('allowed_note') and not spec.get('read_only'):
+                    owned=client.state.get('rolling',{}).get(physical,{}).get('rows',{})
+                    if any(str(r['batch_id'])!=str(batch.id) for r in owned.values()):
+                        binding['retained_notes_url']=client.retained_notes_view(physical,visible_fields=visible)
+                physical_bindings.append(binding)
+            bindings[key]={**physical_bindings[0],**plan.get('partition_bindings',{}).get(key,{})}
+            if len(physical_bindings)>1:bindings[key]['parts']=physical_bindings
         if digest(actual_sealed)!=plan['contract']['sealed_set_hash']:
             raise ValueError('sealed_manifest_readback_mismatch')
+        del actual_sealed
         # Result projections can take minutes. An editor may change an input or
         # an early result while later tabs are being written. Recheck the whole
         # input/formula/result contract at the end, before publishing any link.
         final_inputs={k:self._readback(client,k,rows,batch.id) for k,rows in plan['inputs'].items()}
         if digest(final_inputs)!=plan['contract']['input_set_hash']:
             raise ValueError('input_changed_during_projection')
+        del final_inputs
         final_verification=calc.verify(result,extra_expected=ext.expected_extension_values(calc,result),
             known_flags=getattr(ext,'KNOWN_FLAGS',{}))
         if final_verification['state']!='passed':
             return final_verification
+        del final_verification
         for key in {s.split(':')[0] for s in calc.formulas}:
             current=client.fields(key)
             for identity,expression in calc.formulas.items():
@@ -307,20 +388,69 @@ class UnifiedFinanceFeishuAdapter:
         final_sealed={k:self._readback(client,k,rows,batch.id) for k,rows in plan['sealed'].items()}
         if digest(final_sealed)!=plan['contract']['sealed_set_hash']:
             raise ValueError('result_changed_during_projection')
-        if self.binding_callback:
-            self.binding_callback(bindings)
+        del final_sealed
         if self.archive_root:
             verification_path=self.archive_root/'archives'/(str(batch.id)+'.verification.json')
             payload={**plan['contract'],'state':'passed','difference_count':0,
-                     'checked_fields':verification['checked_fields'],'table_count':len(bindings)}
+                     'checked_fields':checked_fields,'table_count':len(bindings)}
             if verification_path.exists() and json.loads(verification_path.read_text(encoding='utf-8'))!=payload:
                 raise ValueError('immutable_readback_receipt_changed')
             temporary=verification_path.with_suffix('.tmp')
             temporary.write_text(json.dumps(payload,ensure_ascii=False,sort_keys=True),encoding='utf-8')
             temporary.replace(verification_path)
-        return {**plan['contract'],'state':'passed','difference_count':0,
+        receipt={**plan['contract'],'state':'passed','difference_count':0,
                 'source_hash':batch.source_manifest['fingerprint'],'result_set_hash':batch.result_hash,
-                'checked_fields':verification['checked_fields'],'table_count':len(bindings),'mode':'shadow'}
+                'checked_fields':checked_fields,'table_count':len(bindings),'mode':'shadow'}
+        candidate={'batch_id':batch.id,'contract':plan['contract'],'verification':receipt,
+                   'bindings':bindings,'activation_plan':plan.get('navigation_activation_plan',[])}
+        candidate['sha256']=digest(candidate)
+        # External verification precedes the pipeline's fresh source capture.
+        # Keep the small candidate durable, but do not promote links yet.
+        client.state['verified_navigation_candidate']=candidate
+        client.checkpoint(client.state)
+        # Finalizers need only the existing client. All full rows remain in the
+        # immutable archive; retain no duplicate completed plan during capture.
+        self._plans[batch.id]={'calc':calc,'navigation_candidate':candidate}
+        return receipt
+
+    def finalize_verified_navigation(self,receipt):
+        """Promote only after the independent source/notes freshness check."""
+        if receipt.get('state') not in ('published','verified_preview','financial_blocked'):
+            return {'state':'not_eligible'}
+        batch_id=receipt.get('batch_id')
+        plan=self._plans.get(batch_id)
+        client=plan['calc'].client if plan else self.client({},lambda value:None)
+        candidate=client.state.get('verified_navigation_candidate')
+        if not candidate or candidate.get('batch_id')!=batch_id:
+            raise ValueError('verified_navigation_candidate_missing')
+        if digest({k:v for k,v in candidate.items() if k!='sha256'})!=candidate.get('sha256'):
+            raise ValueError('verified_navigation_candidate_changed')
+        contract=candidate['contract'];verification=candidate['verification']
+        if receipt.get('external_contract')!=contract:
+            raise ValueError('verified_navigation_contract_mismatch')
+        fresh=receipt.get('verification',{})
+        for key in (*contract,'source_hash','result_set_hash','state','difference_count'):
+            if fresh.get(key)!=verification.get(key):
+                raise ValueError('verified_navigation_receipt_mismatch')
+        if verification.get('state')!='passed' or verification.get('difference_count')!=0:
+            raise ValueError('verified_navigation_not_verified')
+        if self.archive_root:
+            proof=client.state.get('archives',{}).get(str(batch_id))
+            archive_path=self.archive_root/'archives'/(str(int(batch_id))+'.json.gz')
+            if not proof or archive_digest(archive_path)!=proof.get('sha256'):
+                raise ValueError('verified_navigation_archive_changed')
+            path=self.archive_root/'archives'/(str(batch_id)+'.verification.json')
+            saved=json.loads(path.read_text(encoding='utf-8'))
+            expected={**contract,'state':'passed','difference_count':0,
+                      'checked_fields':verification['checked_fields'],'table_count':verification['table_count']}
+            if saved!=expected:
+                raise ValueError('verified_navigation_archive_receipt_changed')
+        if candidate['activation_plan']:
+            from app.services.unified_finance_partition_directory import activate_partition_navigation
+            activate_partition_navigation(client,candidate['activation_plan'])
+        if self.binding_callback:
+            self.binding_callback(candidate['bindings'])
+        return {'state':'verified','batch_id':batch_id,'atomic_across_views':False}
 
     def finalize_cases(self,receipt,rows):
         """Operational follow-up is separate from the immutable financial result."""
@@ -334,14 +464,50 @@ class UnifiedFinanceFeishuAdapter:
         primary=next((f for f in fields.values() if f.get('is_primary') and f['type']==1),None)
         if primary:
             for row in values:row.setdefault(primary['field_name'],row['内容/订单'])
-        client.append_records(key,values);self._readback(client,key,values,batch_id)
-        url=client.fixed_view(key,batch_id,visible_fields={'名称','内容/订单','日期','分类','处理结果'})
+        if isinstance(client,RollingShadowFeishu):
+            spec=next(s for s in physical_specs(get_catalog()) if s['key']==key)
+            plan_table(client,spec,values)
+            if primary:
+                for physical in parts_for(client.state,key)[1:]:
+                    fields=client.fields(physical)
+                    current=next((f for f in fields.values() if f.get('is_primary')),None)
+                    if not current or current['type']!=1:
+                        raise ValueError('partition_primary_field_type_conflict:'+physical)
+                    if current['field_name']!=primary['field_name']:
+                        if current['field_name'] not in ('多行文本','名称') or primary['field_name'] in fields:
+                            raise ValueError('partition_primary_field_name_conflict:'+physical)
+                        saved=client.request('PUT',client.table_path(physical)+'/fields/'+current['field_id'],
+                            json={'field_name':primary['field_name'],'type':1})['field']
+                        if saved.get('field_name')!=primary['field_name'] or saved.get('type')!=1:
+                            raise ValueError('partition_primary_rename_failed:'+physical)
+        append_logical(client,key,values);self._readback(client,key,values,batch_id)
+        for physical in parts_for(client.state,key):
+            client.fixed_view(physical,batch_id,visible_fields={'名称','内容/订单','日期','分类','处理结果'})
         table=client.state['tables'][key]
-        binding={key:{'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True}}
+        binding={key:{'table_id':table['table_id'],'base_id':table['app_token'],
+            'feishu_url':client.current_view_url(key) if isinstance(client,RollingShadowFeishu) else
+                client.fixed_view(key,batch_id,visible_fields={'名称','内容/订单','日期','分类','处理结果'}),'verified':True}}
+        if isinstance(client,RollingShadowFeishu):
+            from app.services.unified_finance_partition_directory import (
+                CASE_DIRECTORY_KEY,CASE_DIRECTORY_SPEC,prepare_case_navigation,case_navigation_rows,
+            )
+            binding[key]=prepare_case_navigation(client,batch_id)
+            binding[key]['parts']=[{
+                'table_id':client.state['tables'][part]['table_id'],
+                'base_id':client.state['tables'][part]['app_token'],
+                'feishu_url':client.current_view_url(part),'verified':True,
+            } for part in parts_for(client.state,key)]
+            counts={part:len(items) for part,items in split_rows(client,key,values).items()}
+            navigation=case_navigation_rows(client,batch_id,parts_for(client.state,key),counts)
+            plan_table(client,CASE_DIRECTORY_SPEC,navigation)
+            append_logical(client,CASE_DIRECTORY_KEY,navigation)
+            self._readback(client,CASE_DIRECTORY_KEY,navigation,batch_id)
+            from app.services.unified_finance_partition_directory import activate_partition_navigation, case_activation_plan
+            activate_partition_navigation(client,case_activation_plan(client,batch_id))
         if self.binding_callback:self.binding_callback(binding)
         return binding[key]
 
-    def finalize_status(self,receipt):
+    def finalize_status(self,receipt,*,publish_binding=True):
         """Publish only the actual new-workspace terminal receipt, never a plan."""
         batch_id=receipt.get('batch_id')
         if not batch_id:
@@ -356,11 +522,13 @@ class UnifiedFinanceFeishuAdapter:
         else:
             raise ValueError('status_finalization_requires_durable_workspace')
         labels={'published':'新并行结果已复核并发布；旧账未切换',
+                'syncing':'正在同步候选数据，尚未通过本批核验；此前已验版本请在ERP历史批次查看',
                 'financial_blocked':'飞书公式复核通过；具体未核项目保留在异常表',
                 'verified_preview':'本批复核通过，保留为预览',
                 'stale_source':'资料或备注中途变化，本批未发布',
+                'stale_formula':'计算版本中途变化，本批未发布',
                 'verification_failed':'本批有明确差异，未发布',
-                'failed':'本批运行失败，原已验结果保留'}
+                'failed':'本批运行失败；飞书当前表可能仍有候选数据，此前已验版本保留在ERP历史批次'}
         key='control_04'
         row={'内容/订单':'当前核对状态','日期':str(receipt.get('cutoff') or ''),
              '分类':'并行核对回执','处理结果':labels.get(receipt.get('state'),'本批尚未完成'),
@@ -373,5 +541,5 @@ class UnifiedFinanceFeishuAdapter:
         url=client.fixed_view(key,batch_id,visible_fields={'名称','内容/订单','日期','分类','处理结果'})
         table=client.state['tables'][key]
         binding={key:{'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True}}
-        if self.binding_callback:self.binding_callback(binding)
+        if publish_binding and self.binding_callback:self.binding_callback(binding)
         return binding[key]

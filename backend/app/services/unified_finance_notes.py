@@ -338,8 +338,11 @@ def note_statuses(db, table_key):
         note = latest.get((table_key, value.get("row_id")))
         if note and value.get("local_note_id") is not None and note.id != value.get("local_note_id"):
             continue
-        output[value["row_id"]] = {"note_state": "conflict", "note_reason": "ERP和飞书的备注同时发生修改，两份内容均已保留。",
-            "note_action": "核对两份说明后，将同一列改成最终一致的备注。", "processed_row_version": value.get("local_revision", 0),
+        identity_problem = value.get("reason") in _IDENTITY_CONFLICT_REASONS
+        output[value["row_id"]] = {"note_state": "conflict",
+            "note_reason": "该表的记录关联信息发生变化，原备注已保留。" if identity_problem else "ERP和飞书的备注同时发生修改，两份内容均已保留。",
+            "note_action": "核对并恢复这条记录的原关联后自动解除，无需重复填写备注。" if identity_problem else "核对两份说明后，将同一列改成最终一致的备注。",
+            "processed_row_version": value.get("local_revision", 0),
             "remote_note": value.get("remote_text"), "local_note": note.note if note else ""}
     unknown = db.scalars(select(UnifiedFinanceControl).where(UnifiedFinanceControl.key.like("feishu_note_push:%"))).all()
     for row in unknown:
@@ -353,25 +356,67 @@ def note_statuses(db, table_key):
     return output
 
 
+def _partition_note_records(client, table, reader):
+    """Read every physical owner, retaining logical note identity and old cursors."""
+    from app.services.unified_finance_sharding import parts_for
+    parts = parts_for(client.state, table)
+    owners, logical_owners = {}, {}
+    for physical in parts:
+        if physical not in client.state.get("tables", {}):
+            raise ValueError("note_partition_table_missing:" + physical)
+        owned = {}
+        for logical, owner in client.state.get("rolling", {}).get(physical, {}).get("rows", {}).items():
+            record_id = owner.get("record_id")
+            if record_id in owned or logical in logical_owners:
+                raise ValueError("duplicate_partition_note_owner:" + table)
+            owned[record_id] = (logical, owner)
+            logical_owners[logical] = physical
+        owners[physical] = owned
+    seen_records, seen_identities = set(), set()
+    for physical in parts:
+        for record in reader(physical):
+            remote_identity = (physical, record.get("record_id"))
+            if remote_identity in seen_records:
+                raise ValueError("duplicate_partition_note_record:" + table)
+            seen_records.add(remote_identity)
+            identity = scalar(record.get("fields", {}).get("记录编号"))
+            if identity:
+                if identity in seen_identities:
+                    raise ValueError("duplicate_partition_note_identity:" + table)
+                seen_identities.add(identity)
+            yield physical, owners[physical], record
+
+
+_IDENTITY_CONFLICT_REASONS = {"owned_remote_identity_changed", "owned_batch_identity_invalid"}
+
+
+def _identity_conflict_key(table, physical, logical, record_id):
+    return "feishu_note_active_conflict:" + store.digest(["identity", table, physical, logical, record_id])[:40]
+
+
 def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None, records_reader=None):
     """Read notes with row-version cursors. Never overwrite either editor."""
+    from app.services.unified_finance_sharding import parts_for
     remote_batch_id = str(remote_batch_id)
     latest_cache = _latest(db)
     cursor_cache = {r.key: r for r in db.scalars(select(UnifiedFinanceControl).where(
         UnifiedFinanceControl.key.like("feishu_note_cursor:%"))).all()}
     push_cache = {r.key: r for r in db.scalars(select(UnifiedFinanceControl).where(
         UnifiedFinanceControl.key.like("feishu_note_push:%"))).all()}
+    identity_conflicts = {r.key: r for r in db.scalars(select(UnifiedFinanceControl).where(
+        UnifiedFinanceControl.key.like("feishu_note_active_conflict:%"))).all()
+        if r.payload.get("reason") in _IDENTITY_CONFLICT_REASONS}
     specs = catalog.get_catalog()
     specs = specs["tables"] + specs["support_tables"]
     selected = set(table_keys) if table_keys is not None else set(client.state.get("tables", {}))
     report = {"imported": 0, "unchanged": 0, "conflicts": [], "source_missing": [], "retired_checked": 0, "retired_imported": 0, "unowned_ignored": 0}
     for spec in specs:
         table = spec["table_key"]
-        if table not in selected or not catalog.can_write_note(table) or not spec.get("dataset"):
+        if (not selected.intersection(parts_for(client.state, table))
+                or not catalog.can_write_note(table) or not spec.get("dataset")):
             continue
         dataset = spec["dataset"]
-        owned = {r.get("record_id"): (logical, r) for logical, r in client.state.get("rolling", {}).get(table, {}).get("rows", {}).items()}
-        for record in (records_reader or client.records)(table):
+        for physical, owned, record in _partition_note_records(client, table, records_reader or client.records):
             fields = record.get("fields", {})
             identity = str(scalar(fields.get("记录编号")) or "")
             record_batch = str(scalar(fields.get("批次")))
@@ -382,19 +427,24 @@ def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None,
                 if not binding:
                     report["unowned_ignored"] += 1; continue
                 logical, owner = binding
+                identity_owner = {"table": table, "physical_table": physical,
+                                  "logical_id": logical, "record_id": record.get("record_id")}
+                identity_key = _identity_conflict_key(table, physical, logical, record.get("record_id"))
                 if record_batch != str(owner.get("batch_id")) or identity != record_batch + ":" + logical:
                     report["source_missing"].append({"table": table, "row_id": logical, "reason": "owned_remote_identity_changed"})
-                    _issue_control(db, "feishu_note_active_conflict:" + store.digest([table, logical])[:40],
+                    _issue_control(db, identity_key,
                         {"table": table, "table_key": dataset, "row_id": logical.removeprefix(dataset + ":"),
-                         "state": "conflict", "reason": "owned_remote_identity_changed", "local_note_id": None})
+                         "state": "conflict", "reason": "owned_remote_identity_changed", "local_note_id": None,
+                         "owner": identity_owner})
                     continue
                 try:
                     original_batch_id = int(owner["batch_id"])
                 except (ValueError, TypeError, KeyError):
                     report["source_missing"].append({"table": table, "row_id": logical, "reason": "owned_batch_identity_invalid"})
-                    _issue_control(db, "feishu_note_active_conflict:" + store.digest([table, logical])[:40],
+                    _issue_control(db, identity_key,
                         {"table": table, "table_key": dataset, "row_id": logical.removeprefix(dataset + ":"),
-                         "state": "conflict", "reason": "owned_batch_identity_invalid", "local_note_id": None})
+                         "state": "conflict", "reason": "owned_batch_identity_invalid", "local_note_id": None,
+                         "owner": identity_owner})
                     continue
             elif retired:
                 continue
@@ -402,17 +452,33 @@ def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None,
             if not identity.startswith(prefix):
                 continue
             row_id = identity[len(prefix):]
+            if "rolling" in client.state:
+                # A restored exact owner resolves only an identity conflict,
+                # even if the human text stayed unchanged. Earlier releases
+                # used either (dataset,row) or (table,logical) keys. Retire a
+                # legacy marker only for its own table, never a healthy mirror.
+                keys = {"feishu_note_active_conflict:" + store.digest(value)[:40]
+                        for value in ([dataset, row_id], [table, logical])}
+                keys.add(identity_key)
+                for key in keys:
+                    conflict = identity_conflicts.get(key)
+                    if (conflict and not conflict.payload.get("resolved")
+                            and conflict.payload.get("table") == table
+                            and conflict.payload.get("owner", identity_owner) == identity_owner):
+                        _issue_control(db, key, {**conflict.payload, "resolved": True}, conflict.revision)
             if retired:
                 report["retired_checked"] += 1
             text = scalar(fields.get("你的备注")) or ""
             if not isinstance(text, str):
                 report["conflicts"].append({"table": table, "row_id": row_id, "reason": "invalid_note_type"}); continue
             text = text.strip()
-            cursor_key = "feishu_note_cursor:" + store.digest([table, record.get("record_id") or identity])[:40]
+            # Part 1 keeps its original physical key, so its existing cursor is
+            # unchanged. Equal record IDs in different parts cannot collide.
+            cursor_key = "feishu_note_cursor:" + store.digest([physical, record.get("record_id") or identity])[:40]
             cursor = cursor_cache.get(cursor_key)
             latest = latest_cache.get((dataset, row_id))
             current_revision = latest.revision if latest else 0
-            push_key = "feishu_note_push:" + store.digest([table, record.get("record_id") or identity])[:40]
+            push_key = "feishu_note_push:" + store.digest([physical, record.get("record_id") or identity])[:40]
             uncertain = push_cache.get(push_key)
             if uncertain and uncertain.payload.get("state") in {"claimed", "unknown"} and text == uncertain.payload.get("after"):
                 _issue_control(db, push_key, {**uncertain.payload, "state": "confirmed"}, uncertain.revision)
@@ -423,7 +489,7 @@ def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None,
             if latest and latest.note == text:
                 cursor_cache[cursor_key] = _put_control(db, cursor_key, {"text": text, "row_version": latest.revision, "note_id": latest.id})
                 active = store.control(db, "feishu_note_active_conflict:" + store.digest([dataset, row_id])[:40])
-                if active:
+                if active and active.payload.get("reason") not in _IDENTITY_CONFLICT_REASONS:
                     _issue_control(db, active.key, {**active.payload, "resolved": True}, latest.revision)
                 report["unchanged"] += 1; continue
             if not cursor and not text:
@@ -448,7 +514,7 @@ def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None,
             cursor_cache[cursor_key] = _put_control(db, cursor_key, {"text": text, "row_version": note.revision, "note_id": note.id})
             latest_cache[(dataset, row_id)] = note
             active = store.control(db, "feishu_note_active_conflict:" + store.digest([dataset, row_id])[:40])
-            if active:
+            if active and active.payload.get("reason") not in _IDENTITY_CONFLICT_REASONS:
                 _issue_control(db, active.key, {**active.payload, "resolved": True}, note.revision)
             report["imported"] += 1
             if retired:

@@ -8,7 +8,7 @@ Historical reconciliation/rollup results remain labelled as historical evidence.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import json
@@ -41,6 +41,11 @@ CATALOG_TABLE_COLUMNS = {
 }
 VIRTUAL_TABLES = ('catalog_business_relationship_status',)
 SOURCE_TABLES = tuple(CATALOG_TABLE_COLUMNS) + VIRTUAL_TABLES
+STATUS_AGGREGATE_GROUPS = {
+    'system_health_logs': (('check_name', 'status'), 'created_at'),
+    'scheduled_job_runs': (('job_id', 'status'), 'completed_at'),
+}
+STATUS_AGGREGATE_SCHEMA = 'unified-finance-status-aggregate.v1'
 QUOTE_EXTRA_FIELDS = ('source', 'final_price', 'anchor', 'material_delta', 'addremove_delta', 'spec', 'custom')
 RECON_RULES = ('factory_payment', 'install_fee', 'promotion', 'refill_compensation', 'inventory_value',
     'logistics_fee', 'packing_payment', 'revenue_alipay', 'operating_expense', 'purchase_payment',
@@ -78,11 +83,169 @@ def _cents(value):
         return None
 
 
-def capture_catalog_tables(db):
+def _status_summary_row(table, key, count, as_of):
+    fields = STATUS_AGGREGATE_GROUPS[table][0]
+    identity = hashlib.sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest()[:20]
+    source_status = key[fields.index('status')]
+    category = ('健康检查状态：' if table == 'system_health_logs' else '任务运行状态：') + source_status
+    return {'id': f'{table}:summary:{identity}', 'source_id': table,
+            **dict(zip(fields, key)), 'record_count': count,
+            'as_of': as_of, 'status': 'source_summary',
+            'source_status': source_status, 'category': category}
+
+
+def _capture_status_aggregate(db, table):
+    """Full-history SQL grouping; no raw history is loaded or deleted."""
+    from sqlalchemy import func, select
+    name = table.name
+    groups, date_field = STATUS_AGGREGATE_GROUPS[name]
+    required = {'id', date_field, *groups}
+    missing = required - set(table.c.keys())
+    if missing:
+        raise ValueError('catalog_source_schema_missing:' + name + ':' + ','.join(sorted(missing)))
+    columns = [table.c[field] for field in groups]
+    query = select(*columns, func.count().label('_count'),
+                   func.max(table.c[date_field]).label('_as_of')).group_by(*columns)
+    combined = {}
+    for row in db.execute(query).mappings():
+        # Match _summary's normalization, including a real "未登记" group
+        # coinciding with NULL. Database NULL grouping alone is not equivalent.
+        key = tuple(str(row[field]) if row[field] is not None else '未登记' for field in groups)
+        previous = combined.setdefault(key, {'count': 0, 'dates': []})
+        previous['count'] += row['_count']
+        if row['_as_of']:
+            previous['dates'].append(str(_jsonable(row['_as_of'])))
+    rows = [_status_summary_row(name, key, value['count'], max(value['dates']) if value['dates'] else None)
+            for key, value in sorted(combined.items())]
+    coverage = db.execute(select(func.count().label('total_count'),
+        func.min(table.c.id).label('first_id'), func.max(table.c.id).label('last_id'),
+        func.min(table.c[date_field]).label('first_at'),
+        func.max(table.c[date_field]).label('last_at'))).mappings().one()
+    latest_columns = [table.c[field] for field in CATALOG_TABLE_COLUMNS[name] if field in table.c]
+    latest = db.execute(select(*latest_columns).order_by(table.c.id.desc()).limit(1)).mappings().first()
+    evidence = {'schema': STATUS_AGGREGATE_SCHEMA, 'source_table': name,
+        'mode': 'all_history_sql_grouped', 'group_fields': list(groups),
+        'date_field': date_field, 'detail_rows_captured': 0,
+        'detail_location': 'original_erp_table', 'truncated': False,
+        'coverage': {key: _jsonable(value) for key, value in coverage.items()},
+        'latest_record_by_id': {key: _jsonable(value) for key, value in latest.items()} if latest else None,
+        'rows': rows}
+    if sum(row['record_count'] for row in rows) != coverage['total_count']:
+        raise ValueError('catalog_status_aggregate_count_mismatch:' + name)
+    return evidence
+
+
+def status_aggregates(snapshot):
+    """Validate a frozen aggregate without mistaking it for captured detail."""
+    aggregates = snapshot.get('catalog_status_aggregates', {})
+    if not isinstance(aggregates, dict) or set(aggregates) - STATUS_AGGREGATE_GROUPS.keys():
+        raise ValueError('invalid_catalog_status_aggregate_tables')
+    for name, evidence in aggregates.items():
+        groups, date_field = STATUS_AGGREGATE_GROUPS[name]
+        if name in snapshot.get('tables', {}):
+            raise ValueError('catalog_status_aggregate_detail_overlap:' + name)
+        if (not isinstance(evidence, dict) or set(evidence) != {
+                    'schema', 'source_table', 'mode', 'group_fields', 'date_field', 'detail_rows_captured',
+                    'detail_location', 'truncated', 'coverage', 'latest_record_by_id', 'rows'}
+                or evidence.get('schema') != STATUS_AGGREGATE_SCHEMA
+                or evidence.get('source_table') != name or evidence.get('group_fields') != list(groups)
+                or evidence.get('date_field') != date_field
+                or evidence.get('mode') != 'all_history_sql_grouped'
+                or type(evidence.get('detail_rows_captured')) is not int
+                or evidence.get('detail_rows_captured') != 0 or evidence.get('truncated') is not False
+                or evidence.get('detail_location') != 'original_erp_table'):
+            raise ValueError('invalid_catalog_status_aggregate:' + name)
+        coverage, rows = evidence.get('coverage'), evidence.get('rows')
+        if (not isinstance(coverage, dict) or set(coverage) != {'total_count', 'first_id', 'last_id', 'first_at', 'last_at'}
+                or type(coverage.get('total_count')) is not int
+                or coverage['total_count'] < 0 or not isinstance(rows, list)):
+            raise ValueError('invalid_catalog_status_aggregate_coverage:' + name)
+        def parsed_date(value):
+            if value is None:
+                return None
+            if not isinstance(value, str) or not value:
+                raise ValueError('invalid_catalog_status_aggregate_date:' + name)
+            try:
+                parsed = datetime.fromisoformat(value)
+            except ValueError:
+                raise ValueError('invalid_catalog_status_aggregate_date:' + name) from None
+            return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+        first_at, last_at = parsed_date(coverage['first_at']), parsed_date(coverage['last_at'])
+        if ((first_at is None) != (last_at is None)
+                or first_at is not None and first_at > last_at):
+            raise ValueError('invalid_catalog_status_aggregate_date_range:' + name)
+        def within_dates(value):
+            parsed = parsed_date(value)
+            if parsed is not None and (first_at is None or not first_at <= parsed <= last_at):
+                raise ValueError('invalid_catalog_status_aggregate_date_range:' + name)
+            return parsed
+
+        seen = set()
+        group_dates = []
+        rows_by_id = {}
+        for row in rows:
+            if (not isinstance(row, dict) or set(row) != {'id', 'source_id', *groups, 'record_count', 'as_of', 'source_status', 'category'}
+                    or row.get('source_id') != name or row.get('status') != 'source_summary'
+                    or not isinstance(row.get('id'), str)
+                    or re.fullmatch(re.escape(name) + r':summary:[0-9a-f]{20}', row['id']) is None
+                    or any(not isinstance(row.get(field), str) for field in groups)
+                    or not isinstance(row.get('source_status'), str) or not isinstance(row.get('category'), str)
+                    or row['id'] in seen or type(row.get('record_count')) is not int or row['record_count'] <= 0):
+                raise ValueError('invalid_catalog_status_aggregate_row:' + name)
+            key = tuple(row['source_status'] if field == 'status' else row[field] for field in groups)
+            if row != _status_summary_row(name, key, row['record_count'], row['as_of']):
+                raise ValueError('invalid_catalog_status_aggregate_group_identity:' + name)
+            seen.add(row['id'])
+            row_date = within_dates(row['as_of'])
+            if row_date is not None:
+                group_dates.append(row_date)
+            rows_by_id[row['id']] = row
+        if sum(row['record_count'] for row in rows) != coverage['total_count']:
+            raise ValueError('catalog_status_aggregate_count_mismatch:' + name)
+        latest = evidence.get('latest_record_by_id')
+        if coverage['total_count']:
+            if (not isinstance(latest, dict) or set(latest) - set(CATALOG_TABLE_COLUMNS[name])
+                    or not {'id', *groups, date_field}.issubset(latest)
+                    or type(coverage['first_id']) is not int or type(coverage['last_id']) is not int
+                    or coverage['first_id'] > coverage['last_id']
+                    or coverage['total_count'] > coverage['last_id'] - coverage['first_id'] + 1
+                    or type(latest.get('id')) is not int or latest['id'] != coverage['last_id']
+                    or any(latest.get(field) is not None and not isinstance(latest[field], str) for field in groups)
+                    or latest.get('duration_ms') is not None and type(latest['duration_ms']) is not int):
+                raise ValueError('invalid_catalog_status_aggregate_latest:' + name)
+            for field, value in latest.items():
+                if field.endswith('_at'):
+                    parsed_date(value)
+            latest_at = within_dates(latest[date_field])
+            latest_key = tuple(str(latest[field]) if latest[field] is not None else '未登记' for field in groups)
+            latest_group = rows_by_id.get(_status_summary_row(name, latest_key, 1, None)['id'])
+            if (latest_group is None or latest_at is not None
+                    and (parsed_date(latest_group['as_of']) is None or latest_at > parsed_date(latest_group['as_of']))):
+                raise ValueError('invalid_catalog_status_aggregate_latest_group:' + name)
+            if latest_group['record_count'] == 1 and latest_at != parsed_date(latest_group['as_of']):
+                raise ValueError('invalid_catalog_status_aggregate_latest_singleton:' + name)
+            if (max(group_dates) if group_dates else None) != last_at:
+                raise ValueError('invalid_catalog_status_aggregate_date_max:' + name)
+        elif rows or latest is not None or any(coverage.get(key) is not None for key in ('first_id', 'last_id', 'first_at', 'last_at')):
+            raise ValueError('invalid_catalog_status_aggregate_empty:' + name)
+    return aggregates
+
+
+def catalog_record_counts(snapshot):
+    counts = {name: len(rows) for name, rows in snapshot.get('tables', {}).items()}
+    counts.update({name: data['coverage']['total_count'] for name, data in status_aggregates(snapshot).items()})
+    return counts
+
+
+def capture_catalog_tables(db, *, status_evidence=None):
     """Return whitelisted table snapshots without opening a second transaction.
 
     Missing tables are omitted, so their absence is distinguishable from [] in
     build_catalog_sources. Schema drift in identity/accounting columns raises.
+    Runtime callers supply status_evidence: the two pure operational log tables
+    are omitted from raw output and retained there as full-history aggregates.
+    Default raw mode remains available for historical replay/equivalence checks.
     """
     from sqlalchemy import MetaData, Table, and_, case, func, inspect, select, text
     if db.new or db.dirty or db.deleted:
@@ -107,6 +270,9 @@ def capture_catalog_tables(db):
             missing = REQUIRED_COLUMNS.get(name, {'id'}) - set(table.c.keys())
             if missing:
                 raise ValueError('catalog_source_schema_missing:' + name + ':' + ','.join(sorted(missing)))
+            if status_evidence is not None and name in STATUS_AGGREGATE_GROUPS:
+                status_evidence[name] = _capture_status_aggregate(db, table)
+                continue
             columns = [table.c[key] for key in names if key in table.c]
             if name == 'ai_chat_logs' and 'extra' in table.c:
                 # Read named scalar leaves only, never prompts or arbitrary extra.
@@ -181,6 +347,9 @@ def _summary(table, rows, group_fields=()):
     result = []
     for key, values in sorted(groups.items()):
         dates = [str(r[field]) for r in values for field in ('created_at', 'completed_at', 'last_sync_at', 'last_used_at', 'last_order_at') if r.get(field)]
+        if table in STATUS_AGGREGATE_GROUPS and tuple(group_fields) == STATUS_AGGREGATE_GROUPS[table][0]:
+            result.append(_status_summary_row(table, key, len(values), max(dates) if dates else None))
+            continue
         identity = hashlib.sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest()[:20]
         result.append({'id': f'{table}:summary:{identity}', 'source_id': table,
             **dict(zip(group_fields, key)), 'record_count': len(values),
@@ -197,14 +366,19 @@ def build_catalog_sources(db=None, snapshot=None):
     if snapshot is None or not snapshot.get('source_version') or not snapshot.get('as_of'):
         raise ValueError('catalog_snapshot_identity_required')
     tables = dict(snapshot.get('tables', {}))
+    aggregate_data = dict(status_aggregates(snapshot))
     if db is not None:
-        tables.update(capture_catalog_tables(db))
+        fresh_aggregates = {}
+        tables.update(capture_catalog_tables(db, status_evidence=fresh_aggregates))
+        for name in fresh_aggregates:
+            tables.pop(name, None)
+        aggregate_data.update(fresh_aggregates)
     safe = {name: _safe_rows(name, rows) for name, rows in tables.items()
             if name in CATALOG_TABLE_COLUMNS or name in VIRTUAL_TABLES}
     output = {}
 
     def put(name, required, rows, *, financial='source_only_not_reconciled', message=None):
-        missing = [table for table in required if table not in tables]
+        missing = [table for table in required if table not in tables and table not in aggregate_data]
         status = 'source_missing' if missing else ('connected' if rows else 'connected_empty')
         output['source__' + name] = {'status': status, 'rows': rows, 'total': len(rows),
             'source_table': '+'.join(required), 'source_tables': list(required), 'missing_tables': missing,
@@ -212,6 +386,11 @@ def build_catalog_sources(db=None, snapshot=None):
             'financial_status': financial,
             'message': ('本批缺少实际来源表：' + '、'.join(missing) + '；未当作零记录。') if missing else
                        (message or ('只读源资料，未表示已核平。' if rows else '已读取实际来源表，本批确无记录；不表示已核平。'))}
+        evidence = {table: {key: value for key, value in aggregate_data[table].items() if key != 'rows'}
+                    for table in required if table in aggregate_data}
+        if evidence:
+            output['source__' + name]['aggregate_evidence'] = evidence
+            output['source__' + name]['message'] += ' 运行日志使用全历史SQL分组计数，未截取；逐条明细仍保留在原ERP，本快照未复制明细。'
 
     raw_bindings = {'competitor_prices': 'competitor_prices', 'npd_projects': 'npd_projects',
         'prepay_ledger': 'prepay_ledgers', 'refill_records': 'refill_records',
@@ -241,21 +420,29 @@ def build_catalog_sources(db=None, snapshot=None):
         _summary('feishu_table_bindings', safe.get('feishu_table_bindings', []), ('system_table', 'direction', 'enabled')) +
         _summary('feishu_sync_map', safe.get('feishu_sync_map', []), ('system_table',)),
         financial='non_financial_status_only', message='本批数据库绑定及历史同步状态；不含凭据，不代表飞书当前登录或本批发送成功。')
+    def status_rows(name):
+        return aggregate_data[name]['rows'] if name in aggregate_data else _summary(
+            name, safe.get(name, []), STATUS_AGGREGATE_GROUPS[name][0])
+
+    job_summaries = status_rows('scheduled_job_runs')
     put('system_status', ['users', 'system_health_logs', 'scheduled_job_runs'],
         _summary('users', safe.get('users', []), ('role', 'is_active')) +
-        _summary('system_health_logs', safe.get('system_health_logs', []), ('check_name', 'status')) +
-        _summary('scheduled_job_runs', safe.get('scheduled_job_runs', []), ('job_id', 'status')),
+        status_rows('system_health_logs') + job_summaries,
         financial='non_financial_status_only', message='数据库中的角色、健康检查和任务状态汇总；未读取用户身份或凭据。')
-    agent_runs = [row for row in safe.get('scheduled_job_runs', [])
+    agent_runs = [row for row in job_summaries
                   if any(word in str(row.get('job_id', '')) for word in ('web_agent', 'alipay', 'taobao', 'ingest'))]
-    put('web_agent_status', ['scheduled_job_runs'], _summary('scheduled_job_runs', agent_runs, ('job_id', 'status')),
+    put('web_agent_status', ['scheduled_job_runs'], agent_runs,
         financial='non_financial_status_only', message='自动取数的历史任务状态；未唤醒代理、未联网检查登录、未启动新取数。')
     put('business_relationship_status', ['catalog_business_relationship_status'], safe.get('catalog_business_relationship_status', []),
         financial='non_financial_status_only', message='当前程序关系目录的实际数量；不代表所有关系已完成运行验收。')
 
-    catalogue = [{'id': 'table:' + name, 'source_id': name, 'record_count': len(rows),
-                  'status': 'captured_empty' if not rows else 'captured'}
-                 for name, rows in sorted(tables.items()) if isinstance(rows, list) and name not in VIRTUAL_TABLES]
+    catalogue = [{'id': 'table:' + name, 'source_id': name, 'record_count': count,
+                  'status': ('aggregated_empty' if not count else 'aggregated') if name in aggregate_data else
+                            ('captured_empty' if not count else 'captured'),
+                  **({'capture_mode': 'all_history_sql_grouped', 'detail_rows_captured': 0,
+                      'detail_location': 'original_erp_table'} if name in aggregate_data else {})}
+                 for name, count in sorted(catalog_record_counts(
+                     {'tables': tables, 'catalog_status_aggregates': aggregate_data}).items()) if name not in VIRTUAL_TABLES]
     put('data_catalog_status', [], catalogue, financial='non_financial_status_only',
         message='本批已读取的数据表目录与记录数；未展示任意数据列或凭据。')
     put('export_status', [], catalogue, financial='non_financial_status_only',

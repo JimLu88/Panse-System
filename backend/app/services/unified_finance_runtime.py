@@ -296,9 +296,11 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
                 return snapshot
             receipt = run_daily_shadow(db, capture=source_capture, adapter=adapter,
                 as_of=as_of,year=year,publish=True,lock_path=root/'pipeline.lock')
-            if receipt.get('state') in ('published','verified_preview','financial_blocked','stale_source','verification_failed'):
+            if receipt.get('state') in ('published','verified_preview','financial_blocked','stale_source','stale_formula','verification_failed','failed'):
                 adapter.finalize_status(receipt)
             if receipt.get('state') in ('published','verified_preview','financial_blocked'):
+                if hasattr(adapter,'finalize_verified_navigation'):
+                    adapter.finalize_verified_navigation(receipt)
                 from app.services.unified_finance_cases import list_cases
                 if hasattr(adapter,'finalize_cases'):
                     adapter.finalize_cases(receipt,list_cases(db,receipt['batch_id']))

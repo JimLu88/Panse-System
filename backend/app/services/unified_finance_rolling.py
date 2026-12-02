@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from app.services.unified_finance_feishu import ShadowFeishu, digest, scalar, validate_numeric_rows
+from app.services.unified_finance_hash import archive_digest
 
 
 def archive_batch(root, batch_id, payload):
@@ -24,9 +25,7 @@ def archive_batch(root, batch_id, payload):
     value = {'schema': 'unified-finance-archive.v1', 'batch_id': int(batch_id), **payload}
     checksum = digest(value)
     if target.exists():
-        with gzip.open(target, 'rt', encoding='utf-8') as stream:
-            old = json.load(stream)
-        if digest(old) != checksum:
+        if archive_digest(target) != checksum:
             raise ValueError('immutable_batch_archive_changed')
     else:
         temporary = target.with_suffix('.tmp')
@@ -178,6 +177,12 @@ class RollingShadowFeishu(ShadowFeishu):
             self.archive_check(prior['batch_id'])
             update.append({'logical_id': logical, 'record_id': record['record_id'],
                            'after': after, 'batch_id': row['批次']})
+        # Check before changing any row: do not partly update a table and then
+        # discover that new identities cannot fit. Overflow planning happens
+        # at the logical-table layer and never moves existing human notes.
+        from app.services.unified_finance_sharding import HARD_ROW_LIMIT
+        if len(remote) + len(missing) > HARD_ROW_LIMIT:
+            raise ValueError('partition_record_capacity_exceeded:' + key)
         for offset in range(0, len(update), 500):
             chunk = update[offset:offset+500]
             pending = {'kind': 'update', 'items': copy.deepcopy(chunk)}
