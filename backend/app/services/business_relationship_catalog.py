@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-12-02.4'
+VERSION = '2026-12-03.unified-finance'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -542,3 +542,64 @@ EDGES += [
     edge('product.gallery_curation','sync.gallery_export','已审图片只读导出','内容匹配先于星级排序','文件缺失或变化撤出；客服180秒失效缓存不回退旧图','services/gallery_curation.py','def approved'),
     edge('product.gallery_curation','product.gallery_move','产品内移动','移动成功且目标无旧标注','失败或崩溃不将标注套给其他图片','services/gallery_curation.py','def relocate'),
 ]
+
+# New parallel ledger: no reverse edge writes amounts to legacy finance tables.
+NODES += [
+    node('finance.unified_source','统一财务原始快照','finance','原始单据/金额/费用归属/来源版本','services/unified_finance_source.py','def snapshot_from_session','每次独立可重复读只读事务；不启动旧对账、导入或业务写入。'),
+    node('finance.unified_catalog_source','各页面来源目录','finance','白名单列/真实空表/缺来源','services/unified_finance_source_catalog.py','def capture_catalog_tables','只读业务资料；工具仅状态，不复制聊天、客户资料和凭据。'),
+    node('finance.unified_price','产品历史计价依据','price','SKU版本/真实件数/物料单价','services/unified_finance_pricing.py','def resolve_order_pricing','计价单位不是生产件数；历史证据不齐不借当前低价释放成本。'),
+    node('finance.unified_price_formula','飞书产品计价公式','price','整数分/数量分子分母/金额已知','services/unified_finance_price_formulas.py','','实际飞书公式读取原始操作数，Python独立复核，外部15位数值边界。'),
+    node('finance.unified_engine','统一费用与损益计算','finance','订单/月份/应收应付/预算/真实现金','services/unified_finance_engine.py','def calculate','先估足，再由同范围实账替换；付款仅核销、内转本金损益为0、未知金额不当0。'),
+    node('finance.unified_formula','飞书主财务公式','finance','组件/订单/月份/期间汇总','services/unified_finance_formulas.py','class FormulaCalculation','逐字段回读；跨月逐月加总房租；未知收入与成本分别标识。'),
+    node('finance.unified_formula_extra','资金与预算公式','finance','现金/净到账/退款/预算/待付','services/unified_finance_formula_extensions.py','','实际净到账与扣费分开；预算已扣现金不再扣未来现金。'),
+    node('finance.unified_model','独立财务数据库','governance','ShadowFinanceBase / batch / rows / notes','models/unified_finance.py','class ShadowFinanceBase','独立metadata，不进入旧账迁移或旧Base。'),
+    node('finance.unified_db','唯一持久影子库','governance','storage/unified-finance-shadow/shadow.sqlite','services/unified_finance_database.py','def get_shadow_db','API、备注和定时计算共用同一SQLite；拒绝含其他业务表的文件。'),
+    node('finance.unified_store','不可变历史批次','finance','源版本/结果集hash/备注修订/发布指针','services/unified_finance_store.py','def verify_and_publish','此处发布只指新并行系统；晚批不能盖新批，旧账切换没有入口。'),
+    node('finance.unified_notes','唯一人工备注列','finance','你的备注/版本/原记录锚点/处理结果','services/unified_finance_notes.py','def apply_notes','只作用于新试算；ERP与飞书并发保留冲突，不推测实际交易。'),
+    node('finance.unified_feishu','独立飞书传输','sync','指定新Base/字段所有权/未知结果回读','services/unified_finance_feishu.py','class ShadowFeishu','不用旧删字段同步器；不通知、不改旧飞书表。'),
+    node('finance.unified_rolling','当前表增量与历史封存','sync','稳定业务行ID/受控哈希/归档','services/unified_finance_rolling.py','class RollingShadowFeishu','每日更新同一业务行；人备注保留；清退程序缓存前完整历史可读。'),
+    node('finance.unified_projection','页面独立结果投影','finance','每Tab独立表/同批统一结果','services/unified_finance_projection.py','def project','结果镜像不能再当作新费用来源。'),
+    node('finance.unified_directory','飞书简洁目录','sync','表格链接/当前数据/唯一备注列','services/unified_finance_directory.py','def directory_rows','148个固定页面独立物理表；来源/基础/公式/工具分别导航。'),
+    node('finance.unified_adapter','公式与整表回读核对','sync','输入/公式/逐行结果/目录','services/unified_finance_adapter.py','class UnifiedFinanceFeishuAdapter','仅全行集合与每分一致才承认公式核对通过；不把系统测试当财务已核平。'),
+    node('finance.unified_pipeline','同批流程与中途变更保护','automation','capture/stage/readback/freshness','services/unified_finance_pipeline.py','def run_shadow','操作持久化、单写锁；源账金额或备注变动重新算，不重放未知写入。'),
+    node('finance.unified_runtime','每日并行财务运行','automation','activation/tenant/只读源/单写锁','services/unified_finance_runtime.py','def synchronize','仅畔色shadow配置；默认未启用；同一storage状态，不发送外部消息。'),
+    node('finance.unified_triggers','财务变更合并重算','automation','事务提交/revision/120秒静默/有界重试','services/unified_finance_triggers.py','def mark_dirty','ORM或构造型DML提交后才入队；原生SQL另由每日全量兜底；飞书仅轮询备注列，不回写人工列。'),
+    node('finance.unified_api','新财务只读结果与备注','governance','admin/批次/原始依据/备注','api/unified_finance.py','router=APIRouter','管理员查看完整依据；无修改旧账或切换旧报表接口。'),
+    node('finance.unified_cli','隔离财务维护入口','automation','run/resume/status','cli/unified_finance.py','def main','拒绝复用旧业务数据库；本地试算与真实飞书验收分别标记。'),
+]
+next(n for n in NODES if n['id']=='finance.unified_adapter')['sources'] += [source('services/unified_finance_schema.py','def physical_specs'),source('services/unified_finance_catalog.py','def get_catalog'),source('services/unified_finance_catalog_data.json')]
+NODES[-2]['sources'] += [source('main.py','app.include_router(unified_finance_api.router)'),source('page_permissions.py')]
+NODES += [
+    node('finance.unified_inventory','库存原件与精确领用成本','finance','期初数量价值/批次分位/退回/晚到实价','services/unified_finance_inventory.py','def calculate_inventory','缺期初不拿现价倒造；同范围实账只替换一次，晚到成本保留调整。'),
+    node('finance.unified_inventory_bridge','库存公式接入订单成本','finance','原领用ID/明确覆盖组件/库存公式结果','services/unified_finance_inventory_bridge.py','def bind_inventory_actuals','精确凭据覆盖后才替换预估；原有人工实账只核对不重加。'),
+    node('finance.unified_period','原件月核对与正式关账','finance','账户月控制合计/原报/重述/版本','services/unified_finance_period_control.py','def record_account_controls','原件逐笔和控制总额全部核实才关账；重述保留原报告且不改旧账。'),
+    node('finance.unified_cases','异常逐项处理进度','finance','原问题锚点/重查/处理结果/关联凭据','services/unified_finance_cases.py','','源记录消失不自动结案；只按本问题和直接关联事实重新核对。'),
+    node('finance.unified_hash','财务完整内容校验','governance','canonical JSON/流式SHA256','services/unified_finance_hash.py','def canonical_digest','保持原字节口径，降低全年取数散列的内存峰值。'),
+    node('finance.unified_checkpoint','分表耐久检查点','sync','逐表所有权/pending/原子清单','services/unified_finance_checkpoint.py','','写前意图必须落盘；崩溃后先按原记录回读，不重复创建。'),
+]
+EDGES += [
+    edge('finance.unified_source','finance.unified_inventory','真实库存与采购原件','仓库/物料/规格/单位明确','支付不等于领用；不得凭SKU近似字符串认定库存批次','services/unified_finance_inventory.py'),
+    edge('finance.unified_inventory','finance.unified_inventory_bridge','整数分分摊进入飞书公式','相同领用与组件覆盖有据','退回追原领用，缺剩余分位不按零覆盖','services/unified_finance_inventory_bridge.py'),
+    edge('finance.unified_inventory_bridge','finance.unified_formula','实际成本进入统一利润','批次与依赖ID一致','尚未覆盖的预估继续保留','services/unified_finance_formulas.py'),
+    edge('finance.unified_source','finance.unified_period','原始账单核对规范化现金','账户月份及真实原件hash匹配','原件缺失不以数据库行数代替；原始空日期保留','services/unified_finance_period_control.py'),
+    edge('finance.unified_period','finance.unified_api','月结原报与重述','同一已验批次/CAS修订/明确说明','重试同一请求ID；不自动关账','api/unified_finance.py'),
+    edge('finance.unified_pipeline','finance.unified_cases','完整复核后更新异常状态','相关事实凭据变化','金额未知、记录消失或规则改变不能自动认定问题解决','services/unified_finance_cases.py'),
+    edge('finance.unified_rolling','finance.unified_checkpoint','外部写入意图和结果耐久','单写锁与原子清单','不因优化省略未知写入回读','services/unified_finance_checkpoint.py'),
+    edge('finance.unified_source','finance.unified_engine','原始账生成费用组件','同一时点快照','不把缺失、布尔确认或未付当零','services/unified_finance_source.py','def build_snapshot'),
+    edge('finance.unified_catalog_source','finance.unified_directory','各页面来源可见','白名单采样','来源资料不等于已核算的费用','services/unified_finance_directory.py','def foundation_rows'),
+    edge('finance.unified_price','finance.unified_price_formula','真实产品操作数进入公式','历史版本与件数有据','每分比对、实际物件与购买计价单位分开','services/unified_finance_price_formulas.py'),
+    edge('finance.unified_engine','finance.unified_formula','独立Python对照飞书','原始操作数而非Python最终利润输入','局部实账只覆盖相同组件和数量','services/unified_finance_formulas.py','def verify'),
+    edge('finance.unified_notes','finance.unified_pipeline','备注进入同批试算','版本一致且原记录未变','无据的归属保留具体处理状态','services/unified_finance_notes.py','def apply_notes'),
+    edge('finance.unified_pipeline','finance.unified_adapter','持久批次外部核验','源和备注版本冻结','未知结果先回读；输入与结果集合全部核对','services/unified_finance_pipeline.py','def run_shadow'),
+    edge('finance.unified_adapter','finance.unified_store','新并行结果指针','全部金额已知且飞书回读相等','旧账不切换；未核金额仍呈现异常和保守已知预留','services/unified_finance_store.py','def verify_and_publish',kind='protect'),
+    edge('finance.unified_rolling','finance.unified_store','当前表与历史版本分开','原批归档完整','不逐日复制整年数据、不删除人工备注','services/unified_finance_rolling.py','def append_records'),
+    edge('finance.unified_runtime','finance.unified_pipeline','每日同一程序运行','畔色shadow已激活且无其他写者','源事务每次新建；API及任务共用唯一新库','services/unified_finance_runtime.py','def synchronize'),
+    edge('finance.unified_runtime','finance.unified_api','定时结果可查','无外部通知','失败有本地回执；前端不会切换旧账','services/scheduler.py','def _register_default_jobs'),
+    edge('finance.unified_store','finance.unified_api','读取固定历史批次','管理员鉴权','金额只读，唯一备注入口附带乐观版本','api/unified_finance.py','def results'),
+    edge('finance.unified_notes','finance.unified_triggers','备注保存后合并重算','ERP备注事务已提交或飞书轮询确认变化','回滚不入队、飞书拉取不造成递归触发','services/unified_finance_triggers.py','def mark_dirty'),
+    edge('finance.unified_triggers','finance.unified_runtime','队列启动同一核算程序','静默窗口到期且单写锁可用','只消费运行前revision；中途新修改保留，失败有界重试','services/unified_finance_triggers.py','def drain'),
+    edge('finance.unified_runtime','finance.unified_notes','轻量读取飞书人工备注','每15分钟且无同一工作区写者','仅记录编号、批次、备注；完整分页，清空备注也保留版本','services/unified_finance_runtime.py','def poll_feishu_notes_job'),
+]
+FLOWS += [{'id':'unified_finance','name':'统一财务并行核对','steps':[
+    'finance.unified_source','finance.unified_price','finance.unified_inventory','finance.unified_engine','finance.unified_formula',
+    'finance.unified_adapter','finance.unified_store','finance.unified_cases','finance.unified_period','finance.unified_api']}]

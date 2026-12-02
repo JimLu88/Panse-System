@@ -1,0 +1,309 @@
+"""Bounded current Feishu workspace backed by immutable local batch archives.
+
+Each business identity keeps one remote record. Only this publisher's columns
+may change; human notes and foreign fields survive. Prior values must match the
+last readback, and uncertain writes are reconciled before any subsequent write.
+Historical inputs/results live in the dedicated shadow archive and API.
+"""
+from __future__ import annotations
+
+import copy
+import gzip
+import json
+import os
+from decimal import Decimal
+from pathlib import Path
+
+from app.services.unified_finance_feishu import ShadowFeishu, digest, scalar, validate_numeric_rows
+
+
+def archive_batch(root, batch_id, payload):
+    root = Path(root) / 'archives'
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / (str(int(batch_id)) + '.json.gz')
+    value = {'schema': 'unified-finance-archive.v1', 'batch_id': int(batch_id), **payload}
+    checksum = digest(value)
+    if target.exists():
+        with gzip.open(target, 'rt', encoding='utf-8') as stream:
+            old = json.load(stream)
+        if digest(old) != checksum:
+            raise ValueError('immutable_batch_archive_changed')
+    else:
+        temporary = target.with_suffix('.tmp')
+        with gzip.open(temporary, 'wt', encoding='utf-8') as stream:
+            json.dump(value, stream, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        os.replace(temporary, target)
+    return {'path': str(target), 'sha256': checksum}
+
+
+def stable_identity(row, identity='记录编号'):
+    ident = str(row[identity])
+    prefix = str(row.get('批次')) + ':'
+    if not row.get('批次') or not ident.startswith(prefix):
+        raise ValueError('rolling_record_requires_batch_prefix')
+    return ident[len(prefix):]
+
+
+def matches(fields, expected):
+    for name, value in expected.items():
+        actual = scalar(fields.get(name))
+        if actual in (None, '', []) and value in (None, '', []):
+            continue
+        if type(value) in (int, float):
+            try:
+                if actual is not None and Decimal(str(actual)) == Decimal(str(value)):
+                    continue
+            except Exception:
+                pass
+        elif actual == value:
+            continue
+        return False
+    return True
+
+
+def signature(fields, names, numeric):
+    values = {}
+    for name in names:
+        value = scalar(fields.get(name))
+        if value in (None, '', []):
+            value = None
+        elif name in numeric:
+            try:
+                value = str(Decimal(str(value)).normalize())
+            except Exception:
+                value = {'invalid': str(value)}
+        values[name] = value
+    return digest(values)
+
+
+def ownership(record_id, fields, batch_id):
+    names = sorted(fields)
+    numeric = [n for n, v in fields.items() if type(v) in (int, float)]
+    return {'record_id': record_id, 'names': names, 'numeric': numeric,
+            'signature': signature(fields, names, numeric), 'batch_id': batch_id}
+
+
+def changed_managed_fields(actual, after):
+    """Compare with this invocation's fresh row, including explicit clears."""
+    return {name:value for name,value in after.items()
+            if name!='你的备注' and not matches(actual,{name:value})}
+
+
+class RollingShadowFeishu(ShadowFeishu):
+    def __init__(self, db, state, checkpoint, *, archive_check):
+        super().__init__(db, state, checkpoint)
+        self.archive_check = archive_check
+        self.state.setdefault('rolling', {})
+        self._fields_cache = {}
+
+    def _owned(self, key):
+        return self.state['rolling'].setdefault(key, {'rows': {}, 'pending': None})
+
+    def _checkpoint(self, key):
+        if getattr(self.checkpoint, 'supports_dirty_table', False):
+            self.checkpoint(self.state, dirty_table=key)
+        else:
+            self.checkpoint(self.state)
+
+    def _adopt(self, key, pending, actual):
+        owned = self._owned(key)
+        for item in pending['items']:
+            if pending['kind']=='create':
+                matches_=[r for r in actual.values() if scalar(r['fields'].get('记录编号'))==item['after']['记录编号']]
+                if len(matches_)!=1:
+                    raise ValueError('rolling_create_unknown_readback_required')
+                record=matches_[0]
+                item={**item,'record_id':record['record_id']}
+            else:
+                record = actual.get(item['record_id'])
+            if pending['kind'] == 'delete':
+                if record is not None:
+                    raise ValueError('rolling_delete_unknown_readback_required')
+                owned['rows'].pop(item['logical_id'], None)
+            else:
+                if record is None or not matches(record['fields'], item['after']):
+                    raise ValueError('rolling_update_unknown_readback_required')
+                owned['rows'][item['logical_id']] = ownership(item['record_id'], item['after'], item['batch_id'])
+        owned['pending'] = None
+        self._checkpoint(key)
+
+    def append_records(self, key, rows, *, identity='记录编号'):
+        # Interface-compatible with the immutable sample client. Normal jobs use
+        # replacement only after preserving the previous full version locally.
+        validate_numeric_rows(rows)
+        owned = self._owned(key)
+        remote = self.records(key)
+        by_record = {r['record_id']: r for r in remote}
+        if owned['pending']:
+            self._adopt(key, owned['pending'], by_record)
+        # Earlier versions journaled creates by full batch identity only.
+        # Do not let changing the batch prefix bypass such an unresolved write.
+        for operation in self.state['operations'].values():
+            if operation.get('state')=='unknown' and operation.get('table')==key:
+                for ident in operation.get('identities',[]):
+                    prefix,logical=str(ident).split(':',1)
+                    prior=owned['rows'].get(logical)
+                    record=by_record.get(prior.get('record_id')) if prior else None
+                    if (not prior or str(prior['batch_id'])!=prefix or not record
+                            or scalar(record['fields'].get(identity))!=ident
+                            or signature(record['fields'],prior['names'],prior['numeric'])!=prior['signature']):
+                        raise ValueError('rolling_legacy_create_unknown_requires_recovery')
+                operation['state']='reconciled'
+                self._checkpoint(key)
+        desired = {}
+        for row in rows:
+            logical = stable_identity(row, identity)
+            if logical in desired:
+                raise ValueError('duplicate_rolling_identity')
+            desired[logical] = {n: v for n, v in row.items() if n != '你的备注'}
+        update = []
+        missing = []
+        ids = {}
+        for logical, row in desired.items():
+            prior = owned['rows'].get(logical)
+            if prior is None:
+                missing.append(row)
+                continue
+            record = by_record.get(prior['record_id'])
+            if record is None:
+                raise ValueError('owned_rolling_record_missing')
+            if signature(record['fields'], prior['names'], prior['numeric']) != prior['signature']:
+                raise ValueError('rolling_controlled_value_changed:' + key + ':' + logical)
+            # Missing numeric/text values are explicitly cleared, never left
+            # behind as yesterday's known amount after a source becomes unknown.
+            after = {**{name: None for name in prior['names'] if name!='你的备注'}, **row}
+            ids[row[identity]] = record['record_id']
+            if matches(record['fields'], after):
+                continue
+            self.archive_check(prior['batch_id'])
+            update.append({'logical_id': logical, 'record_id': record['record_id'],
+                           'after': after, 'batch_id': row['批次']})
+        for offset in range(0, len(update), 500):
+            chunk = update[offset:offset+500]
+            pending = {'kind': 'update', 'items': copy.deepcopy(chunk)}
+            owned['pending'] = pending
+            self._checkpoint(key)
+            response=self.request('POST', self.table_path(key) + '/records/batch_update',
+                         json={'records': [{'record_id': r['record_id'],
+                            'fields':changed_managed_fields(by_record[r['record_id']]['fields'],r['after'])}
+                            for r in chunk]})
+            returned=response.get('records') or []
+            current={r['record_id']:r for r in returned}
+            if len(current)!=len(chunk) or len(returned)!=len(chunk) or set(current)!={r['record_id'] for r in chunk}:
+                raise ValueError('rolling_update_incomplete_response')
+            # Some API versions may return only patched fields. Never merge
+            # them with the old read and pretend that is a fresh full receipt.
+            # A complete response adopts directly; a partial one must first
+            # fetch the real complete rows. Pending.after stays complete.
+            if any(any(name not in current[item['record_id']].get('fields',{}) and value not in (None,'',[])
+                       for name,value in item['after'].items()) for item in chunk):
+                current={r['record_id']:r for r in self.records(key)}
+            # Verify every returned field here. The adapter independently
+            # rereads the complete table at the end. An unknown request is
+            # reconciled from one fresh full read on the next invocation.
+            self._adopt(key, pending, current)
+        for offset in range(0,len(missing),500):
+            chunk=missing[offset:offset+500]
+            pending={'kind':'create','items':[{'logical_id':stable_identity(row,identity),
+                'after':copy.deepcopy(row),'batch_id':row['批次']} for row in chunk]}
+            owned['pending']=pending;self._checkpoint(key)
+            response=self.request('POST',self.table_path(key)+'/records/batch_create',
+                json={'records':[{'fields':row} for row in chunk]})
+            created=response.get('records') or []
+            self._adopt(key,pending,{r['record_id']:r for r in created})
+            for row in chunk:
+                ids[row[identity]]=owned['rows'][stable_identity(row,identity)]['record_id']
+        retired = False
+        for logical, prior in list(owned['rows'].items()):
+            if logical in desired:
+                continue
+            record = by_record.get(prior['record_id'])
+            if record is None or signature(record['fields'], prior['names'], prior['numeric']) != prior['signature']:
+                raise ValueError('retired_rolling_record_changed')
+            self.archive_check(prior['batch_id'])
+            # There is no conditional delete API: a person could add a note
+            # after this read. Retain retired identities in their original
+            # batch, even when the note currently looks empty. Current views
+            # exclude them; the retained-note view and archive preserve them.
+            if not prior.get('retired'):
+                prior['retired']=True;retired=True
+        if retired:
+            self._checkpoint(key)
+        return ids
+
+    def named_view(self,key,name):
+        views = self.page_all(self.table_path(key)+'/views')
+        matches_ = [v for v in views if v['view_name'] == name]
+        if len(matches_) > 1:
+            raise ValueError('duplicate_named_view')
+        view_key=key+':'+name
+        owned=self.state.setdefault('current_views',{})
+        if matches_:
+            view=matches_[0]
+            if owned.get(view_key,{}).get('view_id') not in (None,view['view_id']):
+                raise ValueError('owned_view_identity_changed')
+        else:
+            if view_key in owned:
+                raise ValueError('view_create_unknown_or_owned_missing')
+            owned[view_key]={'state':'claimed'};self.checkpoint(self.state)
+            view=self.request('POST',self.table_path(key)+'/views',json={'view_name':name,'view_type':'grid'})['view']
+        confirmed={'state':'created','view_id':view['view_id']}
+        if owned.get(view_key)!=confirmed:
+            owned[view_key]=confirmed
+            self.checkpoint(self.state)
+        return view
+
+    def current_view_url(self,key):
+        view=self.named_view(key,'当前核对')
+        t=self.state['tables'][key]
+        return f'https://my.feishu.cn/base/{t["app_token"]}?table={t["table_id"]}&view={view["view_id"]}'
+
+    def fixed_view(self, key, batch_id, *, visible_fields=None,year=None,view_name='当前核对'):
+        """One current view per table; immutable historical batches stay in ERP."""
+        fields = self.fields(key)
+        view=self.named_view(key,view_name)
+        expected=[{
+            'field_id': fields['批次']['field_id'], 'operator': 'is',
+            'value': json.dumps([str(batch_id)]), 'field_type': 1}]
+        if year is not None:
+            if type(year) is not int or not 2000<=year<=9999 or '月份' not in fields:
+                raise ValueError('invalid_monthly_view_year')
+            expected.append({'field_id':fields['月份']['field_id'],'operator':'contains',
+                             'value':json.dumps([str(year)+'-']),'field_type':1})
+        props = {'filter_info': {'conjunction': 'and', 'conditions': expected}}
+        if visible_fields:
+            props['hidden_fields'] = [f['field_id'] for n, f in fields.items()
+                                      if n not in visible_fields and not f.get('is_primary')]
+        path = self.table_path(key)+'/views/'+view['view_id']
+        self.request('PATCH', path, json={'property': props})
+        saved = self.request('GET', path)['view'].get('property', {}).get('filter_info', {})
+        conditions = saved.get('conditions', [])
+        def normalized(values):
+            try:
+                return sorted((c.get('field_id'),c.get('operator'),json.dumps(json.loads(c.get('value','null')),sort_keys=True)) for c in values)
+            except (TypeError,ValueError):
+                return None
+        if (saved.get('conjunction') != 'and' or saved.get('condition_omitted')
+                or normalized(conditions)!=normalized(expected)):
+            raise ValueError('current_view_filter_readback_failed')
+        t = self.state['tables'][key]
+        return f'https://my.feishu.cn/base/{t["app_token"]}?table={t["table_id"]}&view={view["view_id"]}'
+
+    def retained_notes_view(self,key,*,visible_fields):
+        """A separate discoverable view for notes on rows no longer current."""
+        fields=self.fields(key)
+        if '你的备注' not in fields:
+            return None
+        view=self.named_view(key,'全部留存备注')
+        path=self.table_path(key)+'/views/'+view['view_id']
+        props={'filter_info':{'conjunction':'and','conditions':[{
+            'field_id':fields['你的备注']['field_id'],'operator':'isNotEmpty','field_type':1}]},
+            'hidden_fields':[f['field_id'] for n,f in fields.items() if n not in set(visible_fields)|{'批次','你的备注'} and not f.get('is_primary')]}
+        self.request('PATCH',path,json={'property':props})
+        saved=self.request('GET',path)['view'].get('property',{}).get('filter_info',{})
+        conditions=saved.get('conditions',[])
+        if (saved.get('conjunction')!='and' or saved.get('condition_omitted') or len(conditions)!=1
+                or conditions[0].get('field_id')!=fields['你的备注']['field_id'] or conditions[0].get('operator')!='isNotEmpty'):
+            raise ValueError('retained_note_view_readback_failed')
+        t=self.state['tables'][key]
+        return f'https://my.feishu.cn/base/{t["app_token"]}?table={t["table_id"]}&view={view["view_id"]}'

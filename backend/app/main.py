@@ -67,6 +67,7 @@ from app.api import customization as customization_api
 from app.api import exceptions as exceptions_api
 from app.api import feishu as feishu_api
 from app.api import finance as finance_api
+from app.api import unified_finance as unified_finance_api
 from app.api import inventory as inventory_api
 from app.api import part_returns as part_returns_api
 from app.api import marketing as marketing_api
@@ -117,6 +118,8 @@ async def _lifespan(app: FastAPI):
     启动: 抢 PID 文件 → 写 process_started → 起看门狗 + 调度器
     关停: 停调度器 → 停看门狗 → 释放 PID + executor
     """
+    from app.services.unified_finance_triggers import install_listeners as install_finance_change_listeners
+    install_finance_change_listeners()
     # 启动即打印当前运行版本, 方便对照「拉的代码是否最新」
     try:
         from app.version import get_version
@@ -403,6 +406,7 @@ app.include_router(orders_api.router)
 app.include_router(shipments_api.router)
 app.include_router(producibility_api.router)
 app.include_router(finance_api.router)
+app.include_router(unified_finance_api.router)
 app.include_router(scanners_api.router)
 app.include_router(ai_api.router)
 app.include_router(marketing_api.router)

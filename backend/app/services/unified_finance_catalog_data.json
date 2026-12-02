@@ -1,0 +1,5065 @@
+{
+  "catalog_version": "unified-finance-catalog-v1-20261203",
+  "schema_version": 1,
+  "mode": "shadow",
+  "production_unchanged": true,
+  "result_table_count": 148,
+  "approved_sources": [
+    {
+      "name": "finance-plan.json",
+      "sha256": "4646f9628abcb7bbdd5dcedf62e0c86954adbd6626ef98e7fb80e5da175d645a"
+    },
+    {
+      "name": "frontend-tab-inventory.json",
+      "sha256": "8e56a80e6c8fff32bb9b4ffdfba54191307e7fef21feb90b92c2a0ab168165a9"
+    }
+  ],
+  "source_baseline_commit": "0c616d71e3d25bf04fd380575ff00e584e33c3ed",
+  "implementation_baseline_commit": "2a3d653",
+  "tables": [
+    {
+      "table_key": "business_relationships__changes",
+      "logical_id": "components/BusinessRelationships.tsx:108:changes",
+      "name": "业务关系-改动影响核查-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__business_relationship_status",
+      "source_datasets": [
+        "business_relationship_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/BusinessRelationships.tsx",
+          "line": 109
+        }
+      ],
+      "routes": [
+        "/admin",
+        "/ops-tools"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "business_relationships__map",
+      "logical_id": "components/BusinessRelationships.tsx:108:map",
+      "name": "业务关系-业务地图-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__business_relationship_status",
+      "source_datasets": [
+        "business_relationship_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/BusinessRelationships.tsx",
+          "line": 110
+        }
+      ],
+      "routes": [
+        "/admin",
+        "/ops-tools"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "business_relationships__flow",
+      "logical_id": "components/BusinessRelationships.tsx:108:flow",
+      "name": "业务关系-流程泳道-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__business_relationship_status",
+      "source_datasets": [
+        "business_relationship_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/BusinessRelationships.tsx",
+          "line": 111
+        }
+      ],
+      "routes": [
+        "/admin",
+        "/ops-tools"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "business_relationships__impact",
+      "logical_id": "components/BusinessRelationships.tsx:108:impact",
+      "name": "业务关系-字段影响-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__business_relationship_status",
+      "source_datasets": [
+        "business_relationship_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/BusinessRelationships.tsx",
+          "line": 112
+        }
+      ],
+      "routes": [
+        "/admin",
+        "/ops-tools"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "business_relationships__coverage",
+      "logical_id": "components/BusinessRelationships.tsx:108:coverage",
+      "name": "业务关系-遗漏与过期检查-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__business_relationship_status",
+      "source_datasets": [
+        "business_relationship_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/BusinessRelationships.tsx",
+          "line": 113
+        }
+      ],
+      "routes": [
+        "/admin",
+        "/ops-tools"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "logistics_analytics__region",
+      "logical_id": "components/LogisticsAnalyticsPanel.tsx:137:region",
+      "name": "物流统计分析-区域与重量体积-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__logistics_bills",
+      "source_datasets": [
+        "logistics_bills"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/LogisticsAnalyticsPanel.tsx",
+          "line": 138
+        }
+      ],
+      "routes": [
+        "/logistics-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "logistics_analytics__product",
+      "logical_id": "components/LogisticsAnalyticsPanel.tsx:137:product",
+      "name": "物流统计分析-产品与地区-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__logistics_bills",
+      "source_datasets": [
+        "logistics_bills"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/LogisticsAnalyticsPanel.tsx",
+          "line": 150
+        }
+      ],
+      "routes": [
+        "/logistics-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "logistics_analytics__trend",
+      "logical_id": "components/LogisticsAnalyticsPanel.tsx:137:trend",
+      "name": "物流统计分析-价格波动-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__logistics_bills",
+      "source_datasets": [
+        "logistics_bills"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/LogisticsAnalyticsPanel.tsx",
+          "line": 159
+        }
+      ],
+      "routes": [
+        "/logistics-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "logistics_analytics__carrier",
+      "logical_id": "components/LogisticsAnalyticsPanel.tsx:137:carrier",
+      "name": "物流统计分析-承运商与异常-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__logistics_bills",
+      "source_datasets": [
+        "logistics_bills"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/LogisticsAnalyticsPanel.tsx",
+          "line": 167
+        }
+      ],
+      "routes": [
+        "/logistics-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__stores",
+      "logical_id": "pages/AdminPage.tsx:127:stores",
+      "name": "系统设置-店铺入口-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 129
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__users",
+      "logical_id": "pages/AdminPage.tsx:127:users",
+      "name": "系统设置-用户管理-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 130
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__integrations",
+      "logical_id": "pages/AdminPage.tsx:127:integrations",
+      "name": "系统设置-AI 集成 / OCR 配置-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 131
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__monitor",
+      "logical_id": "pages/AdminPage.tsx:127:monitor",
+      "name": "系统设置-系统监控 / 看门狗-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 132
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__failure_recorder",
+      "logical_id": "pages/AdminPage.tsx:127:failure-recorder",
+      "name": "系统设置-失败事件记录器-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 133
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__scheduler",
+      "logical_id": "pages/AdminPage.tsx:127:scheduler",
+      "name": "系统设置-全自动任务清单-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 134
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__audit",
+      "logical_id": "pages/AdminPage.tsx:127:audit",
+      "name": "系统设置-操作审计-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 135
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__runtime_logs",
+      "logical_id": "pages/AdminPage.tsx:127:runtime-logs",
+      "name": "系统设置-运行日志 / 错误排查-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 136
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__data_reset",
+      "logical_id": "pages/AdminPage.tsx:127:data-reset",
+      "name": "系统设置-数据管理-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 137
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "admin__ops_tools",
+      "logical_id": "pages/AdminPage.tsx:127:ops-tools",
+      "name": "系统设置-运维工具-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__system_status",
+      "source_datasets": [
+        "system_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AdminPage.tsx",
+          "line": 138
+        }
+      ],
+      "routes": [
+        "/admin"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "assets",
+      "logical_id": "pages/AssetsCashflowPage.tsx:13:assets",
+      "name": "资产与流水-资产-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "accounts",
+      "source_datasets": [
+        "account_balances",
+        "shop_deposits"
+      ],
+      "result_role": "account_snapshot",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AssetsCashflowPage.tsx",
+          "line": 17
+        }
+      ],
+      "routes": [
+        "/assets-cashflow"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "cashflow",
+      "logical_id": "pages/AssetsCashflowPage.tsx:13:cashflow",
+      "name": "资产与流水-剩余流水-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "cashflow",
+      "source_datasets": [
+        "account_balances",
+        "orders",
+        "factory_orders",
+        "part_purchases"
+      ],
+      "result_role": "cash_forecast",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AssetsCashflowPage.tsx",
+          "line": 18
+        }
+      ],
+      "routes": [
+        "/assets-cashflow"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "assets_cashflow__shop_deposits",
+      "logical_id": "pages/AssetsCashflowPage.tsx:13:shop-deposits",
+      "name": "资产与流水-平台保证金-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__shop_deposits",
+      "source_datasets": [
+        "shop_deposits"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AssetsCashflowPage.tsx",
+          "line": 20
+        }
+      ],
+      "routes": [
+        "/assets-cashflow"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "bom_list__list",
+      "logical_id": "pages/BomListPage.tsx:258:list",
+      "name": "BOM清单-BOM 清单-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__product_bom",
+      "source_datasets": [
+        "product_bom"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/BomListPage.tsx",
+          "line": 263
+        }
+      ],
+      "routes": [
+        "/bom-list"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "bom_list__size",
+      "logical_id": "pages/BomListPage.tsx:258:size",
+      "name": "BOM清单-BOM 尺寸复核-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__product_bom",
+      "source_datasets": [
+        "product_bom"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/BomListPage.tsx",
+          "line": 264
+        }
+      ],
+      "routes": [
+        "/bom-list"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "forecast__forecast",
+      "logical_id": "pages/ForecastPage.tsx:91:forecast",
+      "name": "销售预测与备货-销售预测-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__forecast_results",
+      "source_datasets": [
+        "forecast_results"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ForecastPage.tsx",
+          "line": 92
+        }
+      ],
+      "routes": [
+        "/dashboard",
+        "/forecast"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "forecast__advice",
+      "logical_id": "pages/ForecastPage.tsx:91:advice",
+      "name": "销售预测与备货-备货建议-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__forecast_results",
+      "source_datasets": [
+        "forecast_results"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ForecastPage.tsx",
+          "line": 93
+        }
+      ],
+      "routes": [
+        "/dashboard",
+        "/forecast"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "forecast__slow",
+      "logical_id": "pages/ForecastPage.tsx:91:slow",
+      "name": "销售预测与备货-滞销分类-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__forecast_results",
+      "source_datasets": [
+        "forecast_results"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ForecastPage.tsx",
+          "line": 94
+        }
+      ],
+      "routes": [
+        "/dashboard",
+        "/forecast"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "importer__smart",
+      "logical_id": "pages/ImporterPage.tsx:81:smart",
+      "name": "Excel导入-智能导入-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__import_jobs",
+      "source_datasets": [
+        "import_jobs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ImporterPage.tsx",
+          "line": 84
+        }
+      ],
+      "routes": [
+        "/importer"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "importer__legacy",
+      "logical_id": "pages/ImporterPage.tsx:81:legacy",
+      "name": "Excel导入-手动模式-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__import_jobs",
+      "source_datasets": [
+        "import_jobs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ImporterPage.tsx",
+          "line": 86
+        }
+      ],
+      "routes": [
+        "/importer"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "importer__sync",
+      "logical_id": "pages/ImporterPage.tsx:81:sync",
+      "name": "Excel导入-数据同步 / 回填-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__import_jobs",
+      "source_datasets": [
+        "import_jobs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ImporterPage.tsx",
+          "line": 88
+        }
+      ],
+      "routes": [
+        "/importer"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "logistics_bills__bills",
+      "logical_id": "pages/LogisticsBillsPage.tsx:306:bills",
+      "name": "物流账单-账单明细-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__logistics_bills",
+      "source_datasets": [
+        "logistics_bills"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/LogisticsBillsPage.tsx",
+          "line": 307
+        }
+      ],
+      "routes": [
+        "/logistics-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "logistics_bills__analytics",
+      "logical_id": "pages/LogisticsBillsPage.tsx:306:analytics",
+      "name": "物流账单-物流统计分析-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__logistics_bills",
+      "source_datasets": [
+        "logistics_bills"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/LogisticsBillsPage.tsx",
+          "line": 308
+        }
+      ],
+      "routes": [
+        "/logistics-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "new_product_composer__basic",
+      "logical_id": "pages/NewProductComposerPage.tsx:1110:basic",
+      "name": "新产品录入-基础定价-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku",
+      "source_datasets": [
+        "pricing_sku"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/NewProductComposerPage.tsx",
+          "line": 1113
+        }
+      ],
+      "routes": [
+        "/new-product"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "new_product_composer__costs",
+      "logical_id": "pages/NewProductComposerPage.tsx:1110:costs",
+      "name": "新产品录入-配件成本-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku_costs",
+      "source_datasets": [
+        "pricing_sku_costs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/NewProductComposerPage.tsx",
+          "line": 1125
+        }
+      ],
+      "routes": [
+        "/new-product"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "new_product_composer__promo",
+      "logical_id": "pages/NewProductComposerPage.tsx:1110:promo",
+      "name": "新产品录入-活动价格-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku",
+      "source_datasets": [
+        "pricing_sku"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/NewProductComposerPage.tsx",
+          "line": 1136
+        }
+      ],
+      "routes": [
+        "/new-product"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "ops_tools__relationships",
+      "logical_id": "pages/OpsToolsPage.tsx:14:relationships",
+      "name": "关系流程与运维-关系流程-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__business_relationship_status",
+      "source_datasets": [
+        "business_relationship_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OpsToolsPage.tsx",
+          "line": 15
+        }
+      ],
+      "routes": [
+        "/admin",
+        "/ops-tools"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "ops_tools__existing",
+      "logical_id": "pages/OpsToolsPage.tsx:14:existing",
+      "name": "关系流程与运维-原有工具-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__business_relationship_status",
+      "source_datasets": [
+        "business_relationship_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OpsToolsPage.tsx",
+          "line": 16
+        }
+      ],
+      "routes": [
+        "/admin",
+        "/ops-tools"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "orders__orders",
+      "logical_id": "pages/OrdersPage.tsx:386:orders",
+      "name": "订单-订单总表-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__orders",
+      "source_datasets": [
+        "orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OrdersPage.tsx",
+          "line": 390
+        }
+      ],
+      "routes": [
+        "/orders"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "orders__factory_dispatch",
+      "logical_id": "pages/OrdersPage.tsx:386:factory-dispatch",
+      "name": "订单-工厂下单同步-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__factory_orders",
+      "source_datasets": [
+        "factory_orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OrdersPage.tsx",
+          "line": 391
+        }
+      ],
+      "routes": [
+        "/orders"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "price_recon__list",
+      "logical_id": "pages/PriceReconPage.tsx:214:list",
+      "name": "价格对账-标价对账-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku",
+      "source_datasets": [
+        "pricing_sku"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PriceReconPage.tsx",
+          "line": 216
+        }
+      ],
+      "routes": [
+        "/price-recon"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "price_recon__coupon",
+      "logical_id": "pages/PriceReconPage.tsx:214:coupon",
+      "name": "价格对账-券后价对账-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku",
+      "source_datasets": [
+        "pricing_sku"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PriceReconPage.tsx",
+          "line": 217
+        }
+      ],
+      "routes": [
+        "/price-recon"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "pricing__sheet",
+      "logical_id": "pages/PricingPage.tsx:963:sheet",
+      "name": "定价表-定价总表-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku",
+      "source_datasets": [
+        "pricing_sku"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PricingPage.tsx",
+          "line": 966
+        }
+      ],
+      "routes": [
+        "/pricing"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "pricing__downloads",
+      "logical_id": "pages/PricingPage.tsx:963:downloads",
+      "name": "定价表-表格下载-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku",
+      "source_datasets": [
+        "pricing_sku"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PricingPage.tsx",
+          "line": 966
+        }
+      ],
+      "routes": [
+        "/pricing"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "pricing__activity",
+      "logical_id": "pages/PricingPage.tsx:963:activity",
+      "name": "定价表-活动自动填写-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku",
+      "source_datasets": [
+        "pricing_sku"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PricingPage.tsx",
+          "line": 967
+        }
+      ],
+      "routes": [
+        "/pricing"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "recon_center__reconciliation",
+      "logical_id": "pages/ReconCenterPage.tsx:30:reconciliation",
+      "name": "对账中心-对账-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__recon_snapshots",
+      "source_datasets": [
+        "recon_snapshots"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconCenterPage.tsx",
+          "line": 35
+        }
+      ],
+      "routes": [
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "recon_center__settlements",
+      "logical_id": "pages/ReconCenterPage.tsx:30:settlements",
+      "name": "对账中心-结算对账-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__order_settlements",
+      "source_datasets": [
+        "order_settlements"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconCenterPage.tsx",
+          "line": 36
+        }
+      ],
+      "routes": [
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "recon_center__diagnostics",
+      "logical_id": "pages/ReconCenterPage.tsx:30:diagnostics",
+      "name": "对账中心-对账诊断-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "exceptions",
+      "source_datasets": [
+        "data_exceptions"
+      ],
+      "result_role": "calculation_exceptions",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconCenterPage.tsx",
+          "line": 37
+        }
+      ],
+      "routes": [
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "recon_center__factory",
+      "logical_id": "pages/ReconCenterPage.tsx:30:factory",
+      "name": "对账中心-工厂逐单对账-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__factory_recon_items",
+      "source_datasets": [
+        "factory_recon_items"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconCenterPage.tsx",
+          "line": 38
+        }
+      ],
+      "routes": [
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "recon_center__prepay",
+      "logical_id": "pages/ReconCenterPage.tsx:30:prepay",
+      "name": "对账中心-代付台账-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__prepay_ledger",
+      "source_datasets": [
+        "prepay_ledger"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconCenterPage.tsx",
+          "line": 39
+        }
+      ],
+      "routes": [
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "recon_center__fin_coef",
+      "logical_id": "pages/ReconCenterPage.tsx:30:fin-coef",
+      "name": "对账中心-财务系数设置-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__financial_settings",
+      "source_datasets": [
+        "financial_settings"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconCenterPage.tsx",
+          "line": 40
+        }
+      ],
+      "routes": [
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reports_monthly",
+      "logical_id": "pages/ReportsPage.tsx:90:monthly",
+      "name": "报表-月度经营数据-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "months",
+      "source_datasets": [
+        "orders",
+        "order_details",
+        "daily_operations",
+        "staff_salaries"
+      ],
+      "result_role": "calculated_months",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReportsPage.tsx",
+          "line": 94
+        }
+      ],
+      "routes": [
+        "/reports"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reports_operating",
+      "logical_id": "pages/ReportsPage.tsx:90:operating",
+      "name": "报表-经营状况-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "months",
+      "source_datasets": [
+        "orders",
+        "order_details",
+        "daily_operations",
+        "staff_salaries"
+      ],
+      "result_role": "calculated_months",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReportsPage.tsx",
+          "line": 95
+        }
+      ],
+      "routes": [
+        "/reports"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reports__sales",
+      "logical_id": "pages/ReportsPage.tsx:90:sales",
+      "name": "报表-销售汇总-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "months",
+      "source_datasets": [
+        "orders",
+        "order_details",
+        "after_sales"
+      ],
+      "result_role": "calculated_months",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReportsPage.tsx",
+          "line": 96
+        }
+      ],
+      "routes": [
+        "/reports"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reports__breakdown",
+      "logical_id": "pages/ReportsPage.tsx:90:breakdown",
+      "name": "报表-分产品销售-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__sales_daily_rollup",
+      "source_datasets": [
+        "sales_daily_rollup"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReportsPage.tsx",
+          "line": 97
+        }
+      ],
+      "routes": [
+        "/reports"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reports__health",
+      "logical_id": "pages/ReportsPage.tsx:90:health",
+      "name": "报表-本月健康度-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__data_exceptions",
+      "source_datasets": [
+        "data_exceptions"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReportsPage.tsx",
+          "line": 98
+        }
+      ],
+      "routes": [
+        "/reports"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reports__knowledge",
+      "logical_id": "pages/ReportsPage.tsx:90:knowledge",
+      "name": "报表-AI 知识库-结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__knowledge_status",
+      "source_datasets": [
+        "knowledge_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReportsPage.tsx",
+          "line": 99
+        }
+      ],
+      "routes": [
+        "/reports"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "settlements__recon",
+      "logical_id": "pages/SettlementsPage.tsx:432:recon",
+      "name": "平台结算对账-逐笔对账-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__order_settlements",
+      "source_datasets": [
+        "order_settlements"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/SettlementsPage.tsx",
+          "line": 435
+        }
+      ],
+      "routes": [
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "settlements__detail",
+      "logical_id": "pages/SettlementsPage.tsx:432:detail",
+      "name": "平台结算对账-结算明细导入-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__order_settlements",
+      "source_datasets": [
+        "order_settlements"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/SettlementsPage.tsx",
+          "line": 436
+        }
+      ],
+      "routes": [
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "wanshifu_bills__orders",
+      "logical_id": "pages/WanshifuBillsPage.tsx:123:orders",
+      "name": "万师傅-安装订单档案-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__wanshifu_orders",
+      "source_datasets": [
+        "wanshifu_orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/WanshifuBillsPage.tsx",
+          "line": 127
+        }
+      ],
+      "routes": [
+        "/wanshifu-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "wanshifu_bills__bills",
+      "logical_id": "pages/WanshifuBillsPage.tsx:123:bills",
+      "name": "万师傅-月结账单-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__wanshifu_bills",
+      "source_datasets": [
+        "wanshifu_bills"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/WanshifuBillsPage.tsx",
+          "line": 128
+        }
+      ],
+      "routes": [
+        "/wanshifu-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "monthly_ops__ranking",
+      "logical_id": "components/MonthlyOpsPanel.tsx:160:ranking",
+      "name": "月度运营-销售排行榜-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__sales_daily_rollup",
+      "source_datasets": [
+        "sales_daily_rollup"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/MonthlyOpsPanel.tsx",
+          "line": 161
+        }
+      ],
+      "routes": [
+        "/dashboard"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "monthly_ops__forecast",
+      "logical_id": "components/MonthlyOpsPanel.tsx:160:forecast",
+      "name": "月度运营-销售预测-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__forecast_results",
+      "source_datasets": [
+        "forecast_results"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/MonthlyOpsPanel.tsx",
+          "line": 161
+        }
+      ],
+      "routes": [
+        "/dashboard"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "accessory_purchase__component",
+      "logical_id": "pages/AccessoryPurchasePage.tsx:325:component",
+      "name": "配件备料-配件汇总-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__order_accessory_items",
+      "source_datasets": [
+        "order_accessory_items"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AccessoryPurchasePage.tsx",
+          "line": 326
+        }
+      ],
+      "routes": [
+        "/orders/kanban"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "accessory_purchase__order",
+      "logical_id": "pages/AccessoryPurchasePage.tsx:325:order",
+      "name": "配件备料-订单汇总-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__order_accessory_items",
+      "source_datasets": [
+        "order_accessory_items"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AccessoryPurchasePage.tsx",
+          "line": 326
+        }
+      ],
+      "routes": [
+        "/orders/kanban"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "custom_quote_v2__light",
+      "logical_id": "pages/CustomQuoteV2Page.tsx:1012:light",
+      "name": "定制报价-改现有产品-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__custom_quote_logs",
+      "source_datasets": [
+        "custom_quote_logs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/CustomQuoteV2Page.tsx",
+          "line": 1021
+        }
+      ],
+      "routes": [
+        "/custom-quote-v2"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "custom_quote_v2__heavy",
+      "logical_id": "pages/CustomQuoteV2Page.tsx:1012:heavy",
+      "name": "定制报价-全新定制-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__custom_quote_logs",
+      "source_datasets": [
+        "custom_quote_logs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/CustomQuoteV2Page.tsx",
+          "line": 1022
+        }
+      ],
+      "routes": [
+        "/custom-quote-v2"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "custom_quote_v2__logs",
+      "logical_id": "pages/CustomQuoteV2Page.tsx:1012:logs",
+      "name": "定制报价-报价记录-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__custom_quote_logs",
+      "source_datasets": [
+        "custom_quote_logs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/CustomQuoteV2Page.tsx",
+          "line": 1023
+        }
+      ],
+      "routes": [
+        "/custom-quote-v2"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "npd__board",
+      "logical_id": "pages/NpdPage.tsx:203:board",
+      "name": "新品开发-看板-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__npd_projects",
+      "source_datasets": [
+        "npd_projects"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/NpdPage.tsx",
+          "line": 206
+        }
+      ],
+      "routes": [
+        "/npd"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "npd__list",
+      "logical_id": "pages/NpdPage.tsx:203:list",
+      "name": "新品开发-清单-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__npd_projects",
+      "source_datasets": [
+        "npd_projects"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/NpdPage.tsx",
+          "line": 206
+        }
+      ],
+      "routes": [
+        "/npd"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "npd__knowledge",
+      "logical_id": "pages/NpdPage.tsx:203:knowledge",
+      "name": "新品开发-知识库-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__npd_projects",
+      "source_datasets": [
+        "npd_projects"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/NpdPage.tsx",
+          "line": 206
+        }
+      ],
+      "routes": [
+        "/npd"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "npd__settings",
+      "logical_id": "pages/NpdPage.tsx:203:settings",
+      "name": "新品开发-设置-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__npd_projects",
+      "source_datasets": [
+        "npd_projects"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/NpdPage.tsx",
+          "line": 206
+        }
+      ],
+      "routes": [
+        "/npd"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "orders_kanban__orders",
+      "logical_id": "pages/OrdersKanbanPage.tsx:363:orders",
+      "name": "订单看板-订单视图-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__orders",
+      "source_datasets": [
+        "orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OrdersKanbanPage.tsx",
+          "line": 367
+        }
+      ],
+      "routes": [
+        "/orders/kanban"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "orders_kanban__factory",
+      "logical_id": "pages/OrdersKanbanPage.tsx:363:factory",
+      "name": "订单看板-工厂制作单-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__factory_orders",
+      "source_datasets": [
+        "factory_orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OrdersKanbanPage.tsx",
+          "line": 368
+        }
+      ],
+      "routes": [
+        "/orders/kanban"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "orders_kanban__accessory",
+      "logical_id": "pages/OrdersKanbanPage.tsx:363:accessory",
+      "name": "订单看板-配件视图-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__order_accessory_items",
+      "source_datasets": [
+        "order_accessory_items"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OrdersKanbanPage.tsx",
+          "line": 369
+        }
+      ],
+      "routes": [
+        "/orders/kanban"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "orders_kanban__urgent",
+      "logical_id": "pages/OrdersKanbanPage.tsx:363:urgent",
+      "name": "订单看板-紧急订单-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__orders",
+      "source_datasets": [
+        "orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OrdersKanbanPage.tsx",
+          "line": 370
+        }
+      ],
+      "routes": [
+        "/orders/kanban"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "orders_kanban__shipping",
+      "logical_id": "pages/OrdersKanbanPage.tsx:363:shipping",
+      "name": "订单看板-发货登记-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__orders",
+      "source_datasets": [
+        "orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OrdersKanbanPage.tsx",
+          "line": 371
+        }
+      ],
+      "routes": [
+        "/orders/kanban"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "part_inventory__curated",
+      "logical_id": "pages/PartInventoryPage.tsx:378:curated",
+      "name": "配件库存-精选视图-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__part_inventory",
+      "source_datasets": [
+        "part_inventory"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PartInventoryPage.tsx",
+          "line": 382
+        }
+      ],
+      "routes": [
+        "/inventory"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "part_inventory__alert",
+      "logical_id": "pages/PartInventoryPage.tsx:378:alert",
+      "name": "配件库存-智能预警-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__part_inventory",
+      "source_datasets": [
+        "part_inventory"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PartInventoryPage.tsx",
+          "line": 383
+        }
+      ],
+      "routes": [
+        "/inventory"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "part_inventory__returns",
+      "logical_id": "pages/PartInventoryPage.tsx:378:returns",
+      "name": "配件库存-返厂台账-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__part_returns",
+      "source_datasets": [
+        "part_returns"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PartInventoryPage.tsx",
+          "line": 384
+        }
+      ],
+      "routes": [
+        "/inventory"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "part_inventory__full",
+      "logical_id": "pages/PartInventoryPage.tsx:378:full",
+      "name": "配件库存-全部列-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__part_inventory",
+      "source_datasets": [
+        "part_inventory"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PartInventoryPage.tsx",
+          "line": 385
+        }
+      ],
+      "routes": [
+        "/inventory"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "purchases__curated",
+      "logical_id": "pages/PurchasesPage.tsx:147:curated",
+      "name": "配件采购-精选视图-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__part_purchases",
+      "source_datasets": [
+        "part_purchases"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PurchasesPage.tsx",
+          "line": 151
+        }
+      ],
+      "routes": [
+        "/purchases"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "purchases__full",
+      "logical_id": "pages/PurchasesPage.tsx:147:full",
+      "name": "配件采购-全部列-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__part_purchases",
+      "source_datasets": [
+        "part_purchases"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PurchasesPage.tsx",
+          "line": 152
+        }
+      ],
+      "routes": [
+        "/purchases"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "purchases__recon",
+      "logical_id": "pages/PurchasesPage.tsx:147:recon",
+      "name": "配件采购-大宗材料对账-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__part_purchases",
+      "source_datasets": [
+        "part_purchases"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PurchasesPage.tsx",
+          "line": 153
+        }
+      ],
+      "routes": [
+        "/purchases"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "purchases__smart",
+      "logical_id": "pages/PurchasesPage.tsx:147:smart",
+      "name": "配件采购-智能询价-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "分段业务视图",
+      "catalog_group": "result",
+      "dataset": "source__part_purchases",
+      "source_datasets": [
+        "part_purchases"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PurchasesPage.tsx",
+          "line": 154
+        }
+      ],
+      "routes": [
+        "/purchases"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__factory_payment",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:factory_payment",
+      "name": "订单收款对账-货款对账-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__factory_payment",
+      "source_datasets": [
+        "factory_recon_items",
+        "factory_reconciliations",
+        "alipay_flows"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 49
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__install_fee",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:install_fee",
+      "name": "订单收款对账-安装费收支-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__install_fee",
+      "source_datasets": [
+        "wanshifu_orders",
+        "wanshifu_bills",
+        "after_sales"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 50
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__promotion",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:promotion",
+      "name": "订单收款对账-推广支出-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__promotion",
+      "source_datasets": [
+        "promotion_flows",
+        "alipay_flows"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 51
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__refill_compensation",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:refill_compensation",
+      "name": "订单收款对账-补单赔实付-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__refill_compensation",
+      "source_datasets": [
+        "refill_records",
+        "orders"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 52
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__inventory_value",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:inventory_value",
+      "name": "订单收款对账-库存资产-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "inventory_positions",
+      "source_datasets": [
+        "product_inventory",
+        "part_inventory",
+        "inventory_lock_ledger",
+        "product_stock_movement",
+        "part_returns"
+      ],
+      "result_role": "calculated",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 53
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__logistics_fee",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:logistics_fee",
+      "name": "订单收款对账-物流费销项-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__logistics_fee",
+      "source_datasets": [
+        "logistics_bills",
+        "orders"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 54
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__packing_payment",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:packing_payment",
+      "name": "订单收款对账-打包费核销-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__packing_payment",
+      "source_datasets": [
+        "packing_bills",
+        "packing_payment_allocations"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 55
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__revenue_alipay",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:revenue_alipay",
+      "name": "订单收款对账-收入对账-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__revenue_alipay",
+      "source_datasets": [
+        "orders",
+        "alipay_flows"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 56
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__operating_expense",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:operating_expense",
+      "name": "订单收款对账-经营支出-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__operating_expense",
+      "source_datasets": [
+        "daily_operations",
+        "outsourcing_expenses",
+        "brand_marketing",
+        "alipay_flows"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 57
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__purchase_payment",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:purchase_payment",
+      "name": "订单收款对账-采购付款-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__purchase_payment",
+      "source_datasets": [
+        "part_purchases",
+        "alipay_flows"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 58
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__refill_commission_payout",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:refill_commission_payout",
+      "name": "订单收款对账-补单佣金代付-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__refill_commission_payout",
+      "source_datasets": [
+        "refill_records",
+        "prepay_ledger"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 59
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__refill_express_payout",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:refill_express_payout",
+      "name": "订单收款对账-补单快递代付-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__refill_express_payout",
+      "source_datasets": [
+        "refill_records",
+        "prepay_ledger"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 60
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__aftersales_payout",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:aftersales_payout",
+      "name": "订单收款对账-售后赔付代付-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__aftersales_payout",
+      "source_datasets": [
+        "after_sales",
+        "after_sales_payment_links",
+        "prepay_ledger"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 61
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__refund_reconciliation",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:refund_reconciliation",
+      "name": "订单收款对账-退款进出对账-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__refund_reconciliation",
+      "source_datasets": [
+        "alipay_flows",
+        "orders"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 62
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "reconciliation__ledger_check",
+      "logical_id": "pages/ReconciliationPage.tsx:rule:ledger_check",
+      "name": "订单收款对账-总账勾稽-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "动态规则标签",
+      "catalog_group": "result",
+      "dataset": "source__reconciliation__ledger_check",
+      "source_datasets": [
+        "account_balances",
+        "alipay_flows"
+      ],
+      "result_role": "reconciliation_source",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReconciliationPage.tsx",
+          "line": 63
+        }
+      ],
+      "routes": [
+        "/reconciliation",
+        "/recon-center"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "marketing__promotion",
+      "logical_id": "pages/MarketingPage.tsx:section:promotion",
+      "name": "营销与经营-推广记录-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "菜单查询分区",
+      "catalog_group": "result",
+      "dataset": "source__promotion_flows",
+      "source_datasets": [
+        "promotion_flows"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/MarketingPage.tsx",
+          "line": 91
+        }
+      ],
+      "routes": [
+        "/marketing?tab=promotion"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "marketing__brand",
+      "logical_id": "pages/MarketingPage.tsx:section:brand",
+      "name": "营销与经营-品牌营销-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "菜单查询分区",
+      "catalog_group": "result",
+      "dataset": "source__brand_marketing",
+      "source_datasets": [
+        "brand_marketing"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/MarketingPage.tsx",
+          "line": 98
+        }
+      ],
+      "routes": [
+        "/marketing?tab=brand"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "expenses",
+      "logical_id": "pages/MarketingPage.tsx:section:daily",
+      "name": "营销与经营-日常经营-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "菜单查询分区",
+      "catalog_group": "result",
+      "dataset": "components",
+      "source_datasets": [
+        "daily_operations",
+        "orders",
+        "alipay_flows"
+      ],
+      "result_role": "expense_components",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/MarketingPage.tsx",
+          "line": 99
+        }
+      ],
+      "routes": [
+        "/marketing?tab=daily"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "marketing__outsourcing",
+      "logical_id": "pages/MarketingPage.tsx:section:outsourcing",
+      "name": "营销与经营-人员外包-结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "菜单查询分区",
+      "catalog_group": "result",
+      "dataset": "source__outsourcing_expenses",
+      "source_datasets": [
+        "outsourcing_expenses"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/MarketingPage.tsx",
+          "line": 100
+        }
+      ],
+      "routes": [
+        "/marketing?tab=outsourcing"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "marketing__wood_loss",
+      "logical_id": "pages/MarketingPage.tsx:section:wood_loss",
+      "name": "营销与经营-木材损耗-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "菜单查询分区",
+      "catalog_group": "result",
+      "dataset": "source__wood_losses",
+      "source_datasets": [
+        "wood_losses"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/MarketingPage.tsx",
+          "line": 101
+        }
+      ],
+      "routes": [
+        "/marketing?tab=wood_loss"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_ops_checklist",
+      "logical_id": "route:/ops-checklist",
+      "name": "待办事项-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__data_exceptions",
+      "source_datasets": [
+        "data_exceptions"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/OpsChecklistPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/ops-checklist"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_products",
+      "logical_id": "route:/products",
+      "name": "产品总表-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__products",
+      "source_datasets": [
+        "products"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ProductsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/products"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_bom_productcode",
+      "logical_id": "route:/bom/:productCode",
+      "name": "产品BOM明细-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__product_bom",
+      "source_datasets": [
+        "product_bom"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/BomViewerPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/bom/:productCode"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_materials",
+      "logical_id": "route:/materials",
+      "name": "物料单价库-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__materials",
+      "source_datasets": [
+        "materials"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/MaterialsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/materials"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_product_inventory",
+      "logical_id": "route:/product-inventory",
+      "name": "成品库存-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__product_inventory",
+      "source_datasets": [
+        "product_inventory"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ProductInventoryPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/product-inventory"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_samples",
+      "logical_id": "route:/samples",
+      "name": "样品库存-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__samples",
+      "source_datasets": [
+        "samples"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/SampleInventoryPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/samples"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_orders_custom_reconcile",
+      "logical_id": "route:/orders/custom-reconcile",
+      "name": "定制单核对-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__orders",
+      "source_datasets": [
+        "orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/CustomReconcilePage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/orders/custom-reconcile"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_orders_orderid_factory_sheet",
+      "logical_id": "route:/orders/:orderId/factory-sheet",
+      "name": "工厂制作单-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__factory_orders",
+      "source_datasets": [
+        "factory_orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/FactorySheetPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/orders/:orderId/factory-sheet"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_customers",
+      "logical_id": "route:/customers",
+      "name": "客户-页面结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__customer_status",
+      "source_datasets": [
+        "customer_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/CustomersPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/customers"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_customization",
+      "logical_id": "route:/customization",
+      "name": "竞品价库-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__competitor_prices",
+      "source_datasets": [
+        "competitor_prices"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/CustomizationPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/customization"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_aftersales",
+      "logical_id": "route:/aftersales",
+      "name": "退货售后-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__after_sales",
+      "source_datasets": [
+        "after_sales"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AfterSalesPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/aftersales"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_accounting",
+      "logical_id": "route:/accounting",
+      "name": "会计期间-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__accounting_periods",
+      "source_datasets": [
+        "accounting_periods"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AccountingPeriodsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/accounting"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_producibility",
+      "logical_id": "route:/producibility",
+      "name": "可生产性-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__producibility_results",
+      "source_datasets": [
+        "producibility_results"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ProducibilityPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/producibility"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_quote",
+      "logical_id": "route:/quote",
+      "name": "报价-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__custom_quote_logs",
+      "source_datasets": [
+        "custom_quote_logs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/QuotePage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/quote"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_shop_price_board",
+      "logical_id": "route:/shop-price-board",
+      "name": "改价台-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__pricing_sku",
+      "source_datasets": [
+        "pricing_sku"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ShopPriceBoardPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/shop-price-board"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_pricing_formulas",
+      "logical_id": "route:/pricing-formulas",
+      "name": "定价公式-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__pricing_formula_rules",
+      "source_datasets": [
+        "pricing_formula_rules"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PricingFormulaPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/pricing-formulas"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_alipay",
+      "logical_id": "route:/alipay",
+      "name": "支付宝流水-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "cash_events",
+      "source_datasets": [
+        "alipay_flows"
+      ],
+      "result_role": "cash_events",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AlipayPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/alipay"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_account_balances",
+      "logical_id": "route:/account-balances",
+      "name": "账户余额-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "accounts",
+      "source_datasets": [
+        "account_balances",
+        "shop_deposits"
+      ],
+      "result_role": "account_snapshot",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AccountBalancesPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/account-balances"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_staff_salary",
+      "logical_id": "route:/staff-salary",
+      "name": "人员工资-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__staff_salaries",
+      "source_datasets": [
+        "staff_salaries"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/StaffSalaryPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/staff-salary"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_per_order_reconcile",
+      "logical_id": "route:/per-order-reconcile",
+      "name": "逐单核对-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "orders",
+      "source_datasets": [
+        "orders",
+        "order_details",
+        "after_sales"
+      ],
+      "result_role": "calculated_orders",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PerOrderReconcilePage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/per-order-reconcile"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_suppliers",
+      "logical_id": "route:/suppliers",
+      "name": "供应商-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__supplier_deliveries",
+      "source_datasets": [
+        "supplier_deliveries"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/SuppliersPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/suppliers"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_monthly_settlement",
+      "logical_id": "route:/monthly-settlement",
+      "name": "月结对账中心-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__parts_monthly_recon",
+      "source_datasets": [
+        "parts_monthly_recon"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/MonthlySettlementCenterPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/monthly-settlement"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_factory_orders",
+      "logical_id": "route:/factory-orders",
+      "name": "工厂下单表-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__factory_orders",
+      "source_datasets": [
+        "factory_orders"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/FactoryOrdersPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/factory-orders"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_factory_statement",
+      "logical_id": "route:/factory-statement",
+      "name": "工厂对账单-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__factory_recon_items",
+      "source_datasets": [
+        "factory_recon_items"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/FactoryStatementPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/factory-statement"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_factory_settlement",
+      "logical_id": "route:/factory-settlement",
+      "name": "工厂月结销账-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__factory_settlement_payments",
+      "source_datasets": [
+        "factory_settlement_payments"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/FactorySettlementPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/factory-settlement"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_web_agent",
+      "logical_id": "route:/web-agent",
+      "name": "自动取数-页面结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__web_agent_status",
+      "source_datasets": [
+        "web_agent_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/WebAgentPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/web-agent"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_taobao_listings",
+      "logical_id": "route:/taobao-listings",
+      "name": "淘宝对应表-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__taobao_listings",
+      "source_datasets": [
+        "taobao_listings"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/TaobaoListingsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/taobao-listings"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_npd_id",
+      "logical_id": "route:/npd/:id",
+      "name": "新品项目详情-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__npd_projects",
+      "source_datasets": [
+        "npd_projects"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/NpdDetailPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/npd/:id"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_ai",
+      "logical_id": "route:/ai",
+      "name": "AI助手-页面结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__ai_status",
+      "source_datasets": [
+        "ai_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AiAssistantPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/ai"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_exceptions",
+      "logical_id": "route:/exceptions",
+      "name": "异常处理-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "exceptions",
+      "source_datasets": [
+        "data_exceptions"
+      ],
+      "result_role": "calculation_exceptions",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ExceptionsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/exceptions"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_feishu",
+      "logical_id": "route:/feishu",
+      "name": "飞书设置-页面结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__feishu_status",
+      "source_datasets": [
+        "feishu_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/FeishuSettingsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/feishu"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_packing_bills",
+      "logical_id": "route:/packing-bills",
+      "name": "打包费账单-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__packing_bills",
+      "source_datasets": [
+        "packing_bills"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PackingBillsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/packing-bills"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_refill_records",
+      "logical_id": "route:/refill-records",
+      "name": "补单记录-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__refill_records",
+      "source_datasets": [
+        "refill_records"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/RefillRecordsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/refill-records"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_promotion_flows",
+      "logical_id": "route:/promotion-flows",
+      "name": "推广费流水-页面结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__promotion_flows",
+      "source_datasets": [
+        "promotion_flows"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PromotionFlowsPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/promotion-flows"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_data_explorer",
+      "logical_id": "route:/data-explorer",
+      "name": "数据浏览-页面结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__data_catalog_status",
+      "source_datasets": [
+        "data_catalog_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/DataExplorerPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/data-explorer"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_import_archive",
+      "logical_id": "route:/import-archive",
+      "name": "资料存档库-页面结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__import_jobs",
+      "source_datasets": [
+        "import_jobs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ImportArchivePage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/import-archive"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_audit_trail",
+      "logical_id": "route:/audit-trail",
+      "name": "修改历史-页面结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__field_changes",
+      "source_datasets": [
+        "field_changes"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/AuditTrailPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/audit-trail"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "route_data_export",
+      "logical_id": "route:/data-export",
+      "name": "Excel导出-页面结果",
+      "base_key": "tools_status",
+      "classification": "非财务",
+      "kind": "独立单页",
+      "catalog_group": "result",
+      "dataset": "source__export_status",
+      "source_datasets": [
+        "export_status"
+      ],
+      "result_role": "status_only",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/DataExportPage.tsx",
+          "line": 1
+        }
+      ],
+      "routes": [
+        "/data-export"
+      ],
+      "read_only": true,
+      "allowed_note": false,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "panel_dashboard_overview",
+      "logical_id": "panel:dashboard-overview",
+      "name": "数据大盘-概览结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "顶部独立汇总",
+      "catalog_group": "result",
+      "dataset": "months",
+      "source_datasets": [
+        "orders",
+        "order_details",
+        "after_sales"
+      ],
+      "result_role": "calculated_months",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/DashboardPage.tsx",
+          "line": 188
+        }
+      ],
+      "routes": [
+        "/dashboard"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "panel_finance_overview",
+      "logical_id": "panel:finance-overview",
+      "name": "报表-顶部财务概览结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "顶部独立汇总",
+      "catalog_group": "result",
+      "dataset": "months",
+      "source_datasets": [
+        "orders",
+        "order_details",
+        "after_sales"
+      ],
+      "result_role": "calculated_months",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReportsPage.tsx",
+          "line": 73
+        }
+      ],
+      "routes": [
+        "/reports"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "panel_monthly_kpi",
+      "logical_id": "panel:monthly-kpi",
+      "name": "报表-月度经营KPI结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "顶部独立汇总",
+      "catalog_group": "result",
+      "dataset": "months",
+      "source_datasets": [
+        "orders",
+        "order_details",
+        "daily_operations",
+        "staff_salaries"
+      ],
+      "result_role": "calculated_months",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/ReportsPage.tsx",
+          "line": 72
+        }
+      ],
+      "routes": [
+        "/reports"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "panel_sales_mix",
+      "logical_id": "panel:sales-mix",
+      "name": "数据大盘-销售占比结果",
+      "base_key": "finance_results",
+      "classification": "财务直接",
+      "kind": "顶部独立汇总",
+      "catalog_group": "result",
+      "dataset": "source__sales_daily_rollup",
+      "source_datasets": [
+        "sales_daily_rollup"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/components/MonthlyOpsPanel.tsx",
+          "line": 172
+        }
+      ],
+      "routes": [
+        "/dashboard"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "dynamic_169",
+      "logical_id": "dynamic:169",
+      "name": "Excel导入-手动-sheet核对结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "固定动态sheet核对表",
+      "catalog_group": "result",
+      "dataset": "source__import_jobs",
+      "source_datasets": [
+        "import_jobs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [],
+      "routes": [],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "dynamic_1066",
+      "logical_id": "dynamic:1066",
+      "name": "Excel导入-智能-sheet核对结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "固定动态sheet核对表",
+      "catalog_group": "result",
+      "dataset": "source__import_jobs",
+      "source_datasets": [
+        "import_jobs"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [],
+      "routes": [],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
+    }
+  ],
+  "support_tables": [
+    {
+      "table_key": "foundation_01",
+      "name": "原始文件与导出覆盖",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_02",
+      "name": "账户流水事实",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_03",
+      "name": "账户余额时点",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_04",
+      "name": "订单事实",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_05",
+      "name": "订单子项",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_06",
+      "name": "退款事实",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_07",
+      "name": "退货入库事实",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_08",
+      "name": "平台费用事实",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_09",
+      "name": "供应商账单头",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_10",
+      "name": "供应商账单明细",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_11",
+      "name": "付款事实",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_12",
+      "name": "付款分摊",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_13",
+      "name": "订单费用组件",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_14",
+      "name": "期间费用事项",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_15",
+      "name": "固定费用分摊计划",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_16",
+      "name": "人员月度费用计划",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_17",
+      "name": "SKU版本事实副本",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_18",
+      "name": "BOM材料版本副本",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_19",
+      "name": "计价公式版本",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_20",
+      "name": "库存领用退回",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_21",
+      "name": "应收事实",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_22",
+      "name": "应付事实",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_23",
+      "name": "人工更正事件",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "foundation_24",
+      "name": "分类与匹配规则版本",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_01",
+      "name": "逐订单组件计算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "components",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_02",
+      "name": "订单利润计算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "orders",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_03",
+      "name": "期间费用计算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "components",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_04",
+      "name": "月度经营计算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "months",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_05",
+      "name": "资金余额计算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "accounts",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_06",
+      "name": "应收应付计算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "obligations",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_07",
+      "name": "产品历史版本计价",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "price_calculations",
+      "read_only": true,
+      "allowed_note": false,
+      "previous_names": [
+        "库存资产计算"
+      ]
+    },
+    {
+      "table_key": "calculation_08",
+      "name": "预付预算与未覆盖预留计算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "budgets",
+      "read_only": true,
+      "allowed_note": false,
+      "previous_names": [
+        "异常与未覆盖预留计算"
+      ]
+    },
+    {
+      "table_key": "calculation_09",
+      "name": "库存领用与成本调整计算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "inventory_order_costs",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "control_01",
+      "name": "批次与来源版本",
+      "catalog_group": "control",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "control_02",
+      "name": "逐表行集合清单",
+      "catalog_group": "control",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "checks",
+      "name": "逐项复核结果",
+      "catalog_group": "control",
+      "base_key": "finance_calculation",
+      "dataset": "checks",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "control_04",
+      "name": "发布版本清单",
+      "catalog_group": "control",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "control_05",
+      "name": "血缘与更正记录",
+      "catalog_group": "control",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "control_06",
+      "name": "异常处理进度",
+      "catalog_group": "control",
+      "base_key": "finance_calculation",
+      "dataset": "exception_cases",
+      "read_only": true,
+      "allowed_note": false
+    }
+  ],
+  "base_limits": [
+    {
+      "base_key": "finance_results",
+      "name": "核心财务结果",
+      "target_limit": 80,
+      "hard_limit": 100,
+      "reserved_capacity": 8,
+      "planned_total": 65
+    },
+    {
+      "base_key": "finance_calculation",
+      "name": "统一财务计算中心",
+      "target_limit": 80,
+      "hard_limit": 100,
+      "reserved_capacity": 6,
+      "planned_total": 40
+    },
+    {
+      "base_key": "business_sources",
+      "name": "来源业务结果",
+      "target_limit": 80,
+      "hard_limit": 100,
+      "reserved_capacity": 8,
+      "planned_total": 74
+    },
+    {
+      "base_key": "tools_status",
+      "name": "非财务工具结果",
+      "target_limit": 80,
+      "hard_limit": 100,
+      "reserved_capacity": 7,
+      "planned_total": 32
+    }
+  ],
+  "deduplicated_routes": {
+    "/assets": "pages/AssetsCashflowPage.tsx:13:assets",
+    "/cash-flow": "pages/AssetsCashflowPage.tsx:13:cashflow",
+    "/sales-ranking": "components/MonthlyOpsPanel.tsx:160:ranking"
+  }
+}

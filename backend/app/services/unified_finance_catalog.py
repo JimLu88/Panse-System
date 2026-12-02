@@ -1,0 +1,95 @@
+"""Approved physical-table catalog for the isolated unified-finance workspace.
+
+This module contains no database or network access. Result tables are distinct
+physical tables even when they read a common immutable calculation dataset.
+Only real provisioned bindings may supply a Feishu URL/table identifier.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from functools import lru_cache
+import json
+from pathlib import Path
+from typing import Any, Mapping
+from urllib.parse import urlparse
+
+
+_DATA_PATH = Path(__file__).with_name("unified_finance_catalog_data.json")
+
+
+@lru_cache(maxsize=1)
+def _approved_catalog() -> dict[str, Any]:
+    data = json.loads(_DATA_PATH.read_text(encoding="utf-8"))
+    tables = data["tables"]
+    all_tables = tables + data["support_tables"]
+    if len(tables) != 148 or len({row["table_key"] for row in all_tables}) != len(all_tables):
+        raise ValueError("统一财务目录不完整或存在重复键")
+    if any(not row.get("independent_physical_table") for row in tables):
+        raise ValueError("固定结果表必须各有独立物理表")
+    if any(not row.get("dataset") or not row.get("source_datasets") for row in tables):
+        raise ValueError("结果表缺少真实来源合同")
+    for row in data["base_limits"]:
+        if row["planned_total"] > row["target_limit"] or row["target_limit"] > row["hard_limit"]:
+            raise ValueError("目录超过批准的Base容量")
+    return data
+
+
+def _safe_feishu_url(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    parsed = urlparse(str(value))
+    host = (parsed.hostname or "").lower()
+    if (parsed.scheme != "https" or parsed.username or parsed.password
+            or not any(host == suffix or host.endswith("." + suffix)
+                       for suffix in ("feishu.cn", "larksuite.com"))):
+        raise ValueError("飞书结果链接必须是已核验的飞书HTTPS地址")
+    return str(value)
+
+
+def get_catalog(bindings: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
+    """Return a fresh catalog, optionally decorated with verified provisionings.
+
+    No binding implies not_provisioned. A URL alone is never taken as proof of
+    a created table or completed financial reconciliation.
+    """
+    catalog = deepcopy(_approved_catalog())
+    by_key = {row["table_key"]: row for row in catalog["tables"] + catalog["support_tables"]}
+    directory_keys={'finance_results_directory','business_sources_directory','tools_status_directory'}
+    catalog['directories']=[]
+    assigned: set[tuple[str, str]] = set()
+    for key, binding in (bindings or {}).items():
+        if key not in by_key:
+            if key in directory_keys:
+                catalog['directories'].append({'table_key':key,'feishu_url':_safe_feishu_url(binding.get('feishu_url')),
+                    'feishu_table_id':binding.get('table_id'),'binding_status':'verified' if binding.get('verified') is True else 'not_verified'})
+                continue
+            raise ValueError(f"未知财务目录键: {key}")
+        row = by_key[key]
+        table_id = binding.get("feishu_table_id") or binding.get("table_id")
+        if table_id:
+            identity = (str(binding.get("base_id") or row["base_key"]), str(table_id))
+            if identity in assigned:
+                raise ValueError("两个固定结果表不能共用同一个飞书物理表")
+            assigned.add(identity)
+        row["feishu_table_id"] = str(table_id) if table_id else None
+        row["feishu_url"] = _safe_feishu_url(binding.get("feishu_url"))
+        row['retained_notes_url']=_safe_feishu_url(binding.get('retained_notes_url'))
+        row["binding_status"] = "verified" if table_id and binding.get("verified") is True else "not_verified"
+        row["binding_verified_at"] = binding.get("verified_at") if row["binding_status"] == "verified" else None
+    return catalog
+
+
+def get_table(table_key: str) -> dict[str, Any]:
+    for row in _approved_catalog()["tables"] + _approved_catalog()["support_tables"]:
+        if row["table_key"] == table_key:
+            return deepcopy(row)
+    raise KeyError(table_key)
+
+
+def list_source_datasets() -> list[str]:
+    return sorted({source for row in _approved_catalog()["tables"] for source in row["source_datasets"]})
+
+
+def can_write_note(table_key: str) -> bool:
+    row = get_table(table_key)
+    return row.get("allowed_note") is True and row.get("read_only") is not True

@@ -1,0 +1,1432 @@
+"""Read-only source adapter for the new, isolated finance calculation.
+
+Public entry point: build_snapshot(db=None, snapshot_path=..., supplements_path=...,
+                                  source=None, supplements=None, as_of=None, year=2026).
+Returns the ledger's integer-fen normalized contract alongside INTERNAL raw tables.
+Only ``normalized`` is suitable for result projection; raw tables are not an API
+payload. No legacy calculation, import, event, synchronization or write is called.
+
+PostgreSQL reads require a repeatable, read-only transaction. A fresh Session is
+configured before its first query; an existing transaction must already satisfy
+that requirement. The caller owns rollback/close. Pending ORM changes are refused.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from collections import Counter, defaultdict
+from datetime import date, datetime, timezone, timedelta
+from pathlib import Path
+from typing import Any, Mapping
+
+from app.services.unified_finance_pricing import (
+    iso_day, money_cents, normalize_parts_override, positive_quantity,
+    resolve_order_pricing, prepare_price_lineage,
+)
+
+SCHEMA_VERSION = "unified-finance-source.v1"
+FORMULA_VERSION = "unified-finance-v1"
+SOURCE_TABLES = (
+    "orders", "order_details", "order_accessory_items", "order_settlements",
+    "alipay_flows", "after_sales", "after_sales_payment_links", "part_purchases",
+    "part_returns", "daily_operations", "outsourcing_expenses", "brand_marketing",
+    "promotion_flows", "factory_orders", "factory_recon_items",
+    "factory_reconciliations", "factory_settlement_payments", "packing_bills",
+    "packing_payment_allocations", "parts_monthly_recon", "logistics_bills",
+    "wanshifu_orders", "wanshifu_bills", "staff_salaries", "samples",
+    "account_balances", "shop_deposits", "accounting_periods", "pricing_sku",
+    "pricing_sku_costs", "pricing_sku_version", "pricing_formula_rules",
+    "materials", "material_price_history", "bom_lines", "products",
+    "product_inventory", "part_inventory", "refill_records", "inventory_lock_ledger",
+    "product_stock_movement", "imported_files",
+)
+SOURCE_COLUMN_ALLOWLIST = {
+    "imported_files": {"id", "kind", "stored_path", "file_hash", "original_filename",
+                       "row_summary", "import_job_id", "size_bytes", "created_at"},
+}
+SETTING_KEYS = {
+    "fin_fixed_cost_items", "fin_outsourcing_monthly", "fin_platform_activity_rate",
+    "fin_platform_activity_since", "fin_platform_activity_until",
+    "fin_platform_handling_rate", "fin_tax_rate", "fin_custom_cost_v2",
+}
+PRIVATE_FIELDS = {
+    "account_no", "customer_name", "customer_phone", "customer_address",
+    "buyer_nick", "recipient_name", "recipient_phone", "address", "phone",
+    "counterparty_account", "value_encrypted", "password", "token",
+    "extracted_customer_name", "customer_info",
+}
+ACCOUNT_ALIASES = {
+    "支付宝-企业账号": "企业号", "支付宝-个体户私人": "个体户私账",
+    "支付宝-主力号": "主力号", "支付宝-佳宝号": "佳宝号",
+}
+COMPONENTS = (
+    ("wood", "wood_cost_est", "actual_cost"),
+    ("parts", "est_parts", "actual_parts"),
+    ("packing", "est_packing", "actual_packing"),
+    ("logistics", "est_logistics", "actual_logistics"),
+    ("install", "est_install", "actual_install"),
+)
+
+
+def _jsonable(value: Any) -> Any:
+    from decimal import Decimal
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items() if k not in PRIVATE_FIELDS}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return value
+
+
+def _digest(value: Any) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _load(path: str | Path | None) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8-sig")) if path else {}
+
+
+def snapshot_from_session(db) -> dict:
+    from sqlalchemy import inspect, select, text
+    from app.models import Base
+    from app.services.unified_finance_source_catalog import capture_catalog_tables
+    if db.new or db.dirty or db.deleted:
+        raise ValueError("finance source requires a clean read-only Session")
+    dialect = db.get_bind().dialect.name
+    existing = db.in_transaction()
+    if dialect == "postgresql":
+        if not existing:
+            db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            db.execute(text("SET TRANSACTION READ ONLY"))
+        isolation = db.execute(text("SHOW transaction_isolation")).scalar_one()
+        readonly = db.execute(text("SHOW transaction_read_only")).scalar_one()
+        if isolation not in {"repeatable read", "serializable"} or readonly != "on":
+            raise ValueError("existing finance source transaction must be repeatable-read and read-only")
+    tables = {}
+    missing = []
+    with db.no_autoflush:
+        available = set(inspect(db.connection()).get_table_names())
+        for name in SOURCE_TABLES:
+            table = Base.metadata.tables.get(name)
+            if table is None or name not in available:
+                missing.append(name)
+                continue
+            allowed=SOURCE_COLUMN_ALLOWLIST.get(name)
+            columns = [c for c in table.columns if c.name not in PRIVATE_FIELDS
+                       and (allowed is None or c.name in allowed)]
+            query = select(*columns)
+            if "id" in table.c:
+                query = query.order_by(table.c.id)
+            tables[name] = [_jsonable(dict(row)) for row in db.execute(query).mappings()]
+        setting = Base.metadata.tables.get("system_settings")
+        settings = []
+        if setting is not None and "system_settings" in available:
+            rows = db.execute(select(setting.c.key, setting.c.value_plain).where(
+                setting.c.key.in_(SETTING_KEYS), setting.c.is_secret.is_(False))).mappings()
+            settings = [_jsonable(dict(row)) for row in rows]
+        # Additional business/status pages use strict per-table column lists,
+        # inside this exact same transaction. Never SELECT * from chat/users.
+        for name, rows in capture_catalog_tables(db).items():
+            tables.setdefault(name, rows)
+        missing = [name for name in missing if name not in tables]
+    observed = datetime.now(timezone.utc)
+    return {"observed_at": observed.isoformat(),
+            "as_of": observed.astimezone(timezone(timedelta(hours=8))).date().isoformat(), "tables": tables,
+            "settings": settings, "missing_tables": missing,
+            "consistency": "repeatable_read_read_only" if dialect == "postgresql" else "caller_transaction",
+            "version": {"source": "sqlalchemy_read_only"}}
+
+
+class _Normalizer:
+    def __init__(self, source: dict, as_of: str, year: int, *, fixed_cost_rules=None,
+                 financial_history_start_year=None, date_evidence=None, product_lineage_evidence=None):
+        self.source = source
+        self.tables = source["tables"]
+        self.as_of, self.year = as_of, year
+        self.months = [f"{year}-{m:02d}" for m in range(1, 13) if f"{year}-{m:02d}" <= as_of[:7]]
+        self.settings = {r["key"]: r.get("value_plain") for r in source.get("settings", [])}
+        self.history_start_year = (financial_history_start_year if financial_history_start_year is not None else
+            fixed_cost_rules.get("history_start_year", year) if isinstance(fixed_cost_rules, dict) else year)
+        if type(self.history_start_year) is not int or not 2000 <= self.history_start_year <= 2100:
+            raise ValueError("invalid_financial_history_start_year")
+        self.supplied_fixed_rules = copy.deepcopy(fixed_cost_rules)
+        self.fixed_cost_rules = None
+        self.n = {k: [] for k in (
+            "orders", "refunds", "components", "fixed_expenses", "accounts", "cash_events",
+            "payments", "allocations", "budgets", "gaps", "price_snapshots",
+            "purchase_headers", "purchase_lines", "payables", "balance_sources",
+            "actual_cost_evidence", "manual_decisions", "period_expense_candidates", "receivables", "price_formula_rows", "source_coverage",
+        )}
+        self.orders = {str(r.get("order_no")): r for r in self.tables.get("orders", [])}
+        self.active_orders = {}
+        self.cash_by_id = {}
+        self.flows_by_no = defaultdict(list)
+        self.claimed_expense_flows = set()
+        self.payment_ids = set()
+        self.budget_cash_ids = set()
+        self.components_by_id = {}
+        self.factory = defaultdict(list)
+        for row in self.tables.get("factory_orders", []):
+            if not row.get("voided_at") and row.get("factory_cost_type") != "same_order_topup":
+                self.factory[str(row.get("platform_order_no"))].append(row)
+        self.date_evidence = copy.deepcopy(date_evidence)
+        self.cash_date_overrides = {}
+        self._prepare_date_evidence()
+        self.product_lineage_evidence=copy.deepcopy(product_lineage_evidence)
+        self.price_lineage=prepare_price_lineage(self.source,self.product_lineage_evidence)
+        self.price_lineage_gaps=set()
+
+    def _prepare_date_evidence(self):
+        """Use previously verified original workbook cells, never ID/import dates."""
+        if self.date_evidence is None:
+            return
+        evidence = self.date_evidence
+        if (not isinstance(evidence, dict) or evidence.get("schema") != "alipay-transaction-date-evidence.v1"
+                or evidence.get("currency") != "CNY" or not isinstance(evidence.get("rows"), list)
+                or not isinstance(evidence.get("source_documents"), list)
+                or evidence.get("rows_sha256") != _digest(evidence["rows"])):
+            raise ValueError("invalid_cash_date_evidence_contract")
+        documents = {}
+        for document in evidence["source_documents"]:
+            if (not isinstance(document, dict) or not document.get("document_id")
+                    or document["document_id"] in documents or document.get("currency") != "CNY"
+                    or document.get("provenance") != "legacy_migration_workbook"
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(document.get("sha256", "")))
+                    or not document.get("account") or not document.get("sheet")):
+                raise ValueError("invalid_cash_date_evidence_document")
+            documents[document["document_id"]] = document
+        flows = defaultdict(list)
+        anchors = defaultdict(list)
+        for flow in self.tables.get("alipay_flows", []):
+            flows[flow.get("id")].append(flow)
+            try:
+                anchor = (flow.get("account"), flow.get("transaction_no"), flow.get("transaction_type"),
+                          money_cents(flow.get("amount")), money_cents(flow.get("balance")))
+            except ValueError:
+                continue
+            anchors[anchor].append(flow.get("id"))
+        seen_flows, seen_cells = set(), set()
+        for row in evidence["rows"]:
+            if not isinstance(row, dict) or not isinstance(row.get("source"), dict):
+                raise ValueError("invalid_cash_date_evidence_row")
+            basis = row.get("source", {})
+            document = documents.get(basis.get("document_id"), {})
+            number = basis.get("row")
+            if (type(row.get("flow_id")) is not int or row["flow_id"] in seen_flows
+                    or type(number) is not int or number < 3
+                    or (basis.get("document_id"), basis.get("sheet"), number) in seen_cells):
+                raise ValueError("invalid_cash_date_evidence_duplicate_or_identity")
+            seen_flows.add(row["flow_id"])
+            seen_cells.add((basis.get("document_id"), basis.get("sheet"), number))
+            try:
+                china_timezone = timezone(timedelta(hours=8))
+                original_time = datetime.fromisoformat(basis["original_transaction_time"])
+                parsed_time = datetime.fromisoformat(row["transaction_time"])
+                if original_time.tzinfo is None:
+                    original_time = original_time.replace(tzinfo=china_timezone)
+                original_amount = money_cents(basis["original_amount"])
+                original_balance = money_cents(basis["original_balance"])
+            except (ValueError, TypeError, KeyError):
+                raise ValueError("invalid_cash_date_evidence_original_cells") from None
+            amount, balance = row.get("expected_amount_cents"), row.get("expected_balance_cents")
+            if (type(amount) is not int or not amount or type(balance) is not int
+                    or original_amount is None or original_balance is None
+                    or abs(original_amount) != abs(amount) or original_balance != balance
+                    or parsed_time.tzinfo is None or parsed_time != original_time
+                    or document.get("account") != row.get("account")
+                    or document.get("sheet") != basis.get("sheet")
+                    or basis.get("original_transaction_no") != row.get("transaction_no")
+                    or basis.get("original_transaction_type") != row.get("transaction_type")
+                    or any(basis.get(key) != f"{column}{number}" for key, column in
+                           (("time_cell", "A"), ("transaction_no_cell", "B"), ("amount_cell", "F"), ("balance_cell", "H")))):
+                raise ValueError("invalid_cash_date_evidence_original_identity")
+            # Equivalent instants may have different calendar dates in UTC.
+            # The account's month/cutoff is always the original China-local day.
+            effective_time = parsed_time.astimezone(china_timezone).isoformat()
+            transaction_type = row["transaction_type"]
+            if ((transaction_type in {"收入", "退款（交易退款）"} and amount < 0)
+                    or (transaction_type in {"支出", "在线支付", "收费"} and amount > 0)
+                    or transaction_type not in {"收入", "退款（交易退款）", "支出", "在线支付", "收费", "转账"}):
+                raise ValueError("invalid_cash_date_evidence_direction")
+            anchor = (row["account"], row["transaction_no"], transaction_type, amount, balance)
+            matched = flows.get(row["flow_id"], [])
+            if len(matched) != 1 or anchors.get(anchor) != [row["flow_id"]]:
+                self.gap("cash_date_evidence_stale", "原交易日期凭据与当前流水身份、金额或余额不符，未套用日期",
+                         key=str(row["flow_id"]), blocking=True)
+                continue
+            flow = matched[0]
+            if iso_day(flow.get("transaction_time")):
+                if iso_day(flow["transaction_time"]) != iso_day(effective_time):
+                    self.gap("cash_date_evidence_conflict", "当前流水日期与原表日期不一致，保留当前原值并待核",
+                             key=str(row["flow_id"]), blocking=True)
+                continue
+            self.cash_date_overrides[row["flow_id"]] = {"transaction_time": effective_time,
+                "document_sha256": document["sha256"], **copy.deepcopy(basis),
+                "expected_amount_cents": amount, "currency": "CNY", "original_erp_transaction_time": flow.get("transaction_time"),
+                "scope": "date_only_existing_signed_amount_preserved"}
+
+    def cash_timestamp(self, row):
+        return (row.get("transaction_time") if iso_day(row.get("transaction_time")) else
+                self.cash_date_overrides.get(row.get("id"), {}).get("transaction_time"))
+
+    def gap(self, code, message, *, key="", reserve=None, component=None, blocking=False, action=None, month=None):
+        self.n["gaps"].append({"id": f"{code}:{key}", "code": code, "message": message,
+            "action": action or "核对原始凭证和明确归属后以更正版本补齐；保留当前有依据预留",
+            "reserve_cents": reserve if component else None,
+            "observed_amount_cents": reserve, "component_id": component, "blocking": blocking,
+            "month": month or self.components_by_id.get(component, {}).get("month")})
+
+    def amount(self, row, field, key=""):
+        try:
+            return money_cents(row.get(field))
+        except ValueError:
+            self.gap("invalid_amount", f"{field}不是有效金额", key=f"{key}:{field}")
+            return None
+
+    def month(self, value):
+        day = iso_day(value)
+        # Report months filter profit only. Unsettled obligations and actual
+        # cash from an earlier year must remain in the same as-of ledger.
+        return day[:7] if day and day <= self.as_of else None
+
+    def component(self, oid, month, category, estimate, *, reserve=None, actual=None,
+                  evidence=None, source_basis=None, key=None):
+        identity = key or f"order:{oid}:{category}"
+        row = {"id": identity, "order_id": oid, "month": month, "category": category,
+               "quantity": 1, "estimate_cents": estimate, "conservative_cents": reserve,
+               "actuals": [], "source_basis": source_basis or {}}
+        if actual is not None:
+            row["actuals"] = [{"id": f"{identity}:actual", "start": 0, "quantity": 1,
+                               "amount_cents": actual, "final": True, "evidence": evidence}]
+        self.n["components"].append(row)
+        self.components_by_id[identity] = row
+        if estimate is None and reserve is None and actual is None:
+            self.gap("missing_cost_basis", "此费用尚无金额依据，不能当作0元", key=identity,
+                     component=identity, blocking=True)
+        return row
+
+    def normalize_orders(self):
+        returned = {str(a.get("platform_order_no")) for a in self.tables.get("after_sales", [])
+                    if a.get("second_inbound_confirmed") == "已确认"}
+        for o in self.tables.get("orders", []):
+            oid = str(o.get("order_no") or o.get("id"))
+            month = self.month(o.get("order_date"))
+            if not month or o.get("is_refill"):
+                continue
+            gross = self.amount(o, "paid_amount", oid)
+            if gross is None:
+                if o.get("status") not in {"pending_payment", "cancelled", "closed"}:
+                    self.gap("missing_order_receipt", "订单实付未知，未虚构收入", key=oid, blocking=True, month=month)
+                continue
+            if gross <= 0:
+                continue
+            refund = self.amount(o, "refund_amount", oid)
+            gross, gross_evidence = self.verified_refunded_gross(o, gross, refund)
+            self.active_orders[oid] = o
+            self.n["orders"].append({"id": oid, "month": month, "gross_cents": gross,
+                "status": o.get("status"), "order_date": iso_day(o.get("order_date")),
+                "ship_date": iso_day(o.get("ship_date")), "sku_code": o.get("sku_code"),
+                "quantity": positive_quantity(o.get("qty")), "is_custom": bool(o.get("is_custom")),
+                "is_customer_delayed": bool(o.get("is_customer_delayed")), "source_id": f"orders:{o.get('id')}",
+                **({"gross_evidence": gross_evidence} if gross_evidence else {})})
+            if refund and refund > 0:
+                self.n["refunds"].append({"id": f"order:{oid}:refund", "order_id": oid,
+                    "month": month, "amount_cents": refund, "event_date": iso_day(o.get("refund_date")),
+                    "source_basis": "stored_order_refund; order-month operating view"})
+            if refund is not None and refund > gross:
+                self.gap("refund_exceeds_receipt", "退款超过原实付，保留原数待核", key=oid, reserve=refund, month=month)
+            price = resolve_order_pricing(o, self.source, lineage_index=self.price_lineage)
+            lineages=[price['source_lineage']]
+            while lineages:
+                lineage=lineages.pop()
+                lineages.extend(lineage.get('children',[]))
+                if lineage['status'] not in {'original_row_unavailable','stale_source_anchor'}:
+                    continue
+                ident=f"{lineage['target_table']}:{lineage['target_id']}"
+                if ident not in self.price_lineage_gaps:
+                    self.price_lineage_gaps.add(ident)
+                    self.gap('product_original_row_unproven',
+                        '产品价格保留ERP版本金额；原Excel行凭据缺失或与当前版本不符，未假称原表来源已核实',
+                        key=ident,action='按精确SKU、价格版本和原文件单元格核实，不用后来价格覆盖旧订单')
+            self.n["price_snapshots"].append(price)
+            self.n["price_formula_rows"].extend(price["formula_rows"])
+            override = normalize_parts_override(o.get("parts_override"))
+            if o.get("parts_override") is not None:
+                # The adapter's internal source can contain remarks. Published
+                # decisions carry only named flags/amounts and source identity.
+                safe_meta = {k: v for k, v in override["metadata"].items() if k in {
+                    "parts_total_confirmed", "socket_addon_confirmed", "confirmed_socket_qty",
+                    "socket_qty", "confirmed_socket_unit_cost", "parts_unit_cost",
+                    "confirmed_socket_total", "confirmed_socket_freight", "freight_per_order", "primary_order_no",
+                    "factory_aftersales_deduction_excluded", "confirmed_at", "rule_version"}
+                    and not isinstance(v, (dict, list))}
+                self.n["manual_decisions"].append({"order_id": oid,
+                    "amounts_cents": override["amounts_cents"], "metadata": safe_meta,
+                    "issues": override["issues"], "source_id": f"orders:{o.get('id')}:parts_override"})
+            if oid in returned and refund is not None and refund >= gross:
+                # Only confirmed physical return removes recovered goods. Service
+                # losses remain even when payment/refund makes revenue zero.
+                for category, estimate_field, actual_field in COMPONENTS[2:]:
+                    actual = self.amount(o, actual_field, oid)
+                    estimate = self.amount(o, estimate_field, oid)
+                    self.component(oid, month, category, estimate, reserve=actual,
+                                   source_basis={"returned_goods": True, "field": actual_field})
+                self.n["manual_decisions"].append({"order_id": oid, "decision": "confirmed_return_recovered_goods",
+                                                   "source": "after_sales.second_inbound_confirmed"})
+            elif not self.manual_physical(o, oid, month, override):
+                self.physical(o, oid, month, price)
+            self.platform_and_tax(o, oid, month, gross)
+
+    def verified_refunded_gross(self, order, stored, refund):
+        """A full-refund mismatch needs actual receipt+refund+settlement proof.
+
+        Buyer-payable values or line totals alone cannot increase revenue. This
+        narrow correction changes only this new snapshot, never the old order.
+        """
+        if refund is None or refund <= stored:
+            return stored, None
+        oid = str(order.get("order_no") or order.get("id"))
+        flows = [r for r in self.tables.get("alipay_flows", [])
+            if str(r.get("platform_order_no") or "") == oid
+            and ACCOUNT_ALIASES.get(r.get("account"), r.get("account")) == "企业号"
+            and iso_day(self.cash_timestamp(r)) and iso_day(self.cash_timestamp(r)) <= self.as_of]
+        paid = [r for r in flows if r.get("transaction_type") == "交易付款"
+            and r.get("reconciliation_type") == "customer_payment"
+            and self.amount(r, "amount", oid) == refund]
+        returned = [r for r in flows if r.get("transaction_type") == "交易退款"
+            and r.get("reconciliation_type") == "refund"
+            and self.amount(r, "amount", oid) == -refund]
+        if len(paid) != 1 or len(returned) != 1 or not paid[0].get("transaction_no") or paid[0]["transaction_no"] != returned[0].get("transaction_no"):
+            return stored, None
+        # Coupon advances/cofunding or additional customer receipts make gross
+        # semantics ambiguous. They require explicit allocation, never guessing.
+        for row in flows:
+            if row["id"] in {paid[0]["id"], returned[0]["id"]}:
+                continue
+            if row.get("reconciliation_type") != "platform_fee" or "消费券" in str(row.get("remark") or ""):
+                return stored, None
+        statements = [r for r in self.tables.get("order_settlements", [])
+            if str(r.get("order_no") or "") == oid and r.get("entry_type") == "交易付款"
+            and str(r.get("settle_time")) == str(self.cash_timestamp(paid[0]))
+            and self.amount(r, "income", oid) == refund and self.amount(r, "expense", oid) == 0]
+        if len(statements) != 1:
+            return stored, None
+        evidence = {"basis": "exact_enterprise_receipt_full_refund_and_matching_settlement",
+            "stored_paid_cents": stored, "verified_gross_cents": refund,
+            "source_ids": [f"alipay_flows:{paid[0]['id']}", f"alipay_flows:{returned[0]['id']}",
+                           f"order_settlements:{statements[0]['id']}"]}
+        self.n["manual_decisions"].append({"order_id": oid, "decision": "verified_refunded_gross_overrides_legacy_paid",
+            **evidence, "legacy_write": False})
+        return refund, evidence
+
+    def manual_physical(self, o, oid, month, override):
+        metadata = override["metadata"]
+        if metadata.get("socket_addon_confirmed") or metadata.get("confirmed_socket_qty"):
+            qty = positive_quantity(metadata.get("socket_qty") or metadata.get("confirmed_socket_qty"))
+            unit = self.amount(metadata, "parts_unit_cost", oid)
+            if unit is None:
+                unit = self.amount(metadata, "confirmed_socket_unit_cost", oid)
+            total = self.amount(metadata, "confirmed_socket_total", oid)
+            freight = self.amount(metadata, "confirmed_socket_freight", oid)
+            if freight is None:
+                freight = self.amount(metadata, "freight_per_order", oid)
+            if qty and unit is not None and unit >= 0 and (total is None or total == qty * unit):
+                amount = qty * unit
+                self.component(oid, month, "parts", amount, actual=amount,
+                    evidence={"source": "orders.parts_override", "decision": "confirmed_socket"})
+                self.component(oid, month, "logistics", freight,
+                    source_basis={"field": "parts_override.confirmed_socket_freight/freight_per_order"})
+                return True
+            self.gap("invalid_confirmed_socket", "插座确认数据缺数量/单价或总额不相等", key=oid)
+        note = " ".join(str(o.get(k) or "") for k in ("remark", "seller_memo"))
+        match = re.search(r"纯材料费用.*?成本设置为\s*(\d+(?:\.\d+)?)", note)
+        saved = self.amount(o, "theoretical_cost", oid)
+        if match and o.get("actual_cost") is None and saved == money_cents(match.group(1)):
+            self.component(oid, month, "parts", saved, actual=saved,
+                evidence={"source": "orders.remark+theoretical_cost", "decision": "confirmed_material_amount"})
+            return True
+        return False
+
+    def physical(self, o, oid, month, price):
+        values = {cat: self.amount(o, ef, oid) for cat, ef, _ in COMPONENTS}
+        original_values = dict(values)
+        if not o.get("is_custom") and price["status"] in {"historical", "current_dated", "composed_children"} and price["quantity"]:
+            for category in values:
+                unit = price["unit_components_cents"].get(category)
+                if unit is not None:
+                    values[category] = unit * price["quantity"]
+        elif not o.get("is_custom"):
+            self.gap("historical_product_formula_unproven", "未找到可证明订单当日的产品成本版本，保留原有估值待补历史依据",
+                     key=oid, action="按精确SKU补历史版本或确认订单原始成本；不使用现价改写旧单")
+        actuals = {cat: self.amount(o, af, oid) for cat, _, af in COMPONENTS}
+        saved = self.amount(o, "theoretical_cost", oid)
+        overrides = normalize_parts_override(o.get("parts_override"))
+        confirmed_parts = (overrides["metadata"].get("parts_total_confirmed") is True
+            and bool(overrides["amounts_cents"])
+            and sum(overrides["amounts_cents"].values()) == actuals["parts"])
+        # A matched billed woodworking amount is an expense, never a paid flag.
+        bills = [r for r in self.factory[oid] if r.get("factory_bill_amount") is not None]
+        bill_amounts = [self.amount(r, "factory_bill_amount", f"factory:{r.get('id')}") for r in bills]
+        bill_qty = [positive_quantity(r.get("qty")) for r in bills]
+        order_qty = price.get("item_quantity") or positive_quantity(o.get("qty"))
+        verified_wood = (bool(bills) and all(v is not None for v in bill_amounts)
+            and sum(bill_amounts) == actuals["wood"] and order_qty is not None
+            and all(q is not None for q in bill_qty) and sum(bill_qty) == order_qty)
+        if values["wood"] is None and actuals["wood"] is not None:
+            values["wood"] = actuals["wood"]
+        # Do not sum a legacy whole-product estimate and its included components.
+        if any(v is None for v in values.values()) and saved is not None:
+            known = sum(v for v in values.values() if v is not None and v >= 0)
+            reserve = max(saved, known)
+            self.component(oid, month, "unallocated_product_cost", saved, reserve=reserve,
+                source_basis={"field": "orders.theoretical_cost", "stored_components_cents": values,
+                              "missing_components": [k for k, v in values.items() if v is None]})
+            self.gap("legacy_cost_unsplit", "原总估值不能可靠拆分；保留整项与已知分项较大额，不重复相加",
+                     key=oid, reserve=reserve, component=f"order:{oid}:unallocated_product_cost")
+            return
+        product_whole = price["unit_components_cents"].get("physical")
+        if (not o.get("is_custom") and price["status"] in {"historical", "current_dated", "composed_children"}
+                and product_whole is not None and price["quantity"] and all(v is not None for v in values.values())):
+            computed = sum(values.values())
+            reference = product_whole * price["quantity"]
+            if reference != computed:
+                cid = f"order:{oid}:product_formula_adjustment"
+                if reference > computed:
+                    self.component(oid, month, "product_formula_adjustment", reference - computed,
+                        reserve=reference - computed, key=cid,
+                        source_basis={"price_version": price["version_id"], "historical_total_cents": reference,
+                                      "component_sum_cents": computed, "management_reserve": True})
+                self.gap("historical_product_formula_difference", "历史产品总额与五分项不一致，保留较大额并核查原版本",
+                    key=oid, reserve=reference - computed if reference > computed else None,
+                    component=cid if reference > computed else None)
+        for category, ef, af in COMPONENTS:
+            estimate, actual = values[category], actuals[category]
+            if estimate is None and price["status"] in {"historical", "current_dated", "composed_children"} and not o.get("is_custom"):
+                unit = price["unit_components_cents"].get(category)
+                qty = price["quantity"]
+                if unit is not None and qty is not None:
+                    estimate = unit * qty
+            confirmed = (category == "wood" and verified_wood) or (category == "parts" and confirmed_parts)
+            evidence = {"source": "factory_orders" if category == "wood" else "orders.parts_override",
+                        "source_ids": [str(b.get("id")) for b in bills] if category == "wood" else [oid]}
+            # Unverified actual_parts is known to contain mixed allocations. Do
+            # not promote it to actual or use it to inflate a known parts estimate.
+            candidates = [v for v in (estimate, actual) if v is not None and v >= 0]
+            reserve = max(candidates) if candidates else None
+            if category == "parts" and not confirmed and estimate is not None:
+                reserve = estimate
+            self.component(oid, month, category, estimate, reserve=reserve,
+                           actual=actual if confirmed else None, evidence=evidence if confirmed else None,
+                           source_basis={"estimate_field": ef, "actual_field": af,
+                                         "actual_candidate_cents": actual, "price_version": price["version_id"],
+                                         "stored_estimate_cents": original_values[category],
+                                         "estimate_formula_id": f"price:{oid}:{category}" if
+                                             price["status"] in {"historical", "current_dated", "composed_children"}
+                                             and not o.get("is_custom") and price["quantity"]
+                                             and price["unit_components_cents"].get(category) is not None
+                                             and estimate == price["unit_components_cents"][category] * price["quantity"] else None})
+            if actual is not None and not confirmed:
+                self.n["actual_cost_evidence"].append({"order_id": oid, "category": category,
+                    "amount_cents": actual, "source_id": f"orders:{o.get('id')}:{af}",
+                    "coverage_confirmed": False, "payment_confirmed": False})
+
+    def platform_and_tax(self, o, oid, month, gross):
+        from decimal import Decimal, ROUND_HALF_UP
+        state = o.get("platform_field_state") or {}
+        for category, rate_key, default in (("platform", "fin_platform_handling_rate", "0.006"),
+                                             ("tax", "fin_tax_rate", "0.02")):
+            try:
+                configured = self.settings.get(rate_key)
+                rate = Decimal(str(default if configured in (None, "") else configured))
+                if category == "platform":
+                    start = iso_day(self.settings.get("fin_platform_activity_since") or "2026-05-01")
+                    end = iso_day(self.settings.get("fin_platform_activity_until") or "2027-12-31")
+                    if start and end and start <= iso_day(o["order_date"]) <= end:
+                        activity = self.settings.get("fin_platform_activity_rate")
+                        rate += Decimal(str("0.02" if activity in (None, "") else activity))
+                if not rate.is_finite() or not 0 <= rate <= 1:
+                    raise ValueError("invalid rate")
+                estimate = int((Decimal(gross) * rate).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+            except Exception:
+                estimate = None
+                self.gap("invalid_fee_rate", "费率缺失或无效", key=f"{oid}:{category}", blocking=True)
+            actual = self.amount(o, "platform_fee" if category == "platform" else "tax", oid)
+            confirmed = category == "platform" and state.get("platform_fee_basis") == "confirmed_amount"
+            self.component(oid, month, category, estimate,
+                reserve=max(v for v in (estimate, actual) if v is not None) if estimate is not None or actual is not None else None,
+                actual=actual if confirmed else None,
+                evidence={"source": "orders.platform_field_state", "basis": "confirmed_amount"} if confirmed else None,
+                source_basis={"rate_key": rate_key, "gross_cents": gross, "actual_candidate_cents": actual})
+
+    def normalize_fixed(self):
+        try:
+            items = json.loads(self.settings.get("fin_fixed_cost_items") or "[]")
+            if not isinstance(items, list):
+                raise ValueError("fixed expenses must be a list")
+        except (ValueError, TypeError):
+            items = []
+            self.gap("invalid_fixed_expenses", "固定费用配置无法解析", blocking=True)
+        current_rules = []
+        for index, row in enumerate(items):
+            if not isinstance(row, dict) or row.get("active") is False:
+                continue
+            if row.get("period") not in {"yearly", "monthly"}:
+                self.gap("invalid_fixed_period", "固定费用周期不是明确的按年/按月，不能擅自按月重复计费",
+                         key=str(index), blocking=True)
+                continue
+            amount = self.amount(row, "amount", f"fixed:{index}")
+            if amount is None:
+                self.gap("missing_fixed_amount", "固定费用缺金额", key=str(index), blocking=True)
+                continue
+            current_rules.append({"id": f"fixed-rule:{index}", "category": row.get("name") or "固定费用",
+                "amount_cents": amount, "period": row["period"],
+                "effective_from": f"{self.history_start_year}-01", "effective_until": None,
+                "source_setting": "fin_fixed_cost_items", "source_index": index})
+        configuration = {"fin_fixed_cost_items": items,
+            "fin_outsourcing_monthly": self.settings.get("fin_outsourcing_monthly")}
+        fingerprint = _digest(configuration)
+        salaries = self.tables.get("staff_salaries", [])
+        if not salaries and self.settings.get("fin_outsourcing_monthly") is not None:
+            value = self.amount({"amount": self.settings["fin_outsourcing_monthly"]}, "amount", "salary-fallback")
+            if value is not None:
+                current_rules.append({"id": "salary-configured-reserve", "category": "人工费用",
+                    "amount_cents": value, "period": "monthly", "effective_from": f"{self.history_start_year}-01",
+                    "effective_until": None, "source_setting": "fin_outsourcing_monthly", "source_index": 0})
+        rules = self.supplied_fixed_rules
+        if rules is None:
+            rules = {"schema": "fixed-cost-rules.v1", "history_start_year": self.history_start_year,
+                "configuration_fingerprint": fingerprint, "rules": current_rules}
+        if not isinstance(rules, dict) or rules.get("schema") != "fixed-cost-rules.v1" or type(rules.get("history_start_year")) is not int:
+            raise ValueError("invalid_fixed_cost_rules_schema")
+        if rules["history_start_year"] != self.history_start_year:
+            raise ValueError("fixed_cost_rules_history_start_mismatch")
+        if not isinstance(rules.get("configuration_fingerprint"), str) or not re.fullmatch(r"[0-9a-f]{64}", rules["configuration_fingerprint"]):
+            raise ValueError("invalid_fixed_cost_configuration_fingerprint")
+        if not isinstance(rules.get("rules"), list):
+            raise ValueError("invalid_fixed_cost_rule_list")
+        seen, by_source = set(), defaultdict(list)
+        for rule in rules["rules"]:
+            if not isinstance(rule, dict) or not isinstance(rule.get("id"), str) or not rule["id"] or rule["id"] in seen:
+                raise ValueError("invalid_or_duplicate_fixed_cost_rule_identity")
+            seen.add(rule["id"])
+            if type(rule.get("amount_cents")) is not int or not 0 <= rule["amount_cents"] <= (1 << 53) - 1:
+                raise ValueError("invalid_fixed_cost_rule_amount")
+            if rule.get("period") not in {"yearly", "monthly"} or not isinstance(rule.get("category"), str) or not rule["category"].strip():
+                raise ValueError("invalid_fixed_cost_rule_category_or_period")
+            first, last = rule.get("effective_from"), rule.get("effective_until")
+            if not isinstance(first, str) or not re.fullmatch(r"20\d{2}-(0[1-9]|1[0-2])", first):
+                raise ValueError("invalid_fixed_cost_rule_start")
+            if last is not None and (not isinstance(last, str) or not re.fullmatch(r"20\d{2}-(0[1-9]|1[0-2])", last) or last < first):
+                raise ValueError("invalid_fixed_cost_rule_end")
+            if first < f"{self.history_start_year}-01":
+                raise ValueError("fixed_cost_rule_before_verified_history")
+            if rule.get("source_setting") not in {"fin_fixed_cost_items", "fin_outsourcing_monthly"} or type(rule.get("source_index")) is not int or rule["source_index"] < 0:
+                raise ValueError("invalid_fixed_cost_rule_source")
+            by_source[(rule["source_setting"], rule["source_index"])].append(rule)
+        for versions in by_source.values():
+            versions.sort(key=lambda rule: rule["effective_from"])
+            for previous, following in zip(versions, versions[1:]):
+                if previous.get("effective_until") is None or previous["effective_until"] >= following["effective_from"]:
+                    raise ValueError("overlapping_fixed_cost_rule_versions")
+        version = _digest(rules["rules"])
+        if rules.get("rules_version") not in (None, version):
+            raise ValueError("fixed_cost_rules_version_mismatch")
+        self.fixed_cost_rules = {**copy.deepcopy(rules), "rules_version": version}
+        if rules["configuration_fingerprint"] != fingerprint:
+            self.gap("fixed_cost_configuration_changed", "当前固定费用设置已改变，但新生效范围尚未确认；沿用已保存版本，不追溯覆盖旧账期",
+                key=version, blocking=True, action="以明确生效月份新增规则版本，保留原版本和原金额")
+        for rule in rules["rules"]:
+            first, last = rule["effective_from"], min(rule.get("effective_until") or self.as_of[:7], self.as_of[:7])
+            if first > last:
+                continue
+            # A salary fallback stops when real salary records exist. Its old
+            # amount is never silently duplicated with personnel obligations.
+            if rule["source_setting"] == "fin_outsourcing_monthly" and salaries:
+                self.gap("salary_rule_requires_transition", "已存在人员费用记录，原配置工资规则需明确终止月份，未重复新增配置工资",
+                    key=rule["id"], blocking=True)
+                continue
+            for expense_year in range(int(first[:4]), int(last[:4]) + 1):
+                start, end = f"{expense_year}-01", f"{expense_year}-12"
+                self.n["fixed_expenses"].append({"id": f"fixed:{expense_year}:{rule['id']}",
+                    "start_month": start, "end_month": end,
+                    "active_from_month": max(start, first), "active_until_month": min(end, last),
+                    "frequency": "total" if rule["period"] == "yearly" else "monthly",
+                    "amount_cents": rule["amount_cents"], "category": rule["category"],
+                    "source": f"system_settings.{rule['source_setting']}", "rule_id": rule["id"], "rule_version": version})
+        for row in salaries:
+            start = iso_day(row.get("active_from"))
+            end = iso_day(row.get("active_to"))
+            amount = self.amount(row, "monthly_cost", f"salary:{row.get('id')}")
+            if not start or amount is None:
+                self.gap("salary_basis_missing", "人员费用缺生效日期或金额", key=str(row.get("id")), blocking=True)
+                continue
+            first = max(start[:7], f"{self.history_start_year}-01")
+            last = min(end[:7] if end else self.as_of[:7], self.as_of[:7])
+            if first > last:
+                continue
+            self.n["fixed_expenses"].append({"id": f"salary:{row.get('id')}",
+                "start_month": first, "end_month": last,
+                "frequency": "monthly", "amount_cents": amount, "category": "人工费用",
+                "source": f"staff_salaries:{row.get('id')}"})
+
+    def normalize_cash(self):
+        balances = defaultdict(list)
+        for row in self.tables.get("account_balances", []):
+            account = ACCOUNT_ALIASES.get(row.get("account_name"), row.get("account_name"))
+            day = iso_day(row.get("as_of_date"))
+            amount = self.amount(row, "closing_balance", f"balance:{row.get('id')}")
+            candidate = {"id": f"account:{account}", "as_of": day, "balance_cents": amount,
+                "available_cents": None, "kind": "investment" if "余利宝" in str(account) else
+                    "restricted" if any(w in str(account) for w in ("保证金", "推广", "聚合")) else "cash",
+                "source_id": f"account_balances:{row.get('id')}",
+                "period": f"{row.get('period_year')}-{int(row.get('period_month') or 0):02d}"}
+            self.n["balance_sources"].append({**candidate, "id": candidate["source_id"],
+                                                "account_id": candidate["id"]})
+            if day and day <= self.as_of and amount is not None:
+                balances[account].append(candidate)
+            elif not day:
+                self.gap("balance_cutoff_unknown", "余额未记录实际截止日期，不冒充今日余额",
+                         key=candidate["source_id"], reserve=None)
+        for account, rows in balances.items():
+            latest = max(rows, key=lambda x: (x["as_of"], x["source_id"]))
+            self.n["accounts"].append(latest)
+            if latest["as_of"] < self.as_of:
+                self.gap("stale_account_balance", f"账户余额截止{latest['as_of']}，需补至共同截止日",
+                         key=latest["id"])
+        seen = set()
+        for row in self.tables.get("alipay_flows", []):
+            day = iso_day(self.cash_timestamp(row))
+            if not day or day > self.as_of:
+                continue
+            amount = self.amount(row, "amount", f"flow:{row.get('id')}")
+            if amount is None:
+                continue
+            account = ACCOUNT_ALIASES.get(row.get("account"), row.get("account"))
+            identity = (account, row.get("transaction_no"), row.get("transaction_type"),
+                        amount, self.amount(row, "balance", f"flow:{row.get('id')}"),
+                        self.cash_timestamp(row) if row.get("balance") is None else None)
+            if identity in seen:
+                self.gap("duplicate_cash_source", "同源账户流水重复，规范化仅保留一次", key=str(row.get("id")))
+                continue
+            seen.add(identity)
+            recon = str(row.get("reconciliation_type") or "")
+            kind = "internal_transfer" if recon in {"internal_transfer", "transfer", "refill_transfer"} else "unclassified"
+            event = {"id": f"alipay:{row.get('id')}",
+                "account_id": f"account:{account}", "date": day,
+                "amount_cents": amount, "kind": kind, "source_category": recon or None,
+                "source_id": f"alipay_flows:{row.get('id')}", "related_order_id": row.get("related_order_no")}
+            if row.get("id") in self.cash_date_overrides:
+                event["date_basis"] = copy.deepcopy(self.cash_date_overrides[row["id"]])
+            self.n["cash_events"].append(event)
+            self.cash_by_id[event["id"]] = event
+            linked_order = str(row.get("platform_order_no") or "")
+            if recon in {"customer_payment", "refund"} and re.fullmatch(r"\d{12,30}", linked_order) and linked_order not in self.orders:
+                self.gap("unmatched_cash_order", "有真实客户收退款流水，但对应订单未在订单来源中；保留现金，不把净到账编造成毛收入",
+                    key=event["id"], month=day[:7], blocking=True,
+                    action="补该流水对应的原始订单和结算明细，现金只保留同一份")
+            if row.get("transaction_no"):
+                self.flows_by_no[str(row["transaction_no"])].append(event)
+            remark = str(row.get("remark") or "")
+            if amount < 0 and "商家权益红包" in remark and "预算追加" in remark:
+                self.n["budgets"].append({"id": f"voucher-budget:{row.get('id')}",
+                    "month": day[:7], "order_id": None, "category": "延期赔付预算待核",
+                    "fund_cash_event_ids": [event["id"]], "refund_cash_event_ids": [], "uses": [],
+                    "source_basis": {"source_id": event["source_id"], "kind": "merchant_voucher_budget"}})
+                self.budget_cash_ids.add(event["id"])
+                self.claimed_expense_flows.add(event["id"])
+                self.gap("voucher_use_unverified", "红包预算已真实扣款，发放/退回明细未齐，保留预算资产和同额管理预留",
+                         key=event["id"], reserve=-amount,
+                         component=f"budget:voucher-budget:{row.get('id')}:reserve",
+                         action="补平台发放及退回明细；按同一预算释放预留，不再次扣现金")
+        # A transfer is paired only by an exact shared transaction identity,
+        # different owned accounts and opposite amounts. Date proximity alone
+        # never proves the two movements are the same transfer.
+        for number, events in self.flows_by_no.items():
+            allowed = {None, "internal_transfer", "transfer", "refill_transfer"}
+            for event in events:
+                if event["kind"] != "internal_transfer" or event.get("transfer_id"):
+                    continue
+                candidates = [e for e in events if e["id"] != event["id"]
+                    and e["source_category"] in allowed and not e.get("transfer_id")
+                    and e["account_id"] != event["account_id"] and e["amount_cents"] == -event["amount_cents"]]
+                if len(candidates) != 1:
+                    continue
+                other = candidates[0]
+                reverse = [e for e in events if e["id"] != other["id"] and e["source_category"] in allowed
+                    and not e.get("transfer_id") and e["account_id"] != other["account_id"]
+                    and e["amount_cents"] == -other["amount_cents"]]
+                if len(reverse) == 1:
+                    identity = "transfer:" + _digest([number, sorted([event["id"], other["id"]])])[:20]
+                    for paired in (event, other):
+                        paired["kind"] = "internal_transfer"
+                        paired["transfer_id"] = identity
+                        paired["pairing_basis"] = "exact_transaction_opposite_amount_distinct_owned_accounts"
+
+    def exact_payment(self, number, amount, *, account=None):
+        if not number or amount is None or amount <= 0:
+            return None
+        candidates = [e for e in self.flows_by_no.get(str(number), [])
+            if e["amount_cents"] == -amount and e["kind"] != "internal_transfer"
+            and e["id"] not in self.budget_cash_ids
+            and (not account or e["account_id"] == f"account:{ACCOUNT_ALIASES.get(account, account)}")]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def allocate_payment(self, event, component_id, amount, key):
+        if not event or amount <= 0:
+            return
+        # A later, explicit allocation supersedes the same cash's generic
+        # reserve. Preserve any unallocated remainder of a split payment.
+        left = amount
+        for existing in list(self.n["components"]):
+            if (existing["id"] == component_id or not existing["source_basis"].get("management_reserve")
+                    or existing["source_basis"].get("payment_cash_id") != event["id"] or left <= 0):
+                continue
+            previous = existing["estimate_cents"] or 0
+            moved = min(previous, left)
+            left -= moved
+            remain = previous - moved
+            existing["estimate_cents"] = existing["conservative_cents"] = remain
+            for allocation in self.n["allocations"]:
+                if allocation["component_id"] == existing["id"]:
+                    allocation["amount_cents"] = max(0, allocation["amount_cents"] - moved)
+            self.n["allocations"] = [a for a in self.n["allocations"] if a["amount_cents"] > 0]
+            for gap in self.n["gaps"]:
+                if gap.get("component_id") == existing["id"]:
+                    gap["reserve_cents"] = remain
+            if remain == 0:
+                self.n["components"].remove(existing)
+                self.components_by_id.pop(existing["id"], None)
+                self.n["gaps"] = [g for g in self.n["gaps"] if g.get("component_id") != existing["id"]]
+        payment_id = f"payment:{event['id']}"
+        if payment_id not in self.payment_ids:
+            self.n["payments"].append({"id": payment_id, "cash_event_id": event["id"],
+                                       "refund_cash_event_ids": []})
+            self.payment_ids.add(payment_id)
+        self.n["allocations"].append({"id": f"allocation:{key}", "payment_id": payment_id,
+            "component_id": component_id, "amount_cents": amount})
+
+    def period_reserve(self, key, month, category, amount, source, event=None):
+        if event and event["id"] in self.claimed_expense_flows:
+            self.n["period_expense_candidates"].append({"id": key, "month": month,
+                "category": category, "amount_cents": amount, "source_id": source,
+                "deduplication_confirmed": True, "treatment": "same_cash_source_already_included"})
+            return
+        self.component(None, month, category, amount, reserve=amount, key=key,
+            source_basis={"source_id": source, "management_reserve": True,
+                          "payment_cash_id": event["id"] if event else None})
+        if event:
+            self.claimed_expense_flows.add(event["id"])
+            self.allocate_payment(event, key, amount, key)
+
+    def overlap_candidate(self, key, month, category, amount, source, event=None):
+        """Known payment of an already estimated cost is not a second expense.
+
+        Explicit fixed-payroll/rent settlements cannot create a second expense.
+        Other unallocated payments carry their own provisional management
+        reserve until exact coverage is known, and are marked paid by the same
+        cash event, so future cash never deducts that payment again.
+        """
+        self.n["period_expense_candidates"].append({"id": key, "month": month,
+            "category": category, "amount_cents": amount, "source_id": source,
+            "cash_event_id": event["id"] if event else None,
+            "deduplication_confirmed": False, "treatment": "existing_cost_reserve_pending_allocation"})
+        if event:
+            self.claimed_expense_flows.add(event["id"])
+        known_fixed = any(category in str(f.get("category")) and f.get("active_from_month", f["start_month"]) <= month <= f.get("active_until_month", f["end_month"])
+            for f in self.n["fixed_expenses"]) if category in {"人工费用", "房租"} else False
+        if not known_fixed:
+            cid = f"unallocated-cost:{key}"
+            self.component(None, month, "待核归属预留", amount, reserve=amount, key=cid,
+                source_basis={"source_id": source, "original_category": category,
+                    "management_reserve": True, "possible_overlap": True,
+                    "payment_cash_id": event["id"] if event else None})
+            if event:
+                self.allocate_payment(event, cid, amount, cid)
+        self.gap("expense_allocation_required", "已扣费用与已有同类预留待逐笔核销，不叠加已知重复的工资/房租/订单费用",
+                 key=key, reserve=amount,
+                 component=None if known_fixed else cid,
+                 action="定位费用所属订单或工资/租赁/税款账期；付款只核销同项，未覆盖差额保留管理预留")
+
+    def normalize_purchases(self):
+        groups = defaultdict(list)
+        for row in self.tables.get("part_purchases", []):
+            purchase_day = iso_day(row.get("purchase_date"))
+            if purchase_day and purchase_day > self.as_of:
+                continue
+            group = f"purchase-file:{row['source_file_id']}" if row.get("source_file_id") else f"purchase:{row.get('id')}"
+            groups[group].append(row)
+        for hid, rows in groups.items():
+            lines = []
+            header_values = []
+            for row in rows:
+                pid = str(row.get("id"))
+                amount = self.amount(row, "amount", f"purchase:{pid}")
+                total = self.amount(row, "total_amount", f"purchase:{pid}")
+                if total is not None:
+                    header_values.append(total)
+                lines.append({"id": f"purchase-line:{pid}", "header_id": hid,
+                    "purchase_no": row.get("purchase_no"), "amount_cents": amount,
+                    "order_id": row.get("related_order_no"), "material_code": row.get("material_code"),
+                    "quantity": row.get("qty"), "date": iso_day(row.get("purchase_date")),
+                    "payment_status_claim": row.get("payment_status"),
+                    "payment_confirmed": False, "source_id": f"part_purchases:{pid}"})
+            known = sum(x["amount_cents"] for x in lines if x["amount_cents"] is not None)
+            complete = all(x["amount_cents"] is not None for x in lines)
+            # OCR repeats the one invoice total on every line. A repaired source
+            # may instead contain true per-line totals; preserve that distinction.
+            unique = set(header_values)
+            if len(rows) == 1:
+                header_total = header_values[0] if header_values else lines[0]["amount_cents"]
+                basis = "single_purchase"
+            elif len(unique) == 1:
+                header_total = next(iter(unique))
+                basis = "repeated_invoice_total_once"
+            elif len(header_values) == len(lines) and all(
+                    x["amount_cents"] == amount for x, amount in zip(lines, header_values)):
+                header_total = known
+                basis = "line_totals"
+            else:
+                header_total = None
+                basis = "inconsistent_header_totals"
+            header = {"id": hid, "amount_cents": header_total, "known_line_sum_cents": known,
+                "line_amounts_complete": complete, "line_count": len(lines), "amount_basis": basis,
+                "date": min((x["date"] for x in lines if x["date"]), default=None),
+                "source_ids": [x["source_id"] for x in lines]}
+            self.n["purchase_headers"].append(header)
+            self.n["purchase_lines"].extend(lines)
+            if not complete or header_total is None or known != header_total:
+                self.gap("purchase_head_line_gap", "采购单头与明细缺额/不一致，禁止累加重复单头总额",
+                         key=hid, reserve=header_total if header_total is not None else known)
+            if any(r.get("payment_status") not in {"paid", "已付款", "已付"} for r in rows):
+                self.n["payables"].append({"id": f"payable:{hid}", "source_header_id": hid,
+                    "bill_cents": header_total, "paid_cents": None, "remaining_cents": None,
+                    "known_line_sum_cents": known, "status": "payment_allocation_unverified",
+                    "date": header["date"], "is_profit_expense": False})
+                self.gap("purchase_payment_unallocated", "采购付款状态未形成逐项核销余额，不能推断已付或仍欠总额",
+                         key=hid, reserve=None)
+
+    def normalize_period_expenses(self):
+        # Promotion consumption is not the top-up that funded the platform.
+        for row in self.tables.get("promotion_flows", []):
+            month = self.month(row.get("transaction_date"))
+            if not month or row.get("flow_type") != "支出":
+                continue
+            amount = self.amount(row, "amount", f"promotion:{row.get('id')}")
+            if amount is not None:
+                self.component(None, month, "营销推广", abs(amount),
+                    key=f"promotion:{row.get('id')}", actual=abs(amount),
+                    evidence={"source_id": f"promotion_flows:{row.get('id')}"},
+                    source_basis={"source": "promotion_flows", "kind": "consumption"})
+                event = self.exact_payment(row.get("alipay_flow_no"), abs(amount))
+                if event:
+                    self.claimed_expense_flows.add(event["id"])
+                    self.allocate_payment(event, f"promotion:{row.get('id')}", abs(amount), f"promotion:{row.get('id')}")
+        # Source records with a cash identity are counted once. Existing salary,
+        # rent, tax and order services remain the same obligation when paid.
+        for table, field, amount_field in (("daily_operations", "record_date", "amount"),
+                ("outsourcing_expenses", "payment_date", "amount"),
+                ("brand_marketing", "payment_date", "actual_spend")):
+            for row in self.tables.get(table, []):
+                month = self.month(row.get(field))
+                key = f"{table}:{row.get('id')}"
+                amount = self.amount(row, amount_field, key)
+                if not month or amount is None or amount <= 0:
+                    continue
+                category = row.get("category") or row.get("cost_category") or row.get("expense_type") or row.get("project_type")
+                event = self.exact_payment(row.get("alipay_flow_no"), amount, account=row.get("payment_account"))
+                if event and event["id"] in self.claimed_expense_flows:
+                    continue
+                if table == "outsourcing_expenses" and category == "固定成本":
+                    staff = [s for s in self.tables.get("staff_salaries", []) if s.get("name") == row.get("payee")
+                        and self.amount(s, "monthly_cost", f"salary:{s.get('id')}") == amount
+                        and iso_day(s.get("active_from")) and iso_day(s["active_from"])[:7] <= month
+                        and (not iso_day(s.get("active_to")) or iso_day(s["active_to"])[:7] >= month)]
+                    if len(staff) == 1 and event:
+                        self.allocate_payment(event, f"fixed:salary:{staff[0]['id']}:{month}", amount, key)
+                        self.claimed_expense_flows.add(event["id"])
+                    else:
+                        self.overlap_candidate(key, month, "人工费用", amount, key, event)
+                elif any(word in str(category) for word in ("物流", "安装", "税费", "房租", "工资")):
+                    self.overlap_candidate(key, month, category, amount, key, event)
+                else:
+                    output_category = "品牌支出" if table == "brand_marketing" else (
+                        "人工费用" if table == "outsourcing_expenses" else
+                        category if category in {"AI与软件", "营销推广", "样品开发"} else "待核杂费")
+                    self.period_reserve(key, month, output_category, amount, key, event)
+                    if output_category == "待核杂费":
+                        self.gap("expense_category_unverified", "有真实支出金额，先计管理预留；购买内容与订单归属待核",
+                            key=key, reserve=amount, component=key)
+        for row in self.tables.get("after_sales", []):
+            oid = str(row.get("platform_order_no") or "")
+            order = self.active_orders.get(oid)
+            if not order:
+                continue
+            # In-platform compensation can already be the order refund. Only
+            # separately identified service/direct-payment fields are candidates.
+            fields = ["direct_compensation", "second_visit_fee", "return_pack_freight", "refill_freight"]
+            if row.get("payment_link_managed"):
+                fields.append("good_review_refund")
+            for field in fields:
+                amount = self.amount(row, field, f"aftersales:{row.get('id')}")
+                if amount is not None and amount > 0:
+                    self.component(oid, self.month(order["order_date"]), "aftersales", amount,
+                        key=f"aftersales:{row.get('id')}:{field}",
+                        source_basis={"source": "after_sales", "field": field, "refund_excluded": True})
+
+    def normalize_flow_expenses(self):
+        # Explicit flow classifications are projected into their existing ERP
+        # categories. Pending personal-card purchases remain a named reserve.
+        independent = {"ai_software": "AI与软件", "sample_development": "样品开发",
+                       "pending_review": "待核杂费", "other": "待核杂费"}
+        overlapping = {"salary": "人工费用", "rent": "房租", "tax": "税费",
+                       "logistics": "物流", "install": "安装", "packing_payment": "打包",
+                       "packing": "打包", "factory_payment": "木作", "boguan_payment": "配件"}
+        for row in self.tables.get("alipay_flows", []):
+            event = self.cash_by_id.get(f"alipay:{row.get('id')}")
+            if not event or event["amount_cents"] >= 0 or event["id"] in self.claimed_expense_flows:
+                continue
+            recon = row.get("reconciliation_type")
+            if recon in independent:
+                key = f"cash-expense:{row.get('id')}"
+                self.period_reserve(key, event["date"][:7], independent[recon], -event["amount_cents"], event["source_id"], event)
+                if recon in {"pending_review", "other"}:
+                    self.gap("expense_category_unverified", "付款内容未核清，按实际支出保守计入待核杂费",
+                        key=key, reserve=-event["amount_cents"], component=key)
+            elif recon in overlapping:
+                self.overlap_candidate(f"cash-cost:{row.get('id')}", event["date"][:7], overlapping[recon],
+                    -event["amount_cents"], event["source_id"], event)
+
+    def normalize_payment_evidence(self):
+        # A recorded settlement is a candidate until it names a real outgoing
+        # flow and the exact batch's obligations add to the same amount.
+        for payment in self.tables.get("factory_settlement_payments", []):
+            if payment.get("reversed_at"):
+                continue
+            amount = self.amount(payment, "paid_amount", f"factory-payment:{payment.get('id')}")
+            event = self.exact_payment(payment.get("alipay_flow_no"), amount)
+            rows = [r for values in self.factory.values() for r in values
+                    if r.get("settlement_payment_id") == payment.get("id")]
+            pieces = [(f"order:{r.get('platform_order_no')}:wood",
+                       self.amount(r, "factory_bill_amount", f"factory:{r.get('id')}"), r) for r in rows]
+            if (not event or not pieces or any(v is None or k not in self.components_by_id for k, v, _ in pieces)
+                    or sum(v for _, v, _ in pieces) != amount):
+                self.gap("factory_payment_evidence_incomplete", "工厂销账记录缺真实付款或完整逐单金额，未伪造已付",
+                         key=str(payment.get("id")), reserve=amount)
+                continue
+            for component_id, value, row in pieces:
+                self.allocate_payment(event, component_id, value, f"factory:{row.get('id')}:{payment['id']}")
+            self.claimed_expense_flows.add(event["id"])
+
+        order_ids = {o.get("id"): oid for oid, o in self.active_orders.items()}
+        fields = {"price_difference": "good_review_refund", "review_refund": "good_review_refund",
+                  "customer_compensation": "direct_compensation", "repair_service": "second_visit_fee",
+                  "onsite_service": "second_visit_fee", "return_service": "return_pack_freight",
+                  "misc_after_sales": "direct_compensation"}
+        grouped = defaultdict(list)
+        for link in self.tables.get("after_sales_payment_links", []):
+            if link.get("status") != "confirmed":
+                continue
+            oid = order_ids.get(link.get("order_id"))
+            event = self.cash_by_id.get(f"alipay:{link.get('alipay_flow_id')}")
+            amount = self.amount(link, "allocated_amount", f"aftersales-link:{link.get('id')}")
+            if link.get("accounting_target") == "order_install":
+                cid = f"order:{oid}:install"
+            else:
+                cid = f"aftersales:{link.get('after_sales_id')}:{fields.get(link.get('category'))}"
+            if (not oid or not event or event["amount_cents"] >= 0 or amount is None or amount <= 0
+                    or amount > -event["amount_cents"] or cid not in self.components_by_id):
+                self.gap("aftersales_payment_evidence_incomplete", "已确认售后关联缺有效订单/费用组件或真实付款",
+                         key=str(link.get("id")), reserve=amount)
+                continue
+            grouped[cid].append((link, event, amount))
+        for cid, links in grouped.items():
+            component = self.components_by_id[cid]
+            # These are genuine expense events but not proof every service on
+            # the order is complete. Uncovered estimate remains conservative.
+            if not component["actuals"]:
+                for link, event, amount in links:
+                    component["actuals"].append({"id": f"aftersales-link:{link['id']}", "start": 0,
+                        "quantity": 1, "amount_cents": amount, "final": False,
+                        "evidence": {"source_id": f"after_sales_payment_links:{link['id']}",
+                                     "cash_event_id": event["id"], "status": "confirmed"}})
+            for link, event, amount in links:
+                self.allocate_payment(event, cid, amount, f"aftersales-link:{link['id']}")
+                self.claimed_expense_flows.add(event["id"])
+
+    def normalize_receivables(self):
+        statements = defaultdict(list)
+        seen = set()
+        for row in self.tables.get("order_settlements", []):
+            oid = str(row.get("order_no") or "")
+            day = iso_day(row.get("settle_time"))
+            if oid not in self.active_orders or not day or day > self.as_of:
+                continue
+            key = row.get("pay_no") or f"settlement:{row.get('id')}"
+            if key in seen:
+                self.gap("duplicate_settlement_source", "同支付身份的结算记录只取一次", key=str(row.get("id")))
+                continue
+            seen.add(key)
+            income = self.amount(row, "income", f"settlement:{row.get('id')}")
+            expense = self.amount(row, "expense", f"settlement:{row.get('id')}")
+            text = str(row.get("description") or "") + " " + str(row.get("remark") or "")
+            # Shop migration/deposit/withdrawal are cash movements, not an
+            # order's customer receipts, even if a legacy importer attached it.
+            if "店铺过户" in text or row.get("entry_type") in {"转账", "提现", "保证金扣款"}:
+                continue
+            statements[oid].append({"source_id": f"order_settlements:{row.get('id')}",
+                "income": income, "expense": expense, "source": row.get("source"),
+                "is_fee": "软件服务费" in text,
+                "is_coupon_advance": "消费券" in text and "扣回" in text,
+                "is_refund": "退款" in str(row.get("entry_type") or "") or "退款" in text,
+                "entry_type": row.get("entry_type"), "settle_time": str(row.get("settle_time")),
+                "pay_no": row.get("pay_no")})
+        exact = defaultdict(list)
+        for row in self.tables.get("alipay_flows", []):
+            event = self.cash_by_id.get(f"alipay:{row.get('id')}")
+            oid = str(row.get("platform_order_no") or "")
+            if event and oid in self.active_orders and ACCOUNT_ALIASES.get(row.get("account"), row.get("account")) == "企业号":
+                exact[oid].append((row, event))
+        flow_ref_owners = defaultdict(list)
+        for oid, row in self.active_orders.items():
+            if row.get("alipay_flow_no"):
+                flow_ref_owners[str(row["alipay_flow_no"])].append(oid)
+        for order in self.n["orders"]:
+            oid = order["id"]
+            rows = statements[oid]
+            refund_matching_unknown = False
+            if rows:
+                # The legacy T200P router omits transaction refunds. Reconcile
+                # exact cash refunds against statement refunds one-to-one, then
+                # append only proven missing events, preserving signed net cash.
+                cash_refunds = [(r, e) for r, e in exact[oid] if r.get("reconciliation_type") == "refund"
+                    and r.get("transaction_type") == "交易退款" and e["amount_cents"] < 0]
+                # An official guarantee-funded customer refund can be exported
+                # as "其它". Require its original T200P identity and refund text,
+                # plus agreement of ALL customer refund amounts with the order.
+                guarantee_refunds = [(r, e) for r, e in exact[oid]
+                    if r.get("transaction_type") == "其它" and r.get("reconciliation_type") == "refund"
+                    and e["amount_cents"] < 0 and r.get("related_order_no") == "T200P" + oid
+                    and "保证金退款-" in str(r.get("remark") or "")
+                    and re.search(r"T200P" + re.escape(oid) + r"(?![0-9])", str(r.get("remark") or ""))
+                    and not any(word in str(r.get("remark") or "") for word in ("消费券", "划转", "过户", "内部转账"))]
+                expected_refund = self.amount(self.active_orders[oid], "refund_amount", oid)
+                if guarantee_refunds and expected_refund == -sum(e["amount_cents"] for _, e in cash_refunds + guarantee_refunds):
+                    cash_refunds.extend(guarantee_refunds)
+                matched = set()
+                for sr in [r for r in rows if r["is_refund"] and not r["is_fee"] and not r["is_coupon_advance"]]:
+                    choices = [(r, e) for r, e in cash_refunds if e["id"] not in matched
+                        and sr["income"] == 0 and sr["expense"] == -e["amount_cents"]
+                        and sr["settle_time"] == str(self.cash_timestamp(r))]
+                    if len(choices) == 1:
+                        matched.add(choices[0][1]["id"])
+                    elif cash_refunds:
+                        refund_matching_unknown = True
+                if refund_matching_unknown:
+                    self.gap("refund_source_overlap_unverified", "结算退款与支付宝退款无法唯一配对，保留两份原件待核，不重复相加",
+                             key=oid, month=order["month"])
+                else:
+                    for row, event in cash_refunds:
+                        if event["id"] in matched:
+                            continue
+                        rows.append({"source_id": event["source_id"], "income": 0, "expense": -event["amount_cents"],
+                            "source": "exact_alipay_refund_missing_from_statement", "is_fee": False,
+                            "is_coupon_advance": False, "is_refund": True, "entry_type": "交易退款"})
+            received, fee = None, None
+            evidence_ids, allocations = [], []
+            observed = None
+            if rows and all(r["income"] is not None and r["expense"] is not None for r in rows):
+                observed = sum(r["income"] - r["expense"] for r in rows)
+                # Fee-only evidence cannot be presented as a complete receipt.
+                if any(r["income"] > 0 and not r["is_fee"] for r in rows) and not refund_matching_unknown:
+                    received = observed
+                unknown = [r for r in rows if r["expense"] > 0 and not (r["is_fee"] or r["is_coupon_advance"] or r["is_refund"])]
+                fee_rows = [r for r in rows if r["is_fee"]]
+                fee_total = sum(r["expense"] - r["income"] for r in fee_rows)
+                if not unknown and fee_total >= 0:
+                    fee = fee_total
+                evidence_ids = [r["source_id"] for r in rows]
+                if fee and f"order:{oid}:platform" in self.components_by_id:
+                    cid = f"order:{oid}:platform"
+                    component = self.components_by_id[cid]
+                    previous = sum(a["amount_cents"] for a in component["actuals"])
+                    if not component["actuals"] or previous < fee:
+                        if component["actuals"]:
+                            self.gap("confirmed_fee_below_statement", "已确认平台费小于真实结算扣费，保留实际扣费并复核确认版本",
+                                     key=oid, month=order["month"])
+                        component["actuals"] = [{"id": f"settlement-fee:{oid}", "start": 0, "quantity": 1,
+                            "amount_cents": fee, "final": False, "evidence": {"source_ids": [r["source_id"] for r in fee_rows],
+                                "basis": "explicit_software_service_fee; activity_estimate_not_released"}}]
+                    allocations = [{"id": f"settled-fee:{oid}", "component_id": cid, "amount_cents": fee,
+                                    "evidence": {"source_ids": [r["source_id"] for r in fee_rows]}}]
+                if unknown:
+                    self.gap("settlement_deduction_unclassified", "结算单存在未分清性质的扣款，实际到账保留，费用核销待分类",
+                             key=oid, month=order["month"])
+            else:
+                # Fallback to an explicitly linked payment number only when it
+                # belongs to one order, excluding routed T200P mirror records.
+                number = str(self.active_orders[oid].get("alipay_flow_no") or "")
+                linked = self.flows_by_no.get(number, []) if len(flow_ref_owners[number]) == 1 else []
+                linked = [e for e in linked if e["kind"] != "internal_transfer"]
+                if linked and any(e["amount_cents"] > 0 for e in linked):
+                    observed = sum(e["amount_cents"] for e in linked)
+                    received = observed
+                    evidence_ids = [e["source_id"] for e in linked]
+                else:
+                    receipts = [e for r, e in exact[oid] if r.get("reconciliation_type") == "customer_payment" and e["amount_cents"] > 0]
+                    refunds = [e for r, e in exact[oid] if r.get("reconciliation_type") == "refund" and e["amount_cents"] < 0]
+                    observed = sum(e["amount_cents"] for e in receipts + refunds) if receipts else None
+                    evidence_ids = [e["source_id"] for e in receipts + refunds]
+                    received = observed
+            self.n["receivables"].append({"id": f"receivable:{oid}", "order_id": oid,
+                "expected_cents": order["gross_cents"], "received_cents": received,
+                "observed_net_receipt_cents": observed, "settlement_fee_cents": fee,
+                "settlement_allocations": allocations, "evidence": {"source_ids": evidence_ids,
+                    "reason": "exact_order_settlement_net; mirrored_alipay_not_counted_twice" if rows else
+                        "exact_cash_identity; fee_classification_requires_statement"}})
+
+    def run(self):
+        self.normalize_orders()
+        self.normalize_fixed()
+        self.normalize_cash()
+        self.normalize_purchases()
+        self.normalize_period_expenses()
+        self.normalize_payment_evidence()
+        self.normalize_flow_expenses()
+        self.normalize_receivables()
+        self.add_source_coverage()
+        if not self.tables.get("parts_monthly_recon"):
+            self.gap("supplier_monthly_bills_missing", "配件月结实际账单未齐，玻璃/轨道预估不能视为已结清",
+                     action="取得供应商逐月账单，按单据明细与付款分摊核销；保留已有订单预估")
+        for name in self.source.get("missing_tables", []):
+            self.gap("source_table_missing", f"缺源表{name}，空列表不是已知零记录", key=name)
+        return self.n
+
+    def add_source_coverage(self):
+        order_reasons, cash_reasons = Counter(), Counter()
+        included_orders = {row['id'] for row in self.n['orders']}
+        included_cash = {row['source_id'] for row in self.n['cash_events']}
+        for row in self.tables.get('orders', []):
+            day=iso_day(row.get('order_date'))
+            identity=str(row.get('order_no') or row.get('id'))
+            if identity in included_orders: reason='included'
+            elif not day: reason='missing_order_date'
+            elif day>self.as_of: reason='after_cutoff'
+            elif row.get('is_refill'): reason='refill_separate_business_source'
+            else:
+                try: amount=money_cents(row.get('paid_amount'))
+                except ValueError: amount=None
+                reason='missing_paid_amount' if amount is None else 'nonpositive_paid_amount'
+            order_reasons[reason]+=1
+        undated_out,undated_in,invalid_undated=0,0,0
+        for row in self.tables.get('alipay_flows', []):
+            day=iso_day(self.cash_timestamp(row))
+            if f"alipay_flows:{row.get('id')}" in included_cash:reason='included'
+            elif not day:
+                reason='missing_transaction_date'
+                try: amount=money_cents(row.get('amount'))
+                except ValueError: amount=None
+                if amount is None:invalid_undated+=1
+                elif amount<0:undated_out-=amount
+                else:undated_in+=amount
+            elif day>self.as_of:reason='after_cutoff'
+            else:reason='duplicate_or_invalid_amount'
+            cash_reasons[reason]+=1
+        self.n['source_coverage']=[
+            {'id':'orders','source_table':'orders','counts':dict(order_reasons),'total_count':sum(order_reasons.values()),
+             'normalized_count':len(self.n['orders']),'report_year':self.year,'as_of':self.as_of},
+            {'id':'cash_events','source_table':'alipay_flows','counts':dict(cash_reasons),'total_count':sum(cash_reasons.values()),
+             'normalized_count':len(self.n['cash_events']),'report_year':self.year,'as_of':self.as_of,
+             'original_missing_date_count':sum(not iso_day(r.get('transaction_time')) for r in self.tables.get('alipay_flows', [])),
+             'verified_date_recovery_count':len(self.cash_date_overrides),
+             'undated_known_outflow_cents':undated_out,'undated_known_inflow_cents':undated_in,
+             'undated_invalid_amount_count':invalid_undated,'undated_is_zero':False}]
+        if cash_reasons['missing_transaction_date']:
+            self.gap('undated_cash_events',f"{cash_reasons['missing_transaction_date']}条流水缺实际交易日期，不能默认为本年、旧年或截至日已核清",
+                key='alipay_flows',blocking=True,action='从原账单补真实交易日期，再进入同一份全历史资金账；不补造期初余额')
+
+
+def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
+                   source: Mapping | None = None, supplements: Mapping | None = None,
+                   as_of: str | date | None = None, year: int | None = None,
+                   fixed_cost_rules: Mapping | None = None,
+                   financial_history_start_year: int | None = None,
+                   date_evidence: Mapping | None = None,
+                   product_lineage_evidence: Mapping | None = None) -> dict:
+    """Normalize a clean SQLAlchemy Session OR saved audit JSON, without writes."""
+    from app.services.unified_finance_source_catalog import (
+        SOURCE_TABLES as CATALOG_SOURCE_TABLES, build_catalog_sources,
+    )
+    if db is not None and (source is not None or snapshot_path is not None):
+        raise ValueError("choose Session or frozen source, not both")
+    if db is None and source is None and snapshot_path is None:
+        raise ValueError("an explicit Session or frozen snapshot is required")
+    raw = (snapshot_from_session(db) if db is not None else
+           copy.deepcopy(dict(source)) if source is not None else _load(snapshot_path))
+    extra = copy.deepcopy(dict(supplements or _load(supplements_path)))
+    tables = dict(raw.get("tables") or {})
+    for name, rows in (extra.get("tables") or {}).items():
+        if name in tables and _digest(tables[name]) != _digest(rows):
+            raise ValueError(f"conflicting overlapping source table: {name}")
+        tables[name] = rows
+    permitted_tables = set(SOURCE_TABLES) | set(CATALOG_SOURCE_TABLES)
+    raw["tables"] = {name: _jsonable([
+        {k:v for k,v in row.items() if k in SOURCE_COLUMN_ALLOWLIST[name]}
+        for row in rows] if name in SOURCE_COLUMN_ALLOWLIST else rows)
+        for name, rows in tables.items() if name in permitted_tables}
+    raw["settings"] = [_jsonable(r) for r in raw.get("settings", []) if r.get("key") in SETTING_KEYS and not r.get("is_secret")]
+    if as_of is not None and not iso_day(as_of):
+        raise ValueError("explicit source cutoff is invalid")
+    cutoff = iso_day(as_of) if as_of is not None else (iso_day(raw.get("as_of")) or iso_day(raw.get("observed_at")))
+    if not cutoff:
+        raise ValueError("source cutoff is unknown; provide as_of explicitly")
+    year = int(cutoff[:4]) if year is None else year
+    if not isinstance(year, int) or isinstance(year, bool) or not 2000 <= year <= 2100:
+        raise ValueError("invalid replay year")
+    supplied_rules = fixed_cost_rules if fixed_cost_rules is not None else raw.get("fixed_cost_rules")
+    normalizer = _Normalizer(raw, cutoff, year, fixed_cost_rules=supplied_rules,
+                            financial_history_start_year=financial_history_start_year,
+                            date_evidence=date_evidence if date_evidence is not None else raw.get("date_evidence"),
+                            product_lineage_evidence=product_lineage_evidence if product_lineage_evidence is not None else raw.get('product_lineage_evidence'))
+    normalized = normalizer.run()
+    fingerprint = _digest({"tables": raw["tables"], "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
+                           "date_evidence": normalizer.date_evidence,
+                           "product_lineage_evidence":normalizer.product_lineage_evidence})
+    financial_fingerprint = _digest({"tables": {name: raw["tables"].get(name) for name in SOURCE_TABLES},
+                                     "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
+                                     "date_evidence": normalizer.date_evidence,
+                                     "product_lineage_evidence":normalizer.product_lineage_evidence})
+    result = {"schema_version": SCHEMA_VERSION, "batch_id": f"source-{cutoff}-{fingerprint[:16]}",
+            "as_of": cutoff, "months": normalizer.months, "source_version": fingerprint,
+            "financial_source_version": financial_fingerprint,
+            "year": year, "fixed_cost_rules": normalizer.fixed_cost_rules,
+            "date_evidence": normalizer.date_evidence,
+            "product_lineage_evidence":normalizer.product_lineage_evidence,
+            "scope": {"profit_year": year, "profit_months": normalizer.months, "cash_as_of": cutoff,
+                      "history_mode": "all_available_dated_facts", "financial_history_start_year": normalizer.history_start_year,
+                      "undated_cash_count": normalized['source_coverage'][1]['counts'].get('missing_transaction_date',0)},
+            "formula_version": FORMULA_VERSION, "observed_at": raw.get("observed_at"),
+            "source_code_version": raw.get("version"), "source_mode": "session" if db is not None else "frozen",
+            "tables": raw["tables"], "settings": raw["settings"], "normalized": normalized,
+            "read_only": True, "business_writes": False,
+            "source_counts": {k: len(v) for k, v in raw["tables"].items()},
+            "consistency": raw.get("consistency", "frozen_files"),
+            "supplement_observed_at": extra.get("observed_at")}
+    result["source_datasets"] = build_source_datasets(result)
+    result["source_datasets"].update(build_catalog_sources(snapshot=result))
+    return result
+
+
+_EXTRA_DATASETS = (
+    "ai_status", "business_relationship_status", "competitor_prices", "custom_quote_logs",
+    "customer_status", "data_catalog_status", "data_exceptions", "export_status",
+    "feishu_status", "field_changes", "financial_settings", "forecast_results", "import_jobs",
+    "knowledge_status", "npd_projects", "prepay_ledger", "producibility_results", "product_bom",
+    "recon_snapshots", "sales_daily_rollup", "supplier_deliveries", "system_status",
+    "taobao_listings", "web_agent_status", "wood_losses",
+)
+_RECON_RULES = (
+    "factory_payment", "install_fee", "promotion", "refill_compensation", "inventory_value",
+    "logistics_fee", "packing_payment", "revenue_alipay", "operating_expense", "purchase_payment",
+    "refill_commission_payout", "refill_express_payout", "aftersales_payout", "refund_reconciliation",
+    "ledger_check",
+)
+_DISPLAY_FIELDS = {
+    "id", "order_no", "platform_order_no", "sub_order_no", "related_order_no", "matched_order_no",
+    "source_order_id", "parent_item_id", "source_file_id", "purchase_no", "material_code",
+    "product_code", "sku_code", "category", "cost_category", "expense_type", "flow_type",
+    "status", "payment_status", "reconciliation_status", "reconciliation_type", "row_type",
+    "qty", "qty_per_product", "quantity", "unit", "warehouse", "is_custom", "is_refill",
+    "excluded", "resolved", "voided_at", "factory_cost_type", "settlement_month",
+    "period_start", "period_end", "period_year", "period_month", "year_month", "bill_month",
+    "active_from", "active_to", "order_date", "ship_date", "purchase_date", "payment_date",
+    "record_date", "transaction_date", "transaction_time", "bill_date", "row_date",
+    "as_of_date", "effective_from", "created_at", "updated_at", "date", "processed_at",
+    "is_customer_delayed", "customer_shipping_month", "physical_qty", "locked_qty",
+    "defective_qty", "source", "amount_kind", "disposition", "resolution_kind",
+}
+_MONEY_FIELDS = {
+    "amount", "income", "expense", "balance", "opening_balance", "closing_balance",
+    "paid_amount", "refund_amount", "total_amount", "unit_price", "price", "cost",
+    "freight", "freight_amount", "packing_fee", "bill_amount", "paid_amount",
+    "order_amount", "factory_bill_amount", "expected_amount", "settle_price", "actual_total",
+    "theoretical_cost", "actual_cost", "actual_parts", "actual_packing", "actual_logistics",
+    "actual_install", "actual_freight", "est_parts", "est_packing", "est_logistics", "est_install",
+    "wood_cost_est", "physical_cost", "wood_cost", "external_parts_cost", "packaging_cost",
+    "factory_cost", "logistics_cost", "install_cost", "accounting_cost", "platform_fee",
+    "tax", "other_fee", "total_cost", "monthly_cost", "compensation_fee", "good_review_refund",
+    "in_platform_total", "direct_compensation", "second_visit_fee", "return_pack_freight",
+    "out_platform_total", "refill_freight", "wanshifu_deduction", "factory_compensation",
+    "logistics_compensation", "shop_received_amount", "buyer_payable_amount", "install_fee",
+    "upstairs_fee", "list_price", "daily_price", "mid_promo", "big_promo", "small_promo",
+}
+
+
+def build_source_datasets(snapshot: Mapping[str, Any], bindings=None) -> dict:
+    """Strict field allowlist for catalog tables. Never return free-text notes/PII.
+
+    A source preview is not a reconciliation result. Unimplemented rule outputs
+    explicitly say not_connected; no legacy rule runner is invoked to fill them.
+    """
+    names = set(SOURCE_TABLES) | set(_EXTRA_DATASETS)
+    names.update(f"reconciliation__{rule}" for rule in _RECON_RULES)
+    for binding in bindings or []:
+        value = binding.get("dataset", "")
+        if value.startswith("source__"):
+            names.add(value[len("source__"):])
+    result = {}
+    for name in sorted(names):
+        table = "bom_lines" if name == "product_bom" else name
+        connected = table in snapshot["tables"]
+        source_rows = snapshot["tables"].get(table, [])
+        rows = []
+        if name == "financial_settings":
+            connected = True
+            rows = [{"key": r["key"], "value": r.get("value_plain")}
+                    for r in snapshot.get("settings", [])]
+        else:
+            for source_row in source_rows:
+                row = {k: v for k, v in source_row.items() if k in _DISPLAY_FIELDS
+                       and not isinstance(v, (dict, list))}
+                for key in _MONEY_FIELDS & source_row.keys():
+                    try:
+                        row[f"{key}_cents"] = money_cents(source_row[key])
+                    except ValueError:
+                        row[f"{key}_cents"] = None
+                row["source_id"] = f"{table}:{source_row.get('id')}"
+                rows.append(row)
+        result[f"source__{name}"] = {
+            "status": ("connected" if rows else "connected_empty") if connected else "not_connected",
+            "rows": rows, "total": len(rows), "source_table": table,
+            "source_version": snapshot["source_version"], "as_of": snapshot["as_of"],
+            "financial_status": "source_only_not_reconciled",
+            "message": "只读源资料，未表示已核平" if connected else "此入口尚未接入统一只读计算，不能视为零记录或已核平",
+        }
+    return result
+
+
+def load_frozen_snapshot(snapshot_path, *, supplements_path=None, as_of=None, year=None, **kwargs):
+    return build_snapshot(snapshot_path=snapshot_path, supplements_path=supplements_path,
+                          as_of=as_of, year=year, **kwargs)
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Offline finance source replay; no database or business writes")
+    parser.add_argument("--snapshot", required=True)
+    parser.add_argument("--supplements")
+    parser.add_argument("--as-of")
+    parser.add_argument("--year", type=int)
+    args = parser.parse_args()
+    result = build_snapshot(snapshot_path=args.snapshot, supplements_path=args.supplements,
+                            as_of=args.as_of, year=args.year)
+    print(json.dumps({"batch_id": result["batch_id"], "as_of": result["as_of"],
+        "months": result["months"], "source_counts": result["source_counts"],
+        "normalized_counts": {k: len(v) for k, v in result["normalized"].items()},
+        "business_writes": False}, ensure_ascii=False, indent=2))

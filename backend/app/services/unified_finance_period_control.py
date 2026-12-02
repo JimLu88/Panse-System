@@ -1,0 +1,674 @@
+"""Original-statement controls and explicit shadow-period close/restatement.
+
+No legacy ledger writes, automatic closes, commits, network calls or notifications.
+Layouts identify original cells, never supply financial control values. API callers
+must obtain bytes and account binding from server-owned import archives. Missing
+originals/controls remain blocking; import-job counters are not bank evidence.
+"""
+from __future__ import annotations
+
+import calendar
+import copy
+import csv
+import hashlib
+import io
+import json
+import re
+from collections import Counter
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy import select, update
+from sqlalchemy.dialects.sqlite import insert
+
+from app.models.unified_finance import UnifiedFinanceBatch, UnifiedFinanceControl, UnifiedFinanceRow
+
+TZ = timezone(timedelta(hours=8))
+MONEY_FIELDS = ('revenue_cents', 'order_cost_cents', 'period_cost_cents', 'cost_cents', 'profit_cents')
+CONTROL_FIELDS = ('row_count', 'income_cents', 'expense_cents', 'opening_cents', 'closing_cents')
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+        separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def _month(value):
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}', value):
+        raise ValueError('invalid_month')
+    first = date.fromisoformat(value + '-01')
+    last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+    return first, last
+
+
+def _stamp(value):
+    if isinstance(value, date) and not isinstance(value, datetime):
+        value = datetime.combine(value, time())
+    elif not isinstance(value, datetime):
+        value = datetime.fromisoformat(str(value).strip().replace('Z', '+00:00'))
+    return value.replace(tzinfo=TZ) if value.tzinfo is None else value.astimezone(TZ)
+
+
+def _cents(value):
+    if value is None or isinstance(value, bool) or str(value).strip() == '':
+        raise ValueError('missing_money')
+    try:
+        number = Decimal(str(value).strip().replace(',', '')) * 100
+        if not number.is_finite() or number != number.to_integral_value() or abs(number) >= 10**15:
+            raise ValueError('money_not_exact_fen')
+        return int(number)
+    except InvalidOperation as exc:
+        raise ValueError('invalid_money') from exc
+
+
+def _integer(value):
+    if type(value) is not int or abs(value) >= 10**15:
+        raise ValueError('invalid_integer_fen')
+    return value
+
+
+def _kind(value):
+    value = str(value or '').strip()
+    return '分账' if value == '交易分账' else value
+
+
+def _cell(grid, selector):
+    """1-based row/column, optional one-capture regex for a labelled cell."""
+    if not isinstance(selector, dict):
+        raise ValueError('missing_original_control_cell')
+    row, col = selector.get('row'), selector.get('column')
+    if type(row) is not int or type(col) is not int or row < 1 or col < 1:
+        raise ValueError('invalid_original_control_cell')
+    try:
+        value = grid[row - 1][col - 1]
+    except IndexError as exc:
+        raise ValueError('original_control_cell_absent') from exc
+    if selector.get('pattern'):
+        matches = re.findall(selector['pattern'], str(value))
+        if len(matches) != 1 or not isinstance(matches[0], str):
+            raise ValueError('original_control_cell_ambiguous')
+        value = matches[0]
+    return value
+
+
+def build_statement_evidence(content, *, filename, expected_sha256, account, layout):
+    """Parse archive bytes with explicit cell coordinates, preserving raw hash.
+
+layout: {sheet?, data_start, data_end, columns:{transaction_no,date,kind,
+ amount?,direction?,income?,expense?,balance?}, controls:{coverage_start,
+ coverage_end,row_count,income_cents,expense_cents,opening_cents,closing_cents}}
+Column numbers/cell coordinates are 1-based; monetary cells contain yuan.
+No control is inferred from transaction rows. Missing controls are reported.
+"""
+    sha = hashlib.sha256(content).hexdigest()
+    if not expected_sha256 or sha != expected_sha256:
+        raise ValueError('original_file_hash_mismatch')
+    if not isinstance(account, str) or not account.strip():
+        raise ValueError('archive_account_binding_missing')
+    if filename.lower().endswith(('.xlsx', '.xlsm')):
+        import openpyxl
+        workbook = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=False)
+        try:
+            sheet = layout.get('sheet')
+            if not sheet or sheet not in workbook.sheetnames:
+                raise ValueError('original_sheet_unidentified')
+            grid = [list(row) for row in workbook[sheet].iter_rows(values_only=True)]
+        finally:
+            workbook.close()
+    else:
+        try:
+            text = content.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            text = content.decode('gb18030')
+        grid = list(csv.reader(io.StringIO(text)))
+    issues, controls, rows = [], {}, []
+    for key in ('coverage_start', 'coverage_end') + CONTROL_FIELDS:
+        try:
+            value = _cell(grid, layout.get('controls', {}).get(key))
+            if key.startswith('coverage_'):
+                value = _stamp(value).isoformat()
+            elif key == 'row_count':
+                n = Decimal(str(value))
+                if not n.is_finite() or n < 0 or n != n.to_integral_value():
+                    raise ValueError('invalid_source_row_count')
+                value = int(n)
+            else:
+                value = _cents(value)
+            controls[key] = value
+        except (ValueError, TypeError, InvalidOperation):
+            issues.append('missing_or_invalid_control:' + key)
+    start, end = layout.get('data_start'), layout.get('data_end')
+    if type(start) is not int or type(end) is not int or start < 1 or end < start - 1 or end > len(grid):
+        raise ValueError('invalid_data_region')
+    columns = layout.get('columns', {})
+    for row_number in range(start, end + 1):
+        cells = grid[row_number - 1]
+        if all(v is None or str(v).strip() == '' for v in cells):
+            continue
+        def get(key):
+            col = columns.get(key)
+            if type(col) is not int or not 1 <= col <= len(cells):
+                raise ValueError('missing_column:' + key)
+            return cells[col - 1]
+        try:
+            number = str(get('transaction_no')).strip()
+            if not number or number.startswith('='):
+                raise ValueError('invalid_transaction_identity')
+            when = _stamp(get('date')).isoformat()
+            if 'amount' in columns:
+                amount = _cents(get('amount'))
+                if 'direction' in columns:
+                    direction = str(get('direction')).strip()
+                    if direction not in ('收入', '支出') or amount < 0:
+                        raise ValueError('unproven_cash_direction')
+                    amount *= -1 if direction == '支出' else 1
+            else:
+                income_raw, expense_raw = get('income'), get('expense')
+                empty = lambda value: value is None or str(value).strip()==''
+                if empty(income_raw) and empty(expense_raw):
+                    raise ValueError('missing_income_and_expense')
+                income = _cents(income_raw) if not empty(income_raw) else 0
+                expense = _cents(expense_raw) if not empty(expense_raw) else 0
+                if layout.get('expense_column_magnitude'):
+                    expense = abs(expense)
+                if income < 0 or expense < 0 or (income and expense):
+                    raise ValueError('ambiguous_income_expense')
+                amount = income - expense
+            balance = _cents(get('balance')) if 'balance' in columns else None
+            rows.append({'transaction_no': number, 'kind': _kind(get('kind')),
+                'timestamp': when, 'amount_cents': amount, 'balance_cents': balance,
+                'original_row': row_number})
+        except (ValueError, TypeError):
+            issues.append('invalid_original_row:' + str(row_number))
+    measured = {'row_count': len(rows), 'income_cents': sum(max(r['amount_cents'], 0) for r in rows),
+        'expense_cents': sum(max(-r['amount_cents'], 0) for r in rows)}
+    for key, value in measured.items():
+        if controls.get(key) != value:
+            issues.append('original_control_mismatch:' + key)
+    if all(k in controls for k in ('opening_cents', 'income_cents', 'expense_cents', 'closing_cents')):
+        if controls['opening_cents'] + controls['income_cents'] - controls['expense_cents'] != controls['closing_cents']:
+            issues.append('original_balance_not_closed')
+    if 'coverage_start' in controls and 'coverage_end' in controls:
+        begin, finish = map(_stamp, (controls['coverage_start'], controls['coverage_end']))
+        if finish < begin or any(not begin <= _stamp(r['timestamp']) <= finish for r in rows):
+            issues.append('original_coverage_conflict')
+    result = {'schema': 'unified.statement-evidence.v1', 'account': account, 'filename': filename,
+        'sha256': sha, 'layout': copy.deepcopy(layout), 'controls': controls, 'measured': measured,
+        'rows': rows, 'issues': sorted(set(issues)), 'ok': not issues}
+    result['evidence_hash'] = digest(result)
+    return result
+
+
+def _cash_projection(row, account):
+    identity = row.get('id')
+    if identity is None or not str(identity):
+        raise ValueError('missing_cash_source_identity')
+    return {'id': 'alipay:' + str(identity), 'account_id': 'account:' + account,
+        'date': _stamp(row.get('transaction_time')).date().isoformat(), 'amount_cents': _cents(row.get('amount'))}
+
+
+def cash_digest(rows):
+    items = [{key: r[key] for key in ('id', 'account_id', 'date', 'amount_cents')} for r in rows]
+    return digest(sorted(items, key=lambda x: x['id']))
+
+
+def reconcile_account_month(*, account, month, documents, cash_rows, as_of=None):
+    """Compare original monthly files with raw ERP cash, retaining both signs.
+
+Each accepted document must cover exactly the requested calendar month. Multiple
+identical exports are deduplicated; different full exports must agree entirely.
+Partial/daily exports remain pending until an actual complete monthly statement
+or an explicitly supported coverage adapter is supplied. No guessed boundaries.
+"""
+    first, last = _month(month)
+    target = datetime.combine(last,time(23,59,59),TZ)
+    if as_of is not None:
+        cutoff = _stamp(as_of)
+        if isinstance(as_of, str) and len(as_of)==10:
+            cutoff = cutoff.replace(hour=23,minute=59,second=59)
+        target = min(target,cutoff)
+    if target.date()<first:raise ValueError('cutoff_before_requested_month')
+    issues, accepted, source = [], [], None
+    for document in documents:
+        if document.get('account') != account:
+            continue
+        if document.get('evidence_hash') != digest({k: v for k, v in document.items() if k != 'evidence_hash'}):
+            issues.append('statement_evidence_changed'); continue
+        c = document['controls']
+        try:
+            begin, end = _stamp(c['coverage_start']), _stamp(c['coverage_end'])
+        except (KeyError, ValueError, TypeError):
+            issues.append('statement_coverage_missing'); continue
+        if begin.date() != first or begin.time() != time() or end != target:
+            continue
+        if not document.get('ok') or document.get('issues'):
+            issues.extend(document.get('issues') or ['statement_not_verified'])
+        signature = [(r['transaction_no'], r['kind'], r['timestamp'], r['amount_cents'], r['balance_cents']) for r in document['rows']]
+        if len(set(signature)) != len(signature):
+            issues.append('duplicate_rows_inside_original')
+        current = {'rows': sorted(signature), 'controls': c}
+        if source is not None and source != current:
+            issues.append('conflicting_full_month_statements')
+        source = current
+        accepted.append(document)
+    if not accepted:
+        issues.append('full_month_original_statement_missing')
+    observed, projections, seen_ids = [], [], set()
+    for row in cash_rows:
+        if row.get('account') != account:
+            continue
+        try:
+            when = _stamp(row.get('transaction_time'))
+            if not datetime.combine(first,time(),TZ) <= when <= target:
+                continue
+            projected = _cash_projection(row, account)
+            if projected['id'] in seen_ids:
+                raise ValueError('duplicate_cash_identity')
+            seen_ids.add(projected['id']); projections.append(projected)
+            observed.append((str(row['transaction_no']).strip(), _kind(row.get('transaction_type')),
+                when.isoformat(), projected['amount_cents'], _cents(row['balance']) if row.get('balance') is not None else None))
+        except (ValueError, TypeError, KeyError):
+            issues.append('invalid_or_undated_erp_cash')
+    source_rows = source['rows'] if source else []
+    # A source without per-transaction balances still has independent opening/
+    # closing controls. Do not falsely reject ERP's additional balance evidence.
+    use_balance = bool(source_rows) and all(r[4] is not None for r in source_rows)
+    keys = lambda rows: Counter(tuple(r if use_balance else r[:4]) for r in rows)
+    missing, extra = keys(source_rows) - keys(observed), keys(observed) - keys(source_rows)
+    if missing: issues.append('original_rows_missing_or_changed_in_erp')
+    if extra: issues.append('erp_rows_absent_from_original')
+    totals = {'row_count': len(observed), 'income_cents': sum(max(r[3],0) for r in observed),
+        'expense_cents': sum(max(-r[3],0) for r in observed)}
+    c = source['controls'] if source else {}
+    for key, value in totals.items():
+        if c.get(key) != value: issues.append('erp_control_mismatch:' + key)
+    result = {'account': account, 'month': month, 'as_of':target.isoformat(),
+        'full_month':target==datetime.combine(last,time(23,59,59),TZ),
+        'ok': not issues, 'issues': sorted(set(issues)),
+        'documents': sorted(set(d['sha256'] for d in accepted)), 'source_controls': c,
+        'erp_controls': totals, 'missing_rows': sum(missing.values()), 'extra_rows': sum(extra.values()),
+        'cash_digest': cash_digest(projections), 'cash_ids': sorted(seen_ids)}
+    result['movements_verified'] = bool(accepted) and not missing and not extra and all(
+        c.get(k)==v for k,v in totals.items()) and not any(
+        x.startswith(('invalid_original_row','statement_evidence_changed','conflicting_','duplicate_','invalid_or_')) for x in issues)
+    result['control_hash'] = digest(result)
+    return result
+
+
+def auto_statement_evidence(content, *, filename, expected_sha256, account):
+    """Identify existing personal/enterprise Alipay headers and original totals.
+
+Missing bank opening/closing values are kept missing. Transaction sums are never
+inserted into absent official summary cells to manufacture a successful control.
+"""
+    from app.services import tabular
+    if filename.lower().endswith(('.xlsx','.xlsm')):
+        import openpyxl
+        workbook=openpyxl.load_workbook(io.BytesIO(content),read_only=True,data_only=False)
+        try:
+            populated=0
+            for sheet in workbook:
+                has_data=False
+                for row in sheet.iter_rows(values_only=True):
+                    has_data |= any(v is not None for v in row)
+                    if any(isinstance(v,str) and v.startswith('=') for v in row):
+                        raise ValueError('formula_valued_original_statement')
+                populated += int(has_data)
+            if populated!=1:raise ValueError('ambiguous_original_statement_sheets')
+        finally:workbook.close()
+    # tabular already handles retained CSV ZIPs and XLSX; SHA always binds the
+    # original archived bytes, while the generated layout names original cells.
+    text = tabular.to_csv_text(content,filename)
+    grid=list(csv.reader(io.StringIO(text)))
+    header_index=None
+    for i,row in enumerate(grid):
+        joined=','.join(str(v) for v in row)
+        if ('账务流水号' in joined and '账户余额' in joined) or ('收/支' in joined and ('交易号' in joined or '交易订单号' in joined)) or ('交易流水号' in joined and '收支金额' in joined):
+            header_index=i;break
+    if header_index is None:raise ValueError('unrecognized_original_alipay_header')
+    header=[str(v).strip() for v in grid[header_index]]
+    enterprise=any('账务流水号' in h for h in header)
+    aliases={'transaction_no':('业务流水号',) if enterprise else ('交易号','交易订单号','交易流水号'),
+        'date':('发生时间','交易创建时间','交易时间'),'kind':('业务类型','交易类型','类型','交易分类'),
+        'amount':('收支金额','金额（元）','金额(元)','金额'),'income':('收入金额',),
+        'expense':('支出金额',),'direction':('收/支',),'balance':('账户余额','余额')}
+    columns={}
+    for key,labels in aliases.items():
+        for label in labels:
+            candidates=[i+1 for i,h in enumerate(header) if h==label or h.startswith(label+'(') or h.startswith(label+'（')]
+            if len(candidates)==1:columns[key]=candidates[0];break
+    if enterprise:columns.pop('amount',None)
+    for key in ('transaction_no','date','kind'):
+        if key not in columns:raise ValueError('original_required_column_missing:'+key)
+    no_col=columns['transaction_no']-1
+    data_indices=[]
+    for i in range(header_index+1,len(grid)):
+        row=grid[i]
+        if len(row)>no_col and re.fullmatch(r'\d+',row[no_col].strip()):data_indices.append(i)
+    first=data_indices[0]+1 if data_indices else header_index+2
+    last=data_indices[-1]+1 if data_indices else first-1
+    layout={'data_start':first,'data_end':last,'columns':columns,'controls':{},'expense_column_magnitude':enterprise}
+    outside=[(r+1,c+1,str(value)) for r,row in enumerate(grid) for c,value in enumerate(row)
+        if r<header_index or r+1>last]
+    date_pattern=r'(20\d{2}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2})?)'
+    date_selectors=[]
+    for r,c,value in outside:
+        if not any(x in value for x in ('起始','终止','开始','结束','起止','统计时间','查询时间')):continue
+        matches=list(re.finditer(date_pattern,value))
+        for match in matches:
+            # Exact escaped context before/after selects one occurrence even
+            # when a single original header cell contains both endpoints.
+            prefix=re.escape(value[:match.start()]);suffix=re.escape(value[match.end():])
+            date_selectors.append({'row':r,'column':c,'pattern':'^'+prefix+date_pattern+suffix+'$'})
+    if len(date_selectors)==2:
+        layout['controls'].update(coverage_start=date_selectors[0],coverage_end=date_selectors[1])
+    patterns={
+        'row_count':r'(?:共计|总共|总计|总记录数|交易记录数|交易笔数|共)\s*[:：]?\s*(\d+)\s*(?:笔|条|$)',
+        'income_cents':r'(?:已收入|收入合计|总收入|收入总额|收入金额合计)\s*(?:\([^)]*\)|（[^）]*）)?\s*[:：]?\s*([+-]?\d+(?:\.\d+)?)\s*(?:元|$)',
+        'expense_cents':r'(?:已支出|支出合计|总支出|支出总额|支出金额合计)\s*(?:\([^)]*\)|（[^）]*）)?\s*[:：]?\s*([+-]?\d+(?:\.\d+)?)\s*(?:元|$)',
+        'opening_cents':r'(?:期初余额|起始余额)\s*(?:\([^)]*\)|（[^）]*）)?\s*[:：]?\s*([+-]?\d+(?:\.\d+)?)\s*(?:元|$)',
+        'closing_cents':r'(?:期末余额|结束余额)\s*(?:\([^)]*\)|（[^）]*）)?\s*[:：]?\s*([+-]?\d+(?:\.\d+)?)\s*(?:元|$)'}
+    for key,pattern in patterns.items():
+        candidates=[{'row':r,'column':c,'pattern':pattern} for r,c,value in outside if len(re.findall(pattern,value))==1]
+        # CSV/XLSX exports also split a summary label and its literal value
+        # across adjacent cells. The value must physically exist in that cell.
+        label_pattern=pattern.split(r'\s*')[0]
+        for r,c,value in outside:
+            if re.fullmatch(r'[#\s]*'+label_pattern+r'\s*[:：]?\s*',value):
+                if c<len(grid[r-1]) and str(grid[r-1][c]).strip():
+                    candidates.append({'row':r,'column':c+1})
+        if len(candidates)==1:layout['controls'][key]=candidates[0]
+    # Parse converted cells, then bind the evidence to original archive bytes.
+    converted=text.encode('utf-8')
+    result=build_statement_evidence(converted,filename='normalized.csv',
+        expected_sha256=hashlib.sha256(converted).hexdigest(),account=account,layout=layout)
+    original_hash=hashlib.sha256(content).hexdigest()
+    if not expected_sha256 or original_hash!=expected_sha256:raise ValueError('original_file_hash_mismatch')
+    result.update(filename=filename,sha256=original_hash,parser='automatic-alipay-v1',
+        converted_sha256=hashlib.sha256(converted).hexdigest())
+    result['evidence_hash']=digest({k:v for k,v in result.items() if k!='evidence_hash'})
+    return result
+
+
+def capture_archive_controls(source, *, as_of, read_archive=None, months=None, account_aliases=None):
+    """Read server-owned imported_files archives; no SQL writes or downloads.
+
+Returns explicit missing-original/boundary gaps, never synthetic successful
+proofs based on import counters or account_balances' legacy default zeros.
+"""
+    if read_archive is None:
+        from app.services.import_storage import read as read_archive
+    tables=source.get('tables',source)
+    if account_aliases is None:
+        from app.services.unified_finance_source import ACCOUNT_ALIASES
+        account_aliases=ACCOUNT_ALIASES
+    documents,archive_issues=[],[]
+    for record in tables.get('imported_files',[]):
+        if record.get('kind')!='alipay':continue
+        summary=record.get('row_summary') or {}
+        account=summary.get('account') if isinstance(summary,dict) else None
+        filename=record.get('original_filename') or ''
+        if not account and filename.startswith('alipay_main_'):account='主力号'
+        if not account:
+            archive_issues.append({'file_id':record.get('id'),'code':'archive_account_binding_missing'});continue
+        account=account_aliases.get(account,account)
+        try:
+            document=auto_statement_evidence(read_archive(record['stored_path']),filename=filename,
+                expected_sha256=record.get('file_hash'),account=account)
+            document['archive_id']=record['id']
+            document['evidence_hash']=digest({k:v for k,v in document.items() if k!='evidence_hash'})
+            documents.append(document)
+            for issue in document['issues']:
+                archive_issues.append({'file_id':record['id'],'account':account,'code':issue})
+        except (ValueError,TypeError,KeyError,OSError) as exc:
+            archive_issues.append({'file_id':record.get('id'),'account':account,'code':'archive_unverified:'+type(exc).__name__})
+    cash=[{**r,'account':account_aliases.get(r.get('account'),r.get('account'))} for r in tables.get('alipay_flows',[])]
+    canonical=source.get('normalized',{}).get('cash_events')
+    canonical_by_id={str(r.get('source_id')):r for r in canonical or []}
+    normalization_issues={}
+    recovered={}
+    for row in cash:
+        event=canonical_by_id.get('alipay_flows:'+str(row.get('id')))
+        if not event:continue
+        account=row['account']
+        def problem(code):normalization_issues.setdefault(account,set()).add(code)
+        try:
+            if _cents(row.get('amount'))!=event.get('amount_cents') or event.get('account_id')!='account:'+account:
+                problem('raw_normalized_cash_identity_or_amount_conflict');continue
+            if not row.get('transaction_time'):
+                basis=event.get('date_basis') or {}
+                stamp=basis.get('transaction_time')
+                if (not isinstance(stamp,str) or 'T' not in stamp or len(stamp)<19
+                    or not re.fullmatch(r'[0-9a-f]{64}',str(basis.get('document_sha256') or ''))
+                    or basis.get('original_transaction_no')!=row.get('transaction_no')
+                    or basis.get('original_transaction_type')!=row.get('transaction_type')
+                    or basis.get('expected_amount_cents')!=event.get('amount_cents')
+                    or _stamp(stamp).date().isoformat()!=event.get('date')
+                    or _stamp(basis.get('original_transaction_time'))!=_stamp(stamp)):
+                    problem('normalized_cash_date_lacks_exact_original_time');continue
+                # This is a private copy. The raw source and its original null
+                # stay intact; the upstream hash-bound workbook proof is kept.
+                row['transaction_time']=stamp
+                recovered.setdefault(account,[]).append({'source_id':event['source_id'],
+                    'original_erp_transaction_time':None,'date_basis':copy.deepcopy(basis)})
+            elif _stamp(row['transaction_time']).date().isoformat()!=event.get('date'):
+                problem('raw_normalized_cash_date_conflict')
+        except (ValueError,TypeError):problem('raw_normalized_cash_unverified')
+    account_set={str(r.get('account')) for r in cash if r.get('account')}|{d['account'] for d in documents}
+    account_set|={str(r['id']).removeprefix('account:') for r in source.get('normalized',{}).get('accounts',[]) if r.get('id')}
+    account_set|={str(account_aliases.get(r['account_name'],r['account_name']))
+        for r in tables.get('account_balances',[]) if r.get('account_name')}
+    accounts=sorted(account_set)
+    selected=sorted(set(months or [str(as_of)[:7]]))
+    controls=[reconcile_account_month(account=a,month=m,documents=documents,cash_rows=cash,as_of=as_of)
+        for m in selected for a in accounts if m<=str(as_of)[:7]]
+    if canonical is not None:
+        for control in controls:
+            a,m=control['account'],control['month']
+            rows=[r for r in canonical if r.get('account_id')=='account:'+a and str(r.get('date',''))[:7]==m]
+            raw_digest=control['cash_digest'];bound_digest=cash_digest(rows)
+            issues=set(control['issues'])|normalization_issues.get(a,set())
+            if raw_digest!=bound_digest:issues.add('raw_normalized_cash_scope_difference')
+            control.update(raw_cash_digest=raw_digest,cash_digest=bound_digest,
+                date_recoveries=[r for r in recovered.get(a,[]) if r['date_basis']['transaction_time'][:7]==m],
+                issues=sorted(issues),ok=not issues)
+            if normalization_issues.get(a) or raw_digest!=bound_digest:control['movements_verified']=False
+            control['control_hash']=digest({k:v for k,v in control.items() if k!='control_hash'})
+    return {'documents':documents,'controls':controls,'archive_issues':archive_issues,
+        'expected_accounts':accounts,'as_of':str(as_of),'all_controls_verified':bool(controls) and all(c['ok'] for c in controls)}
+
+
+def _shadow(db):
+    if db.get_bind().dialect.name != 'sqlite':
+        raise ValueError('shadow_sqlite_required')
+    # The helper must never accept the legacy database even on SQLite.
+    from sqlalchemy import inspect
+    names = set(inspect(db.connection()).get_table_names())
+    if names - {'unified_finance_batches','unified_finance_rows','unified_finance_control','unified_finance_notes'}:
+        raise ValueError('refusing_legacy_database')
+
+
+def _rowset(db, batch, key):
+    records = list(db.scalars(select(UnifiedFinanceRow).where(UnifiedFinanceRow.batch_id == batch.id,
+        UnifiedFinanceRow.table_key == key)))
+    pairs = []
+    for row in records:
+        if digest(row.payload) != row.content_hash:
+            raise ValueError('stored_result_tampered')
+        pairs.append((row.row_id,row.content_hash))
+    if digest(sorted(pairs)) != batch.source_manifest.get('row_sets',{}).get(key):
+        raise ValueError('stored_row_set_incomplete:' + key)
+    return [copy.deepcopy(r.payload) for r in records]
+
+
+def record_account_controls(db, *, batch_id, month, controls, expected_accounts):
+    """Server-side only. Bind checks to the sealed batch's actual cash row set."""
+    _shadow(db); _month(month)
+    batch = db.get(UnifiedFinanceBatch, batch_id)
+    if not batch: raise ValueError('batch_missing')
+    cash = _rowset(db,batch,'input_cash_events')
+    account_rows = _rowset(db,batch,'input_accounts')
+    required = {str(r['id']).removeprefix('account:') for r in account_rows}
+    required |= {str(r['account_id']).removeprefix('account:') for r in cash}
+    if not expected_accounts or required - set(expected_accounts):
+        raise ValueError('account_scope_incomplete')
+    supplied = {}
+    for control in controls:
+        if control.get('control_hash') != digest({k:v for k,v in control.items() if k != 'control_hash'}):
+            raise ValueError('account_control_changed')
+        account = control['account']
+        if control.get('month') != month or account in supplied:
+            raise ValueError('account_control_scope_conflict')
+        rows = [r for r in cash if r['account_id'] == 'account:' + account and r['date'][:7] == month]
+        if control['cash_digest'] != cash_digest(rows):
+            raise ValueError('account_control_not_bound_to_batch_cash')
+        supplied[account] = copy.deepcopy(control)
+    issues = ['missing_account_control:' + a for a in sorted(set(expected_accounts)-set(supplied))]
+    if set(supplied)-set(expected_accounts): raise ValueError('unexpected_account_control')
+    issues += ['unverified_account:' + a for a,c in supplied.items() if c.get('ok') is not True or c.get('issues')]
+    payload = {'batch_id':batch_id,'month':month,'source_fingerprint':batch.source_manifest['fingerprint'],
+        'cash_row_set':batch.source_manifest['row_sets']['input_cash_events'],
+        'expected_accounts':sorted(set(expected_accounts)),'controls':supplied,'issues':issues,'ok':not issues}
+    payload['receipt_hash']=digest(payload)
+    key=f'period-controls:{batch_id}:{month}'
+    # Preserve each check receipt, including unsuccessful checks. Restoring an
+    # archived file can improve proof without changing the batch's cash values.
+    # A separate monotonic index points to the last check; old receipts stay.
+    db.execute(insert(UnifiedFinanceControl).values(key=key,revision=0,payload={}).on_conflict_do_nothing(index_elements=['key']))
+    db.execute(update(UnifiedFinanceControl).where(UnifiedFinanceControl.key==key).values(revision=UnifiedFinanceControl.revision))
+    existing=db.get(UnifiedFinanceControl,key,populate_existing=True)
+    proof_key=f'period-proof:{batch_id}:{month}:'+payload['receipt_hash']
+    db.execute(insert(UnifiedFinanceControl).values(key=proof_key,revision=1,payload=payload).on_conflict_do_nothing(index_elements=['key']))
+    if existing.payload != payload:
+        existing.payload=payload;existing.revision+=1;db.flush()
+    return copy.deepcopy(payload)
+
+
+def _candidate(db, month, batch_id):
+    batch=db.get(UnifiedFinanceBatch,batch_id)
+    if not batch or batch.status != 'published' or not batch.verified_at or batch.verification.get('state') != 'passed' or batch.verification.get('difference_count') != 0:
+        raise ValueError('verified_published_batch_required')
+    if date.fromisoformat(batch.cutoff[:10]) < _month(month)[1]:
+        raise ValueError('month_not_complete_at_batch_cutoff')
+    # Guard after publication too, including notes arriving since its verification.
+    publication=db.get(UnifiedFinanceControl,'publication')
+    if not publication or publication.revision != batch.note_revision:
+        raise ValueError('notes_changed_since_batch_verification')
+    if publication.payload.get('batch_id')!=batch_id:
+        raise ValueError('current_published_batch_required')
+    receipt=db.get(UnifiedFinanceControl,f'period-controls:{batch_id}:{month}')
+    if not receipt: raise ValueError('account_controls_missing')
+    proof=receipt.payload
+    if proof.get('receipt_hash') != digest({k:v for k,v in proof.items() if k!='receipt_hash'}) or proof.get('ok') is not True or proof.get('issues') or proof.get('source_fingerprint') != batch.source_manifest['fingerprint']:
+        raise ValueError('account_controls_not_verified')
+    if not proof.get('controls') or not all(c.get('full_month') is True for c in proof['controls'].values()):
+        raise ValueError('full_month_controls_required_to_close')
+    if proof.get('cash_row_set') != batch.source_manifest['row_sets'].get('input_cash_events'):
+        raise ValueError('account_control_cash_version_changed')
+    _rowset(db,batch,'input_cash_events')
+    key='historical_months' if 'historical_months' in batch.source_manifest['row_sets'] else 'months'
+    matches=[r for r in _rowset(db,batch,key) if r.get('month')==month]
+    if len(matches)!=1: raise ValueError('month_result_missing_or_duplicate')
+    row=matches[0]
+    for key in MONEY_FIELDS:_integer(row.get(key))
+    if row['cost_cents'] != row['order_cost_cents']+row['period_cost_cents'] or row['profit_cents'] != row['revenue_cents']-row['cost_cents']:
+        raise ValueError('month_result_arithmetic_mismatch')
+    return {'batch_id':batch.id,'source_fingerprint':batch.source_manifest['fingerprint'],
+        'result_hash':batch.result_hash,'month_result':row,'controls_hash':proof['receipt_hash']}
+
+
+def _change_period(db, *, month, batch_id, expected_revision, actor, reason, request_id, operation):
+    _shadow(db);_month(month)
+    if not all(isinstance(x,str) and x.strip() for x in (actor,reason,request_id)):
+        raise ValueError('explicit_actor_reason_request_required')
+    key='period:'+month
+    db.execute(insert(UnifiedFinanceControl).values(key=key,revision=0,payload={}).on_conflict_do_nothing(index_elements=['key']))
+    # A real SQLite write serializes concurrent period changes within caller txn.
+    db.execute(update(UnifiedFinanceControl).where(UnifiedFinanceControl.key==key).values(revision=UnifiedFinanceControl.revision))
+    state=db.get(UnifiedFinanceControl,key,populate_existing=True)
+    payload=copy.deepcopy(state.payload)
+    events=payload.get('events',[])
+    replay=next((e for e in events if e['request_id']==request_id),None)
+    if replay:
+        if (replay['operation'],replay['batch_id'],replay['actor'],replay['reason']) != (operation,batch_id,actor,reason):
+            raise ValueError('request_id_reused_with_changed_input')
+        return copy.deepcopy(payload)
+    if type(expected_revision) is not int or state.revision!=expected_revision:
+        raise ValueError('period_revision_conflict')
+    if operation=='close' and events:raise ValueError('period_already_closed')
+    if operation=='restate' and not events:raise ValueError('period_not_closed')
+    if events and batch_id<=events[-1]['batch_id']:raise ValueError('restatement_requires_newer_batch')
+    candidate=_candidate(db,month,batch_id)
+    prior=events[-1]['month_result'] if events else None
+    delta={k:candidate['month_result'][k]-prior[k] for k in MONEY_FIELDS} if prior else None
+    event={**candidate,'operation':operation,'request_id':request_id,'actor':actor,'reason':reason,
+        'recorded_at':datetime.now(timezone.utc).isoformat(),'delta_cents':delta,
+        'adjustment_is_already_in_restated_month':True}
+    event['event_hash']=digest(event)
+    events.append(event)
+    value={'month':month,'status':'closed','revision':state.revision+1,'events':events,
+        'original_batch_id':events[0]['batch_id'],'restated_batch_id':events[-1]['batch_id']}
+    changed=db.execute(update(UnifiedFinanceControl).where(UnifiedFinanceControl.key==key,
+        UnifiedFinanceControl.revision==expected_revision).values(revision=expected_revision+1,payload=value))
+    if changed.rowcount!=1:raise ValueError('period_revision_conflict')
+    db.expire(state);db.flush()
+    return copy.deepcopy(value)
+
+
+def close_period(db, **kwargs):
+    return _change_period(db,operation='close',**kwargs)
+
+
+def restate_period(db, **kwargs):
+    return _change_period(db,operation='restate',**kwargs)
+
+
+def period_report(db, *, months, view='original'):
+    """Choose exactly one saved version per month; never add delta a second time."""
+    if view not in ('original','restated'):raise ValueError('invalid_period_view')
+    if len(set(months))!=len(months):raise ValueError('duplicate_report_month')
+    rows,missing=[],[]
+    for month in sorted(months):
+        _month(month)
+        state=db.get(UnifiedFinanceControl,'period:'+month)
+        if not state or not state.payload.get('events'):
+            missing.append(month);continue
+        event=state.payload['events'][0 if view=='original' else -1]
+        if event.get('event_hash')!=digest({k:v for k,v in event.items() if k!='event_hash'}):
+            raise ValueError('closed_period_record_changed')
+        rows.append({'month':month,'batch_id':event['batch_id'],**copy.deepcopy(event['month_result'])})
+    return {'view':view,'months':rows,'missing_months':missing,
+        'totals':{k:None if missing else sum(r[k] for r in rows) for k in MONEY_FIELDS},
+        'delta_added_again':False}
+
+
+def get_period(db, month):
+    """Read-only state; requesting an unclosed month never creates a row."""
+    _month(month)
+    state=db.get(UnifiedFinanceControl,'period:'+month)
+    if not state or not state.payload:
+        return {'month':month,'status':'open','revision':0,'events':[],
+            'original_batch_id':None,'restated_batch_id':None}
+    result=copy.deepcopy(state.payload)
+    for event in result.get('events',[]):
+        if event.get('event_hash')!=digest({k:v for k,v in event.items() if k!='event_hash'}):
+            raise ValueError('closed_period_record_changed')
+    return result
+
+
+def period_status(db, month=None):
+    if month is not None:return get_period(db,month)
+    states=db.scalars(select(UnifiedFinanceControl).where(UnifiedFinanceControl.key.like('period:%')).order_by(UnifiedFinanceControl.key)).all()
+    return {'periods':[{k:v for k,v in get_period(db,state.key.removeprefix('period:')).items() if k!='events'} for state in states],
+        'legacy_periods_modified':False,'automatic_close':False}
+
+
+def list_account_controls(db, batch_id):
+    records=db.scalars(select(UnifiedFinanceControl).where(UnifiedFinanceControl.key.like(f'period-controls:{int(batch_id)}:%')).order_by(UnifiedFinanceControl.key)).all()
+    result=[]
+    for record in records:
+        payload=record.payload
+        if payload.get('receipt_hash')!=digest({k:v for k,v in payload.items() if k!='receipt_hash'}):
+            raise ValueError('account_control_receipt_changed')
+        result.append(copy.deepcopy(payload))
+    return {'batch_id':batch_id,'months':result,'all_verified':bool(result) and all(r['ok'] for r in result)}

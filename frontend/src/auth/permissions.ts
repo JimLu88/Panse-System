@@ -131,7 +131,7 @@ const EXACT_PATH_PERM: Record<string, string> = {
   '/web-agent': 'web-agent', '/importer': 'importer', '/data-export': 'data-export',
   '/import-archive': 'import-archive', '/audit-trail': 'audit-trail', '/feishu': 'feishu',
   // 管理员专属 (受限子账号一律「程序错误」; admin 短路放行)
-  '/admin': ADMIN_ONLY, '/ops-tools': ADMIN_ONLY, '/data-explorer': ADMIN_ONLY,
+  '/admin': ADMIN_ONLY, '/ops-tools': ADMIN_ONLY, '/data-explorer': ADMIN_ONLY, '/unified-finance': ADMIN_ONLY,
 };
 
 /** 当前 location → 所需 permKey; null = 不设限页面(公共/未知), 放行。 */

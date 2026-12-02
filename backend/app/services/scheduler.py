@@ -60,6 +60,7 @@ def _job_is_active(job_id: str) -> bool:
 
 
 _FAILURE_ALERT_THRESHOLD = 3
+_LOCAL_ONLY_FINANCE_JOB_IDS = {'unified_finance_daily', 'unified_finance_dirty', 'unified_finance_notes_poll'}
 _CRITICAL_PIPELINE_JOB_IDS = {
     "daily_0630_web_agent",
     "daily_1810_order_sheets",
@@ -194,7 +195,7 @@ def _run_with_logging(job_id: str, label: str, fn: Callable[[Session], dict]) ->
                 started_at=started, completed_at=datetime.now(timezone.utc),
             ))
             log_db.commit()
-            if status == "fail" and job_id not in _CRITICAL_PIPELINE_JOB_IDS:
+            if status == "fail" and job_id not in _CRITICAL_PIPELINE_JOB_IDS and job_id not in _LOCAL_ONLY_FINANCE_JOB_IDS:
                 _maybe_alert_repeated_failure(log_db, job_id, label)
         except Exception as e:  # pragma: no cover
             _logger.warning("写 ScheduledJobRun 失败: %s", e)
@@ -2428,6 +2429,13 @@ def _job_review_asset_remind(db: Session) -> dict:
 
 
 def _register_default_jobs() -> None:
+    from app.services.unified_finance_triggers import daily_job as finance_shadow_job
+    from app.services.unified_finance_runtime import poll_feishu_notes_job
+    from app.services.unified_finance_triggers import drain_job as finance_dirty_job
+    register_job('unified_finance_daily', '统一财务并行核对（不切换旧账）',
+                 finance_shadow_job, cron={'hour': 22, 'minute': 25})
+    register_job('unified_finance_dirty', '统一财务变更合并重算', finance_dirty_job, interval_minutes=1)
+    register_job('unified_finance_notes_poll', '统一财务备注变动检查', poll_feishu_notes_job, interval_minutes=15)
     from app.services.fulfillment_intake import reconcile_pending
     register_job("shipping_official_readback", "核对淘宝发货回执", reconcile_pending, interval_minutes=20)
     from app.services.fulfillment_deadlines import refresh_reminder

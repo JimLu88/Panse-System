@@ -1,0 +1,449 @@
+"""Dedicated Feishu shadow workspace; never use destructive generic sync.
+
+All writes are sequential. Caller holds the workspace lock and supplies a
+durable checkpoint callback. Unknown creates are read back, never blindly
+replayed. Manual notes and foreign fields are never overwritten/deleted.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import uuid
+from decimal import Decimal
+
+import httpx
+
+from app.services import feishu_client as fc
+
+def digest(value):
+    from app.services.unified_finance_hash import canonical_digest
+    return canonical_digest(value)
+
+BASE_NAMES = {
+    'calculation':'畔色财务 · 统一计算（并行核对）',
+    'finance':'畔色财务 · 页面核对（并行）',
+    'source':'畔色财务 · 来源页面（并行）',
+    'tools':'畔色财务 · 工具状态（并行）',
+}
+BASE_ALIASES={'统一财务计算中心':'calculation','核心财务结果':'finance','来源业务结果':'source','非财务工具结果':'tools'}
+BASE_ALIASES.update({'finance_calculation':'calculation','finance_results':'finance','source_results':'source','business_sources':'source','tools_status':'tools'})
+# Live Feishu input test rounded 9007199254740989 to 9007199254740980.
+# Its stored Number fields preserve 15 significant decimal digits, stricter
+# than Python/JS's 53-bit integer range. Validate before any external write.
+MAX_EXACT_INT=999_999_999_999_999
+
+
+def scalar(value):
+    if isinstance(value,list) and all(isinstance(v,dict) and 'text' in v for v in value):
+        return ''.join(v['text'] for v in value)
+    return value
+
+
+def number(value):
+    if isinstance(value,bool) or value is None:
+        raise ValueError('missing_or_boolean_formula_result')
+    result=Decimal(str(scalar(value)))
+    if not result.is_finite() or result!=result.to_integral_value() or abs(result)>MAX_EXACT_INT:
+        raise ValueError('formula_result_not_exact_integer')
+    return int(result)
+
+
+def validate_numeric_rows(rows):
+    for row in rows:
+        for value in row.values():
+            if type(value) not in (int,float):
+                continue
+            numeric=Decimal(str(value))
+            if not numeric.is_finite() or abs(numeric)>MAX_EXACT_INT or len(numeric.normalize().as_tuple().digits)>15:
+                raise ValueError('feishu_numeric_precision_limit')
+
+
+def field(name, type_=1, **properties):
+    value={'field_name':name,'type':type_}
+    if properties:
+        value['property']=properties
+    return value
+
+
+def rounding_expression(numerator,denominator):
+    # Never add .5 to a large integer: IEEE-754 can lose it before INT.
+    # Subtract the exact remainder before division, then compare to ceil(d/2).
+    n=f'ABS({numerator})'; d=f'({denominator})'; r=f'MOD({n},{d})'
+    value=f'(({n}-{r})/{d}+IF({r}>=INT({d}/2)+MOD({d},2),1,0))'
+    return f'IF({numerator}>=0,{value},-{value})'
+
+
+class ShadowFeishu:
+    def __init__(self,db,state,checkpoint):
+        self.db=db;self.state=state;self.checkpoint=checkpoint
+        self.state.setdefault('bases',{});self.state.setdefault('tables',{});self.state.setdefault('operations',{})
+        self._http_client=None;self._closed=False
+
+    def request(self,method,path,**kwargs):
+        if self._closed:
+            raise RuntimeError('shadow_feishu_client_closed')
+        if self._http_client is None:
+            # Isolated from the shared ERP client used by other workflows.
+            self._http_client=httpx.Client(
+                timeout=httpx.Timeout(45.0,connect=10.0,read=45.0,write=45.0,pool=10.0),
+                limits=httpx.Limits(max_connections=2,max_keepalive_connections=2,keepalive_expiry=60.0),
+                follow_redirects=False)
+        method=method.upper()
+        for attempt in range(2 if method=='GET' else 1):
+            try:
+                response=self._http_client.request(method,fc._BASE+path,headers=fc._headers(self.db),**kwargs)
+                break
+            except httpx.TransportError as exc:
+                if method=='GET' and attempt==0:
+                    continue
+                # A write may already have happened. Its caller owns exact-ID
+                # reconciliation; never replay a write at the transport layer.
+                raise fc.FeishuError(f'飞书财务请求网络失败: {exc}') from exc
+        data=fc._json(response)
+        if data.get('code')!=0:
+            raise fc.FeishuError(f"飞书 API 错误: {data.get('msg')} (code={data.get('code')})",code=data.get('code'))
+        return data.get('data',{})
+
+    def close(self):
+        if not self._closed:
+            self._closed=True
+            if self._http_client is not None:
+                self._http_client.close()
+
+    def __enter__(self):
+        if self._closed:
+            raise RuntimeError('shadow_feishu_client_closed')
+        return self
+
+    def __exit__(self,*args):
+        self.close()
+
+    def page_all(self,path):
+        result=[];token=None;seen=set()
+        for _ in range(1000):
+            data=self.request('GET',path,params={'page_size':100,**({'page_token':token} if token else {})})
+            result.extend(data.get('items') or [])
+            if data.get('has_more') is False:
+                return result
+            token=data.get('page_token')
+            if not token or token in seen:
+                raise ValueError('incomplete_feishu_pagination')
+            seen.add(token)
+        raise ValueError('feishu_pagination_limit')
+
+    def ensure_base(self,key):
+        key=BASE_ALIASES.get(key,key)
+        if key not in BASE_NAMES:
+            raise ValueError('unknown_shadow_base')
+        entry=self.state['bases'].get(key)
+        if entry and entry.get('app_token'):
+            return entry['app_token']
+        if entry:
+            raise ValueError('base_create_unknown_readback_required:'+key)
+        entry={'name':BASE_NAMES[key],'client_token':str(uuid.uuid4()),'status':'claimed'}
+        self.state['bases'][key]=entry;self.checkpoint(self.state)
+        try:
+            response=self.request('POST','/bitable/v1/apps',params={'client_token':entry['client_token']},
+                json={'name':entry['name'],'time_zone':'Asia/Shanghai'})
+        except Exception:
+            entry['status']='unknown';self.checkpoint(self.state);raise
+        entry.update(response.get('app') or response);entry['status']='created';self.checkpoint(self.state)
+        return entry['app_token']
+
+    def ensure_tables(self,base_key,specs):
+        """Keep exact identities across explicitly catalogued table renames."""
+        app=self.ensure_base(base_key);path=f'/bitable/v1/apps/{app}/tables'
+        base_key=BASE_ALIASES.get(base_key,base_key)
+
+        def find(spec,existing):
+            key=spec['key'];previous=self.state['tables'].get(key)
+            aliases=spec.get('previous_names',[])
+            if (not isinstance(aliases,list) or any(not isinstance(n,str) or not n.strip() for n in aliases)
+                    or len(set(aliases))!=len(aliases) or spec['name'] in aliases):
+                raise ValueError('invalid_previous_table_names:'+key)
+            if previous:
+                if (previous.get('app_token') not in (None,app)
+                        or BASE_ALIASES.get(previous.get('base_key'),previous.get('base_key')) not in (None,base_key)):
+                    raise ValueError('table_base_identity_changed:'+key)
+                pending=previous.get('rename')
+                if pending and (pending.get('to')!=spec['name'] or pending.get('from') not in aliases):
+                    raise ValueError('table_rename_contract_changed:'+key)
+            matches=[]
+            for name in [spec['name'],*aliases]:
+                named=[t for t in existing if t['name']==name]
+                if len(named)>1:
+                    raise ValueError('duplicate_remote_table_name:'+name)
+                matches.extend(named)
+            if len(matches)>1:
+                raise ValueError('table_name_transition_ambiguous:'+key)
+            if not matches:
+                if previous:
+                    raise ValueError('owned_table_missing_or_create_unknown:'+key)
+                return None
+            table=matches[0]
+            if previous and previous.get('table_id') not in (None,table['table_id']):
+                raise ValueError('table_identity_changed:'+key)
+            if table['name']!=spec['name'] and previous and not previous.get('table_id'):
+                raise ValueError('owned_table_missing_or_create_unknown:'+key)
+            if any(k!=key and t.get('app_token')==app and t.get('table_id')==table['table_id']
+                   for k,t in self.state['tables'].items()):
+                raise ValueError('table_identity_owned_by_other_key:'+key)
+            return table
+
+        def adopt(spec,table):
+            self.state['tables'][spec['key']]={'app_token':app,'table_id':table['table_id'],
+                'name':spec['name'],'base_key':base_key}
+
+        existing=self.page_all(path)
+        missing=[];renames=[];found=[];selected=set();keys=set();names=set()
+        for spec in specs:
+            key=spec['key']
+            if key in keys:
+                raise ValueError('duplicate_table_spec_key:'+key)
+            if spec['name'] in names:
+                raise ValueError('duplicate_table_spec_name:'+spec['name'])
+            keys.add(key)
+            names.add(spec['name'])
+            table=find(spec,existing)
+            if table is None:
+                missing.append(spec);continue
+            if table['table_id'] in selected:
+                raise ValueError('table_identity_selected_twice:'+key)
+            selected.add(table['table_id'])
+            if table['name']==spec['name']:
+                found.append((spec,table))
+            elif self.state['tables'].get(key,{}).get('rename'):
+                # A fresh read still shows the old name. The previous PATCH may
+                # remain in flight; never issue another PATCH or create a table.
+                raise ValueError('table_rename_unknown_readback_required:'+key)
+            else:
+                renames.append(spec)
+        if len(existing)+len(missing)>80:
+            raise ValueError('shadow_base_capacity_budget_exceeded')
+        for spec,table in found:
+            adopt(spec,table)
+        self.checkpoint(self.state)
+        for spec in renames:
+            key=spec['key'];table=find(spec,existing)
+            if table is None:
+                raise ValueError('table_rename_source_missing:'+key)
+            table_id=table['table_id']
+            self.state['tables'][key]={'app_token':app,'table_id':table_id,'name':table['name'],
+                'base_key':base_key,'rename':{'from':table['name'],'to':spec['name'],'status':'unknown'}}
+            self.checkpoint(self.state)
+            failure=None
+            try:
+                self.request('PATCH',path+'/'+table_id,json={'name':spec['name']})
+            except Exception as exc:
+                failure=exc
+            # Read once even after a timeout. Only the same table ID with the
+            # exact new name resolves the pending write; no blind retry loop.
+            try:
+                existing=self.page_all(path)
+                confirmed=find(spec,existing)
+                if confirmed is None or confirmed['table_id']!=table_id or confirmed['name']!=spec['name']:
+                    raise ValueError('table_rename_unknown_readback_required:'+key)
+            except Exception as exc:
+                if failure is not None:
+                    raise exc from failure
+                raise
+            adopt(spec,confirmed);self.checkpoint(self.state)
+        for start in range(0,len(missing),10):
+            chunk=missing[start:start+10]
+            for spec in chunk:
+                self.state['tables'][spec['key']]={'app_token':app,'name':spec['name'],'status':'claimed'}
+            self.checkpoint(self.state)
+            try:
+                self.request('POST',path+'/batch_create',json={'tables':[
+                    {'name':x['name'],'default_view_name':'核对','fields':x['fields']} for x in chunk]})
+            except Exception:
+                # Readback at next invocation can adopt exact named tables.
+                self.checkpoint(self.state);raise
+            created=self.page_all(path)
+            for spec in chunk:
+                table=find(spec,created)
+                if not table or table['name']!=spec['name']:
+                    raise ValueError('create_table_readback_missing:'+spec['name'])
+                adopt(spec,table)
+            self.checkpoint(self.state)
+        return {s['key']:self.state['tables'][s['key']] for s in specs}
+
+    def table_path(self,key):
+        t=self.state['tables'][key]
+        return f'/bitable/v1/apps/{t["app_token"]}/tables/{t["table_id"]}'
+
+    def fields(self,key):
+        return {f['field_name']:f for f in self.page_all(self.table_path(key)+'/fields')}
+
+    def ensure_field(self,key,spec):
+        current=self.fields(key).get(spec['field_name'])
+        if current:
+            if current['type']!=spec['type']:
+                raise ValueError('field_type_changed:'+spec['field_name'])
+            if spec['type']==20 and current.get('property',{}).get('formula_expression')!=spec.get('property',{}).get('formula_expression'):
+                raise ValueError('formula_changed:'+spec['field_name'])
+            return current
+        return self.request('POST',self.table_path(key)+'/fields',json=spec)['field']
+
+    def records(self,key):
+        # Stay on the same dedicated connection pool and timeout policy.
+        result=[];token=None;seen_tokens=set();seen_records=set();expected_total=None
+        for _ in range(1000):
+            data=self.request('GET',self.table_path(key)+'/records',
+                params={'page_size':500,**({'page_token':token} if token else {})})
+            if not isinstance(data,dict) or type(data.get('has_more')) is not bool:
+                raise fc.FeishuError('invalid_pagination_metadata: explicit has_more required')
+            if 'total' in data:
+                total=data['total']
+                if type(total) is not int or total<0 or (expected_total is not None and expected_total!=total):
+                    raise fc.FeishuError('invalid_pagination_total')
+                expected_total=total
+            if not result and data.get('items') is None and data.get('total')==0 and not data['has_more']:
+                return []
+            if not isinstance(data.get('items'),list):
+                raise fc.FeishuError('invalid_pagination_items')
+            for item in data['items']:
+                rid=item.get('record_id') if isinstance(item,dict) else None
+                if not rid or rid in seen_records:
+                    raise fc.FeishuError('invalid_pagination_identity: missing or repeated record')
+                seen_records.add(rid)
+                result.append({'record_id':rid,'fields':item.get('fields',{}),
+                    'last_modified_time':item.get('last_modified_time')})
+            if not data['has_more']:
+                if expected_total is not None and len(result)!=expected_total:
+                    raise fc.FeishuError('invalid_pagination_total_mismatch')
+                return result
+            token=data.get('page_token')
+            if not isinstance(token,str) or not token.strip() or token in seen_tokens:
+                raise fc.FeishuError('invalid_pagination_token: missing or repeated next token')
+            seen_tokens.add(token)
+        raise fc.FeishuError('pagination_limit_exceeded: refusing incomplete table')
+
+    def notes_records(self,key):
+        """Read only note/identity columns; clearing a note is still observed."""
+        result=[];token=None;seen_tokens=set();seen_records=set();expected_total=None
+        for _ in range(1000):
+            params={'page_size':500,'field_names':json.dumps(['记录编号','批次','你的备注'],ensure_ascii=False)}
+            if token:params['page_token']=token
+            response=self.request('GET',self.table_path(key)+'/records',params=params)
+            if type(response.get('has_more')) is not bool:
+                raise ValueError('notes_pagination_metadata_missing')
+            if 'total' in response:
+                total=response['total']
+                if type(total) is not int or total<0 or (expected_total is not None and total!=expected_total):
+                    raise ValueError('notes_pagination_total_changed_or_invalid')
+                expected_total=total
+            items=response.get('items')
+            if items is None and response.get('total')==0 and response['has_more'] is False and not result:
+                return []
+            if not isinstance(items,list):
+                raise ValueError('notes_pagination_items_missing')
+            for row in items:
+                identity=row.get('record_id')
+                if not identity or identity in seen_records:
+                    raise ValueError('notes_pagination_duplicate_or_missing_record')
+                seen_records.add(identity);result.append(row)
+            if not response['has_more']:
+                if expected_total is not None and len(result)!=expected_total:
+                    raise ValueError('notes_pagination_total_mismatch')
+                return result
+            token=response.get('page_token')
+            if not isinstance(token,str) or not token.strip() or token in seen_tokens:
+                raise ValueError('notes_pagination_token_invalid')
+            seen_tokens.add(token)
+        raise ValueError('notes_pagination_limit')
+
+    def append_records(self,key,rows,*,identity='记录编号'):
+        """Idempotent immutable rows. Never update human notes or retry unknown creates."""
+        validate_numeric_rows(rows)
+        existing={};all_records=self.records(key)
+        for record in all_records:
+            ident=scalar(record['fields'].get(identity))
+            if not ident:
+                continue
+            if ident in existing:
+                raise ValueError('duplicate_remote_record:'+str(ident))
+            existing[ident]=record
+        missing=[];ids={}
+        unresolved=set()
+        for operation in self.state['operations'].values():
+            if operation.get('state')=='unknown' and operation.get('table')==key:
+                unresolved.update(operation.get('identities',[]))
+        for row in rows:
+            ident=row[identity]
+            if ident in ids:
+                raise ValueError('duplicate_input_record:'+str(ident))
+            record=existing.get(ident)
+            if record:
+                # Financial inputs are immutable. Format normalization only.
+                for name,value in row.items():
+                    if name=='你的备注':
+                        continue
+                    actual=scalar(record['fields'].get(name))
+                    if isinstance(value,(int,float)) and not isinstance(value,bool):
+                        equal=actual is not None and Decimal(str(actual))==Decimal(str(value))
+                    else:
+                        equal=actual==value or (value=='' and actual is None)
+                    if not equal:
+                        raise ValueError('immutable_remote_row_changed:'+str(ident)+':'+name)
+                ids[ident]=record['record_id']
+            else:
+                if ident in unresolved:
+                    raise ValueError('record_create_unknown_not_replayed:'+str(ident))
+                ids[ident]=None;missing.append(row)
+        for start in range(0,len(missing),500):
+            chunk=missing[start:start+500]
+            operation=key+':'+digest(chunk)
+            previous=self.state['operations'].get(operation)
+            if previous and previous.get('state')=='unknown':
+                raise ValueError('record_create_unknown_not_replayed:'+key)
+            self.state['operations'][operation]={'state':'unknown','table':key,'identities':[r[identity] for r in chunk],'count':len(chunk)};self.checkpoint(self.state)
+            response=self.request('POST',self.table_path(key)+'/records/batch_create',
+                json={'records':[{'fields':r} for r in chunk]})
+            created=response.get('records') or []
+            if len(created)!=len(chunk):
+                raise ValueError('record_create_incomplete')
+            for source,record in zip(chunk,created):
+                if scalar(record.get('fields',{}).get(identity))!=source[identity]:
+                    raise ValueError('record_create_identity_mismatch')
+                ids[source[identity]]=record['record_id']
+            self.state['operations'][operation]={'state':'complete','count':len(chunk)};self.checkpoint(self.state)
+        return ids
+
+    def fixed_view(self,key,batch_id,*,visible_fields=None):
+        fields=self.fields(key); views=self.page_all(self.table_path(key)+'/views')
+        name='版本 '+str(batch_id)
+        matches=[v for v in views if v['view_name']==name]
+        if len(matches)>1:
+            raise ValueError('duplicate_version_view')
+        if matches:
+            view=matches[0]
+        else:
+            if len(views)>=190:
+                raise ValueError('version_view_capacity_archive_required')
+            view=self.request('POST',self.table_path(key)+'/views',json={'view_name':name,'view_type':'grid'})['view']
+        props={'filter_info':{'conjunction':'and','conditions':[{'field_id':fields['批次']['field_id'],
+            'operator':'is','value':json.dumps([str(batch_id)]),'field_type':1}]}}
+        if visible_fields:
+            props['hidden_fields']=[f['field_id'] for name,f in fields.items() if name not in visible_fields and not f.get('is_primary')]
+        self.request('PATCH',self.table_path(key)+'/views/'+view['view_id'],json={'property':props})
+        # A link alone is not acceptance: read back persisted filter.
+        readback=self.request('GET',self.table_path(key)+'/views/'+view['view_id'])['view']
+        info=readback.get('property',{}).get('filter_info',{})
+        actual=info.get('conditions',[])
+        def exact_condition(c):
+            try:
+                values=json.loads(c.get('value','null'))
+            except (TypeError,ValueError):
+                return False
+            return c.get('field_id')==fields['批次']['field_id'] and c.get('operator')=='is' and values==[str(batch_id)]
+        if info.get('conjunction')!='and' or info.get('condition_omitted') or len(actual)!=1 or not all(exact_condition(c) for c in actual):
+            raise ValueError('version_filter_readback_failed')
+        t=self.state['tables'][key]
+        return f'https://my.feishu.cn/base/{t["app_token"]}?table={t["table_id"]}&view={view["view_id"]}'
+
+
+RESULT_FIELDS=[field('内容/订单'),field('日期'),field('金额',2,formatter='0.00'),field('分类'),field('处理结果'),
+    field('你的备注'),field('记录编号'),field('批次'),field('来源编号'),field('详情')]
+VISIBLE_RESULT_FIELDS={'内容/订单','日期','金额','分类','处理结果','你的备注'}

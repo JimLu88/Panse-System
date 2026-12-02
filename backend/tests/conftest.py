@@ -19,6 +19,16 @@ from app.models import Base  # noqa: E402
 
 
 @pytest.fixture()
+def finance_db_session():
+    from app.models.unified_finance import ShadowFinanceBase
+    engine=create_engine('sqlite:///:memory:',future=True,connect_args={'check_same_thread':False})
+    ShadowFinanceBase.metadata.create_all(engine)
+    with sessionmaker(bind=engine,autoflush=False)() as session:
+        yield session
+    engine.dispose()
+
+
+@pytest.fixture()
 def db_session():
     engine = create_engine("sqlite:///:memory:", future=True, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)

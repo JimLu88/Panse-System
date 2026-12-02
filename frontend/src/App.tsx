@@ -40,6 +40,7 @@ const OpsToolsPage = lazy(() => import('./pages/OpsToolsPage'));
 const ImporterPage = lazy(() => import('./pages/ImporterPage'));
 const SuppliersPage = lazy(() => import('./pages/SuppliersPage'));
 const ReportsPage = lazy(() => import('./pages/ReportsPage'));
+const UnifiedFinancePage = lazy(() => import('./pages/UnifiedFinancePage'));
 const FactorySheetPage = lazy(() => import('./pages/FactorySheetPage'));
 const CustomizationPage = lazy(() => import('./pages/CustomizationPage'));
 const AfterSalesPage = lazy(() => import('./pages/AfterSalesPage'));
@@ -111,7 +112,7 @@ const PATH_TO_GROUP: Record<string, string> = {
   'logistics-bills': 'g-logistics', 'wanshifu-bills': 'g-logistics',
   marketing: 'g-marketing',
   suppliers: 'g-supply', 'supplier-scores': 'g-supply', purchases: 'g-supply', materials: 'g-supply',
-  'cash-flow': 'g-finance', alipay: 'g-finance', 'account-balances': 'g-finance',
+  'cash-flow': 'g-finance', alipay: 'g-finance', 'account-balances': 'g-finance', 'unified-finance': 'g-finance',
   'staff-salary': 'g-finance',
   'per-order-reconcile': 'g-finance',
   reconciliation: 'g-finance', 'refill-records': 'g-finance', 'recon-diagnostics': 'g-finance', 'prepay-ledger': 'g-finance',
@@ -252,6 +253,7 @@ export default function App() {
       key: 'g-finance',
       label: '财务',
       children: [
+        ...(user?.role === 'admin' ? [{ key: 'unified-finance', label: <Link to="/unified-finance">统一财务核对（并行）</Link> }] : []),
         { key: 'assets-cashflow', label: <Link to="/assets-cashflow">资产 &amp; 流水</Link> },
         { key: 'alipay', label: <Link to="/alipay">支付宝流水</Link> },
         { key: 'account-balances', label: <Link to="/account-balances">账户余额</Link> },
@@ -497,6 +499,7 @@ export default function App() {
             <Route path="/marketing" element={<MarketingPage />} />
             <Route path="/exceptions" element={<ExceptionsPage />} />
             <Route path="/reports" element={<ReportsPage />} />
+            <Route path="/unified-finance" element={<UnifiedFinancePage />} />
             <Route path="/feishu" element={<FeishuSettingsPage />} />
             <Route path="/admin" element={<AdminPage />} />
             <Route path="/ops-tools" element={<OpsToolsPage />} />

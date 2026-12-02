@@ -1,0 +1,40 @@
+"""Approved Feishu physical tables and explicitly owned formula operands."""
+from app.services.unified_finance_feishu import RESULT_FIELDS, field
+
+META=[field('内容/订单'),field('记录编号'),field('批次'),field('月份'),field('订单编号'),field('组件编号'),field('分类'),field('详情')]
+def numeric(*names):
+    return [field(n,2,formatter='0') for n in names]
+
+SPECIAL={
+    'foundation_20':META,
+    'foundation_04':META+numeric('原收入分'),
+    'foundation_06':META+numeric('退款分'),
+    'foundation_13':META+[field('覆盖编号')]+numeric('实际分'),
+    'foundation_12':META+numeric('付款分'),
+    'foundation_21':META+numeric('净到账分','实扣费用分','到账已核','扣费已核'),
+    'foundation_14':META+[field('预算编号'),field('事件类型')]+numeric('事件金额分'),
+    'calculation_01':META+[field('你的备注')]+numeric('开始','数量','总数量','总预估分','原预估分','保守分','分子','分母','固定分摊','末月','完结','有预估'),
+    'calculation_02':META,
+    'calculation_03':META,
+    'calculation_04':META,
+    'calculation_05':META+[field('截至日期'),field('账户性质')]+numeric('余额分','可用分','余额已知','可用已知','同日真实现金'),
+    'calculation_06':META+[field('类型')]+numeric('预付已扣','费用已知','实付已知','应收已知','待退已知'),
+    'calculation_07':META+numeric('数量','单价分','金额已知'),
+    'calculation_08':META+[field('预算编号')]+numeric('预算分','已发放分','退回分','预留分'),
+    'calculation_09':META,
+}
+MONTH_FIELDS=[field('月份'),field('收入',2,formatter='0.00'),field('订单成本',2,formatter='0.00'),
+    field('期间费用',2,formatter='0.00'),field('房租',2,formatter='0.00'),field('利润',2,formatter='0.00'),
+    field('你的备注'),field('记录编号'),field('批次'),field('详情')]
+
+def physical_specs(catalog):
+    result=[]
+    for spec in catalog['tables']+catalog['support_tables']:
+        key=spec['table_key']
+        fields=SPECIAL.get(key,MONTH_FIELDS if spec.get('dataset')=='months' else RESULT_FIELDS)
+        result.append({'key':key,'name':spec['name'],'base_key':spec['base_key'],'fields':fields,
+                       'previous_names':list(spec.get('previous_names',[]))})
+    # One clear entry page for each result grouping; compute/control stay central.
+    for key in ['finance_results','business_sources','tools_status']:
+        result.append({'key':key+'_directory','name':'00 页面目录与当前版本','base_key':key,'fields':RESULT_FIELDS})
+    return result

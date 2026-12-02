@@ -70,6 +70,7 @@ _API_PERM_RULES: dict[str, Optional[str]] = {
     "/api/exports": None,          # 各页「导出」按钮共用, 页面本身已被前端守卫
     # --- 管理员专属 ---
     "/api/admin": ADMIN_ONLY,
+    "/api/unified-finance": ADMIN_ONLY,
     "/api/approvals": ADMIN_ONLY,
     "/api/scheduler": ADMIN_ONLY,
     "/api/logs": ADMIN_ONLY,

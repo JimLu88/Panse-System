@@ -1,0 +1,17 @@
+.uf-page { max-width: 1540px; margin: 0 auto; padding: 8px 0 24px; }
+.uf-page-heading, .uf-result-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+.uf-page-heading { margin-bottom: 20px; }
+.uf-full-width { width: 100%; }
+.uf-alert { margin-bottom: 16px; }
+.uf-batch-card { margin-bottom: 16px; background: #f7faff; border-color: #dce8f8; }
+.uf-version-line { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 12px 0 8px; color: #64748b; font-size: 12px; overflow-wrap: anywhere; }
+.uf-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 16px 0; }
+.uf-stat-number { margin-top: 8px; font-size: 23px; font-weight: 650; color: #243b53; font-variant-numeric: tabular-nums; }
+.uf-note-cell { display: flex; align-items: flex-start; gap: 6px; min-width: 185px; }
+.uf-note-cell textarea { font-size: 13px; }
+.uf-detail-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.uf-page .ant-table-cell { overflow-wrap: anywhere; }
+.uf-page label { display: inline-flex; align-items: center; gap: 8px; }
+.uf-page .ant-tabs-nav { margin-bottom: 20px; }
+@media (max-width: 900px) { .uf-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .uf-stat-number { font-size: 20px; } }
+@media (max-width: 600px) { .uf-page { padding: 4px 0 20px; } .uf-page-heading { align-items: flex-start; } .uf-version-line { gap: 6px; flex-direction: column; } .uf-summary-grid { gap: 8px; } }
