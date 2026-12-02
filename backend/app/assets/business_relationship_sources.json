@@ -157,7 +157,7 @@
     "backend/app/api/gallery_curation.py": "9fde6b43eae1489dae16209f0f1a8d17673db8b0bcfa9870fbe0b440f6cf1037",
     "backend/app/api/cs_integration.py": "03331f9253a9dac0cd7f1ec1331b1a5c6f0f9cf30b51f8cb3db385378b034ba4",
     "backend/app/models/gallery_annotation.py": "19817af814fff2399476a9c8c744518e9516316b9de986a393c675f65cd12242",
-    "backend/app/services/gallery_curation.py": "d5df19b773390506a32a2473c2b5e2eeff4c5195163edf2fefafa6a63224961e",
+    "backend/app/services/gallery_curation.py": "3006de9b1070563a59b7308e9c80e6d78fa9a64c13106a7f9761618a842397e1",
     "backend/app/main.py": "61412b7f3b361956c6c7745405d3d0c4c9b12a90524f7399281f6f69afadaa4c"
   },
   "scoped_review_20261116": {

@@ -67,6 +67,16 @@ def test_exact_product_and_suggestions_not_approved(data):
     with pytest.raises(HTTPException): service.save(db, value(root, path.replace(CODE, OTHER).replace('测试柜','同编号')), 'test')
 
 
+@pytest.mark.parametrize('material', ['桦木', '海洋板'])
+def test_material_tags_survive_save_export_and_are_offered_by_editor(data, material):
+    from app.api.gallery_curation import options
+    db, root, path = data
+    service.save(db, value(root, path, materials=[material]), 'test')
+    assert service.approved(db, CODE)[0]['materials'] == [material]
+    assert material in options()['materials']
+    assert service.suggestions(f'{CODE} {material}/整体实拍.jpg')['materials'] == []
+
+
 def test_large_original_can_be_catalogued_but_not_exported(data):
     db, root, path = data
     with (root/path).open('ab') as stream:
