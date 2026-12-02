@@ -4,7 +4,7 @@ from app.database import get_db
 from app.dependencies import get_current_user, require_role
 from app.services import gallery_curation as service
 
-router = APIRouter(prefix='/curation')
+router = APIRouter(prefix='/api/gallery/curation', tags=['gallery-curation'])
 
 
 @router.get('/options')

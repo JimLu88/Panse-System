@@ -31,8 +31,6 @@ from app.database import get_db
 from app.models.product import Product
 
 router = APIRouter(prefix="/api/gallery", tags=["gallery"])
-from app.api.gallery_curation import router as curation_router
-router.include_router(curation_router)
 
 _IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 _CODE_RE = re.compile(r"^(P[A-Z]{0,3}\d{8,})")   # 文件夹名开头的产品编码

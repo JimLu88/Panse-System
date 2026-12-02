@@ -134,14 +134,20 @@ def test_api_auth_and_read_write(data):
     app.include_router(router)
     app.dependency_overrides[get_db] = lambda: db
     client = TestClient(app)
-    assert client.get('/curation/images', params={'product_code': CODE}).status_code == 401
+    assert client.get('/api/gallery/curation/images', params={'product_code': CODE}).status_code == 401
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(username='test', role='operator')
     body = value(root, path).model_dump()
-    assert client.put('/curation/image', json=body).status_code == 200
-    assert client.get('/curation/approved', params={'product_code': CODE}).json()['items'][0]['rating'] == 4
-    assert client.put('/curation/image', json=body).status_code == 409
+    assert client.put('/api/gallery/curation/image', json=body).status_code == 200
+    assert client.get('/api/gallery/curation/approved', params={'product_code': CODE}).json()['items'][0]['rating'] == 4
+    assert client.put('/api/gallery/curation/image', json=body).status_code == 409
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(username='viewer', role='viewer')
-    assert client.put('/curation/image', json=body).status_code == 403
+    assert client.put('/api/gallery/curation/image', json=body).status_code == 403
+
+
+def test_real_app_mounts_all_curation_routes():
+    from app.main import app
+    paths=app.openapi()['paths']
+    assert all('/api/gallery/curation/'+suffix in paths for suffix in ['images','image','options','approved','coverage'])
 
 
 def test_invalid_image_cannot_be_approved_for_sending(data):
