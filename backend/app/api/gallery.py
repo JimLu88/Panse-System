@@ -31,6 +31,8 @@ from app.database import get_db
 from app.models.product import Product
 
 router = APIRouter(prefix="/api/gallery", tags=["gallery"])
+from app.api.gallery_curation import router as curation_router
+router.include_router(curation_router)
 
 _IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 _CODE_RE = re.compile(r"^(P[A-Z]{0,3}\d{8,})")   # 文件夹名开头的产品编码
@@ -168,7 +170,7 @@ def _validated_group_name(group: str) -> str:
 
 
 @router.post("/move")
-def move_images(payload: MoveImagesRequest):
+def move_images(payload: MoveImagesRequest, db: Session = Depends(get_db)):
     """在当前产品图库内批量移动图片，不覆盖目标文件夹中的同名图片。"""
     folder_name = payload.folder.strip()
     if not folder_name:
@@ -244,6 +246,11 @@ def move_images(payload: MoveImagesRequest):
         dst_rel = str(dst.relative_to(gallery_root)).replace("\\", "/")
         moved.append({"from": src_rel, "to": dst_rel})
 
+    # Metadata follows successful moves only. A crash before this step leaves
+    # old paths unavailable rather than applying a rating to another picture.
+    if isinstance(db, Session) and moved:
+        from app.services.gallery_curation import relocate
+        relocate(db, moved)
     return {
         "ok": not failed,
         "folder": folder_name,

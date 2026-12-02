@@ -12,6 +12,7 @@ import {
 import { ExpandOutlined, FolderOpenOutlined, UploadOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/base';
+import GalleryCuration from './GalleryCuration';
 import {
   formatUploadBytes,
   galleryGroupNameError,
@@ -164,6 +165,7 @@ export default function GalleryModal({ productCode, onClose }: {
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [moveGroup, setMoveGroup] = useState('');
   const [moving, setMoving] = useState(false);
+  const [curating, setCurating] = useState(false);
   const queryClient = useQueryClient();
 
   const { data: folders, isLoading: loadingFolders } = useQuery({
@@ -470,11 +472,13 @@ export default function GalleryModal({ productCode, onClose }: {
   return (
     <Modal
       open={!!productCode}
-      onCancel={() => { setFolder(undefined); finishOrganizing(); onClose(); }}
+      onCancel={() => { if (curating) return; setFolder(undefined); finishOrganizing(); onClose(); }}
       footer={null}
       width={980}
       title={`产品图库 — ${productCode ?? ''}`}
     >
+      <Button size="small" style={{ marginBottom: 12 }} onClick={() => setCurating(true)}>图片标注与评分</Button>
+      {curating && productCode && <GalleryCuration key={productCode} productCode={productCode} onClose={() => setCurating(false)} />}
       {loadingFolders && <Spin />}
       {folders && folders.length === 0 && (
         <Space direction="vertical" style={{ width: '100%' }}>

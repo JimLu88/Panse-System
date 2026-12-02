@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-02.3",
+  "version": "2026-12-02.4",
   "reviewed_at": "2026-12-01T18:27:34.086216+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "bd70c8d878876954ddc7801070f951e52bfa7a987404ef23d602fdbf448afdbb",
+    "backend/app/services/business_relationship_catalog.py": "b1daad4692da05fdbdae868ee7a45b082377df509f4a0f0c8966f6725b504eab",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -152,7 +152,12 @@
     "backend/app/services/expense_flow_match_service.py": "a7089f72980b2c76b6f1dbff53aa0732b3b45f55140a0ffb64fc610de66ff6b0",
     "backend/app/services/verified_parts_cost.py": "4afd8285cad6b82886232941d976b6aef9e1c4a1043917540590631ac311384c",
     "backend/app/api/reports.py": "34d0d5c2aa6546bd87be3d03967262b990eaca902aba49282e0577d9a7d7186e",
-    "backend/app/services/parts_recon_service.py": "10627d9d3e5f2dd87bde2b0e6f44e0250eb016e6d3f05f839446f2b50b428984"
+    "backend/app/services/parts_recon_service.py": "10627d9d3e5f2dd87bde2b0e6f44e0250eb016e6d3f05f839446f2b50b428984",
+    "backend/app/api/gallery.py": "48e2b796f988de1bd94e26af2cb0a9b36865b8714b6175d5afed3f0f7bea9868",
+    "backend/app/api/gallery_curation.py": "6b34c56f169eb92d43e9f5e0c18f4c9ea2fc454e45d8e4cdc6ff38ef9498006c",
+    "backend/app/api/cs_integration.py": "03331f9253a9dac0cd7f1ec1331b1a5c6f0f9cf30b51f8cb3db385378b034ba4",
+    "backend/app/models/gallery_annotation.py": "19817af814fff2399476a9c8c744518e9516316b9de986a393c675f65cd12242",
+    "backend/app/services/gallery_curation.py": "aca3d193e62306adff59fbf0ed9bb8c1f359f60a9a3be3bfbc13f2f4e213fca1"
   },
   "scoped_review_20261116": {
     "paths": [

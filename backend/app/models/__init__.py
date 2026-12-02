@@ -1,4 +1,5 @@
 from app.models.base import Base
+from app.models.gallery_annotation import GalleryAnnotation
 from app.models.fulfillment_intake import FulfillmentIntake
 from app.models.factory_forward import FactoryForward
 from app.models.material import Material, MaterialPriceHistory  # noqa: F401 - 物料价格历史(版本化)

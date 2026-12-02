@@ -41,6 +41,25 @@ def require_cs_key(
 
 
 # 尺寸文本 → 长/宽/深/高(mm)。size_detail 例: "宽度：1250mm；长度：2100mm；高度950" /
+@router.get('/gallery/{code}')
+def curated_gallery(code: str, _: bool = Depends(require_cs_key), db: Session = Depends(get_db)):
+    """ERP-reviewed metadata only; no customer records, no tagging permission."""
+    from app.services.gallery_curation import approved
+    return {'schema': 'panse.gallery-curation.v1', 'product_code': code, 'items': approved(db, code)}
+
+
+@router.get('/gallery-export')
+def curated_gallery_export(codes: list[str] = Query(max_length=50),
+                           _: bool = Depends(require_cs_key), db: Session = Depends(get_db)):
+    from app.services.gallery_curation import approved
+    if any(not re.fullmatch(r'P[A-Z]{0,3}\d{8,}', code) for code in codes):
+        raise HTTPException(422, '产品编码不正确')
+    products = {code: approved(db, code) for code in dict.fromkeys(codes)}
+    if sum(len(items) for items in products.values()) > 2000:
+        raise HTTPException(422, '图片数量过多，请按更小批次同步')
+    return {'schema': 'panse.gallery-curation.v1', 'products': products}
+
+
 # "长度：450mm\n深度：400mm\n高度：450mm"。无法解析(如"暂无")返回 {}。
 _DIM_KEYS = [("length", ["长度", "长"]), ("width", ["宽度", "宽"]),
              ("depth", ["深度", "深"]), ("height", ["高度", "高"])]

@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-12-02.3'
+VERSION = '2026-12-02.4'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -27,6 +27,11 @@ def node(id, label, domain, field, path, anchor='', note=''):
 
 
 NODES = [
+    node('product.gallery_annotations','ERP图片标注与星级','product','GalleryAnnotation.path/product_code/revision/payload/sha256','models/gallery_annotation.py','class GalleryAnnotation','独立图库元数据；不改产品材质、价格和原图。图片变化重新审核，版本号阻止并发覆盖。'),
+    node('product.gallery_curation','图片审核保存','product','purposes/parts/materials/rating/reviewed/external_use','services/gallery_curation.py','def save','产品编码精确隔离；买家秀确认真实客户来源和使用许可；建议标签不自动批准。'),
+    node('product.gallery_editor','图库编辑接口','product','图库二级标注评分入口','api/gallery_curation.py','def save_image','只允许登录的管理员和操作员修改；前端分页48张，原图按需预览。'),
+    node('product.gallery_move','图片整理与标注迁移','product','moved_paths / annotation revision','api/gallery.py','def move_images','仅成功移动后迁移元数据；同名不覆盖；异常遗留旧路径不可外发。'),
+    node('sync.gallery_export','客服读取已审图库','sync','panse.gallery-curation.v1 / cs_api_key','api/cs_integration.py','def curated_gallery_export','只读已审且可外发图片；精确产品编码；不返回客户聊天、订单或鉴权数据。'),
     node('finance.verified_parts','逐单核实的采购配件','finance','PartPurchase / PricingSkuCosts.rock_slab','services/verified_parts_cost.py','def verified_rock_cost','仅接已审核岩板纸单逐单已付；单一订单、付款证据、精确SKU与数量一致才替换岩板估算，其余配件仍估算。actual_parts混合归集值不是核实凭据。'),
     node('finance.factory_view','工厂账单分项展示','finance','factory_cost_view / factory_goods_cost / cost_goods','services/order_financials.py','def factory_cost_view','木作+配件+打包；无法拆分旧估算单列；物流安装移到独立列只计一次，原始付款与账单不改写。'),
     node('finance.reconcile_export','月报逐单及导出一致','finance','business-months / per-order-reconcile / export-all','api/reports.py','def _build_reconcile_workbook_all','页面与导出共用逐单口径；工厂账单、物流、安装独立相加；85%基数扣除退款，保护历史人工成本。'),
@@ -529,4 +534,10 @@ NODES += [
 EDGES += [
     edge('order.child','order.urgent_deadlines','按有效子单筛选','已付款或生产中且未发货','有导入子单则不回退母单，全额退款才退出','services/fulfillment_deadlines.py','def pending_orders'),
     edge('order.urgent_deadlines','feishu.urgent_daily','每日09:10同步','启用且ERP提醒群已配置','日期和订单组成唯一键；未知新增先回读，未知通知不重发','services/urgent_fulfillment_feishu.py','def sync_daily'),
+]
+
+EDGES += [
+    edge('product.gallery_annotations','product.gallery_curation','人工核对并保存','精确产品和新鲜文件指纹','修改版本冲突不覆盖；未核对和客户图未许可不得外发','services/gallery_curation.py','def save'),
+    edge('product.gallery_curation','sync.gallery_export','已审图片只读导出','内容匹配先于星级排序','文件缺失或变化撤出；客服180秒失效缓存不回退旧图','services/gallery_curation.py','def approved'),
+    edge('product.gallery_curation','product.gallery_move','产品内移动','移动成功且目标无旧标注','失败或崩溃不将标注套给其他图片','services/gallery_curation.py','def relocate'),
 ]
