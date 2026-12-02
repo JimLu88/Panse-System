@@ -49,6 +49,14 @@ def test_save_readback_and_revision_conflict(data):
     with pytest.raises(HTTPException): service.save(db, value(root, path, revision=1), 'test')
 
 
+@pytest.mark.parametrize('part',['椅腿','靠背','坐面','扶手'])
+def test_chair_parts_are_saved_and_exported_without_changing_other_parts(data,part):
+    db,root,path=data
+    result=service.save(db,value(root,path,parts=[part],purposes=['部位细节']), 'test')
+    assert result['parts']==[part]
+    assert service.approved(db,CODE)[0]['parts']==[part]
+
+
 def test_exact_product_and_suggestions_not_approved(data):
     db, root, path = data
     result = service.list_images(db, CODE)
