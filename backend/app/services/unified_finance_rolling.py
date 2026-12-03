@@ -382,9 +382,9 @@ class RollingShadowFeishu(ShadowFeishu):
         t=self.state['tables'][key]
         return f'https://my.feishu.cn/base/{t["app_token"]}?table={t["table_id"]}&view={view["view_id"]}'
 
-    def fixed_view(self, key, batch_id, *, visible_fields=None,year=None,view_name='当前核对'):
+    def fixed_view(self, key, batch_id, *, visible_fields=None,year=None,view_name='当前核对',field_metadata=None):
         """One current view per table; immutable historical batches stay in ERP."""
-        fields = self.fields(key)
+        fields = self.fields(key) if field_metadata is None else field_metadata
         view=self.named_view(key,view_name)
         expected=[{
             'field_id': fields['批次']['field_id'], 'operator': 'is',
@@ -424,9 +424,9 @@ class RollingShadowFeishu(ShadowFeishu):
         t = self.state['tables'][key]
         return f'https://my.feishu.cn/base/{t["app_token"]}?table={t["table_id"]}&view={view["view_id"]}'
 
-    def retained_notes_view(self,key,*,visible_fields):
+    def retained_notes_view(self,key,*,visible_fields,field_metadata=None):
         """A separate discoverable view for notes on rows no longer current."""
-        fields=self.fields(key)
+        fields=self.fields(key) if field_metadata is None else field_metadata
         if '你的备注' not in fields:
             return None
         view=self.named_view(key,'全部留存备注')

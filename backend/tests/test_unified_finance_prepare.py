@@ -122,7 +122,7 @@ def test_prepare_cache_cannot_hide_execution_or_final_projection_edits(stage,err
     target=next(key for key,rows in wanted.items() if rows)
     def readback(client,key,rows,batch_id):
         reads[key]+=1
-        if stage in ('final_input','final_result') and key==target and reads[key]==2:
+        if stage in ('final_input','final_result') and key==target and reads[key]==(2 if stage=='final_input' else 1):
             row=client.rows[key][0]['fields']
             name=next(n for n in row if n not in ('记录编号','批次','你的备注') and isinstance(row[n],str))
             row[name]='concurrent edit'
@@ -131,3 +131,50 @@ def test_prepare_cache_cannot_hide_execution_or_final_projection_edits(stage,err
     with pytest.raises(ValueError,match=error):
         adapter.execute(snapshot=source,result=result,batch=batch,state={},checkpoint=lambda state:None)
     assert any(count>1 for count in client.reads.values())
+
+
+@pytest.mark.parametrize('edit,error',[
+    ('text','external_value_readback_mismatch'),
+    ('extra_row','external_row_set_mismatch'),
+    ('amount','external_amount_readback_mismatch'),
+])
+def test_final_barrier_detects_early_result_edits_after_last_projection_write(edit,error):
+    client,adapter,source,result,batch,plan=planned()
+    plan['calc'].verify=lambda *args,**kwargs:{'state':'passed','checked_fields':1,'difference_count':0}
+    target='reports_monthly' if edit=='amount' else next(k for k,v in plan['sealed'].items() if v)
+    final_key=list(plan['sealed'])[-1]
+    assert target!=final_key
+    append=client.append_records
+    def write(key,rows):
+        append(key,rows)
+        if key!=final_key:return
+        record=client.rows[target][0];fields=record['fields']
+        if edit=='extra_row':
+            extra=deepcopy(record);extra['record_id']='foreign'
+            extra['fields']['记录编号']=str(batch.id)+':unexpected'
+            client.rows[target].append(extra)
+        elif edit=='amount':
+            field=next(k for k,v in fields.items() if type(v) in (int,float))
+            fields[field]+=1
+        else:
+            field=next(k for k,v in fields.items() if isinstance(v,str) and k not in ('记录编号','批次','你的备注'))
+            fields[field]='edited after later tables'
+    client.append_records=write
+    with pytest.raises(ValueError,match=error):
+        adapter.execute(snapshot=source,result=result,batch=batch,state={},checkpoint=lambda state:None)
+    assert 'verified_navigation_candidate' not in client.state
+
+
+def test_all_sealed_rows_are_read_once_only_after_all_projections_exist():
+    client,adapter,source,result,batch,plan=planned()
+    plan['calc'].verify=lambda *args,**kwargs:{'state':'passed','checked_fields':1,'difference_count':0}
+    reads=Counter();readback=adapter._readback
+    def read(reader,key,rows,batch_id):
+        reads[key]+=1
+        if key in plan['sealed']:assert set(plan['sealed'])<=set(client.rows)
+        return readback(reader,key,rows,batch_id)
+    adapter._readback=read
+    proof=adapter.execute(snapshot=source,result=result,batch=batch,state={},checkpoint=lambda state:None)
+    assert proof['state']=='passed'
+    assert all(reads[k]==1 for k in plan['sealed'])
+    assert all(reads[k]==2 for k in plan['inputs'])

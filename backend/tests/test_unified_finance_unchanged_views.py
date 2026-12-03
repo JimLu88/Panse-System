@@ -36,3 +36,13 @@ def test_ignored_patch_cannot_pass_even_after_a_preceding_success(bad):
     client.request=ignored
     with pytest.raises(ValueError,match='current_view_(filter|visibility)_readback_failed'):
         client.fixed_view('monthly',1,year=2026,visible_fields={'月份'})
+
+
+def test_one_fresh_schema_can_serve_same_table_views_but_view_properties_are_still_read():
+    remote=ViewRemote();client=remote.client;fields=client.fields('monthly')
+    client.fields=lambda key:pytest.fail('same-table schema should be reused')
+    client.fixed_view('monthly',1,year=2026,visible_fields={'月份'},field_metadata=fields)
+    view=next(iter(remote.views.values()))
+    view['property']['hidden_fields']=[]
+    client.fixed_view('monthly',1,year=2026,visible_fields={'月份'},field_metadata=fields)
+    assert view['property']['hidden_fields']

@@ -346,19 +346,21 @@ class UnifiedFinanceFeishuAdapter:
                 table,name=identity.split(':',1)
                 if table==key and current.get(name,{}).get('property',{}).get('formula_expression')!=expression:
                     raise ValueError('formula_changed_during_calculation')
-        actual_sealed={};bindings={}
+        bindings={}
         report_year=int(snapshot.get('year') or str((snapshot.get('months') or [snapshot['as_of']])[0])[:4])
         history=result.get('datasets',{}).get('historical_months',result.get('datasets',{}).get('months',[]))
         years=sorted({int(row['month'][:4]) for row in history})
-        def current_view(key,visible,monthly=False):
+        def current_view(key,visible,monthly=False,fields=None):
             visible_batch=client.record_batch_for(key,batch.id) if isinstance(client,RollingShadowFeishu) else batch.id
-            if monthly and '期间' in client.fields(key):
+            fields=client.fields(key) if fields is None else fields
+            metadata={'field_metadata':fields} if isinstance(client,RollingShadowFeishu) else {}
+            if monthly and '期间' in fields:
                 visible=set(visible)|{'期间'};visible.discard('月份')
             if not monthly or not isinstance(client,RollingShadowFeishu):
-                return client.fixed_view(key,visible_batch,visible_fields=visible)
-            url=client.fixed_view(key,visible_batch,visible_fields=visible,year=report_year)
+                return client.fixed_view(key,visible_batch,visible_fields=visible,**metadata)
+            url=client.fixed_view(key,visible_batch,visible_fields=visible,year=report_year,**metadata)
             for value in years:
-                client.fixed_view(key,visible_batch,visible_fields=visible,year=value,view_name=f'{value}年')
+                client.fixed_view(key,visible_batch,visible_fields=visible,year=value,view_name=f'{value}年',**metadata)
             return url
         table_specs={s['table_key']:s for s in plan['catalog']['tables']+plan['catalog'].get('support_tables',[])}
         # Formula and operand tables also get a current-version view/binding.
@@ -368,7 +370,7 @@ class UnifiedFinanceFeishuAdapter:
                 fields=client.fields(physical)
                 visible=({name for name,f in fields.items() if f['type']==2}
                     |calc.visible_formula_names(physical)|{'名称','内容/订单','月份','订单编号','分类'})
-                url=current_view(physical,visible,monthly=key=='calculation_04')
+                url=current_view(physical,visible,monthly=key=='calculation_04',fields=fields)
                 table=client.state['tables'][physical]
                 physical_bindings.append({'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True})
             bindings[key]={**physical_bindings[0],**plan.get('partition_bindings',{}).get(key,{})}
@@ -376,30 +378,29 @@ class UnifiedFinanceFeishuAdapter:
         for key,rows in plan['sealed'].items():
             spec=table_specs.get(key,plan.get('specs_by_key',{}).get(key,{'key':key}))
             append_logical(client,key,rows)
-            actual_sealed[key]=self._readback(client,key,rows,batch.id)
             physical_bindings=[]
             for physical in parts_for(client.state,key):
                 fields=client.fields(physical)
                 visible=set(display_plan(spec,fields)['visible_fields'])
                 if '名称' in fields:
                     visible.add('名称');visible.discard('内容/订单')
-                url=current_view(physical,visible,monthly=spec.get('dataset')=='months')
+                url=current_view(physical,visible,monthly=spec.get('dataset')=='months',fields=fields)
                 table=client.state['tables'][physical]
                 binding={'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True}
                 if isinstance(client,RollingShadowFeishu) and spec.get('allowed_note') and not spec.get('read_only'):
                     owned=client.state.get('rolling',{}).get(physical,{}).get('rows',{})
                     if any(r.get('retired') for r in owned.values()):
-                        binding['retained_notes_url']=client.retained_notes_view(physical,visible_fields=visible)
+                        binding['retained_notes_url']=client.retained_notes_view(physical,visible_fields=visible,field_metadata=fields)
                 physical_bindings.append(binding)
             bindings[key]={**physical_bindings[0],**plan.get('partition_bindings',{}).get(key,{})}
             if len(physical_bindings)>1:bindings[key]['parts']=physical_bindings
-        if digest(actual_sealed)!=plan['contract']['sealed_set_hash']:
-            raise ValueError('sealed_manifest_readback_mismatch')
-        del actual_sealed
+        # Writes already receive exact row acknowledgements. Read every sealed
+        # result once, at the final barrier below, after all projections finish.
+        # An earlier full scan would not replace this late-edit protection.
         # Result projections can take minutes. An editor may change an input or
         # an early result while later tabs are being written. Recheck the whole
         # input/formula/result contract at the end, before publishing any link.
-        final_inputs={k:self._readback(client,k,rows,batch.id) for k,rows in plan['inputs'].items()}
+        final_inputs=read_set(plan['inputs'])
         if digest(final_inputs)!=plan['contract']['input_set_hash']:
             raise ValueError('input_changed_during_projection')
         del final_inputs
