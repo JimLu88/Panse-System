@@ -1,6 +1,6 @@
 {
   "version": "2026-12-03.unified-finance-integrated",
-  "reviewed_at": "2026-12-03T15:35:00+00:00",
+  "reviewed_at": "2026-12-03T16:01:32.683452+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -161,7 +161,7 @@
     "backend/app/main.py": "8a7d11e60c9e65f3fdf2a8c7a6d18231e6d862d4970ab9d0d88e3a80f8efb475",
     "backend/app/services/unified_finance_database.py": "43cdefbc738cbabf0f38208ec3b538b58263c34f751a23791084041c2e78baf8",
     "backend/app/services/unified_finance_engine.py": "cfd5e9231a353f4481c51c6a26f8c4433b99b8286f93568785bd64905c90149f",
-    "backend/app/services/unified_finance_rolling.py": "6c2995f65b5d2e9324ab2103c282f88023ea471282a92b006612711adb52b32e",
+    "backend/app/services/unified_finance_rolling.py": "919939a321dc8cc449f02f189db22fbfce66eb2b496a7e324388303aed753e98",
     "backend/app/services/unified_finance_triggers.py": "4f910c5f861d39025725ffc13c9eb9937c8fdf5d4821d3c3dd2aa133d69771df",
     "backend/app/services/unified_finance_directory.py": "2314d720fbd1c6d5154cdbef47560404842215379873cb5ba06c9a9773b54ba1",
     "backend/app/services/unified_finance_formula_extensions.py": "7084d2b5840fdc4ef40f7b3eb85bf2359be6e03b6103a7c56842b3bed5a19cb4",
@@ -179,7 +179,7 @@
     "backend/app/services/unified_finance_runtime.py": "7583e6635d24a21fcbc5d8f4cfa65c5862a76df3fc34829ee35f3f20f8c64dd6",
     "backend/app/services/unified_finance_price_formulas.py": "43cd1ed87fa29c60e3bacce4020db11830db4193600f9c671901efebbf358b53",
     "backend/app/services/unified_finance_catalog_data.json": "f0932b86517151a03c4d663968869677a7792e9074ff6c1a41010bdaf17ddb5c",
-    "backend/app/services/unified_finance_feishu.py": "0103b175df1de8082be54c607fa60ba48f657e1585d1f720024549c4d9bc6e44",
+    "backend/app/services/unified_finance_feishu.py": "4ad5ab8e70aa9c970d33d8141a24d3668ddbbfed6d2ce9bf71cd37ffee923894",
     "backend/app/services/unified_finance_formulas.py": "5b6ecb0ff48290dac9cacd45df3b0db0d18d9c27d5d5882b3371df0a89b60fe4",
     "backend/app/services/unified_finance_schema.py": "0f4d3bc8da3998b7eab8cc4826b6019841e42b87294c8815253245f73ed3272f",
     "backend/app/services/unified_finance_adapter.py": "7f80ad3a7bbd0a117ca8a3f7bd73b83bf7e71e0d3f2d2c1375caf2748e2b2ba5",

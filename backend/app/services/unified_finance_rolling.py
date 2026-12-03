@@ -288,7 +288,7 @@ class RollingShadowFeishu(ShadowFeishu):
             # fetch the real complete rows. Pending.after stays complete.
             if any(any(name not in current[item['record_id']].get('fields',{}) and value not in (None,'',[])
                        for name,value in item['after'].items()) for item in chunk):
-                current={r['record_id']:r for r in self.records(key)}
+                current={r['record_id']:r for r in self.records_by_ids(key,[item['record_id'] for item in chunk])}
             # Verify every returned field here. The adapter independently
             # rereads the complete table at the end. An unknown request is
             # reconciled from one fresh full read on the next invocation.
@@ -368,17 +368,28 @@ class RollingShadowFeishu(ShadowFeishu):
             props['hidden_fields'] = [f['field_id'] for n, f in fields.items()
                                       if n not in visible_fields and not f.get('is_primary')]
         path = self.table_path(key)+'/views/'+view['view_id']
-        self.request('PATCH', path, json={'property': props})
-        saved = self.request('GET', path)['view'].get('property', {}).get('filter_info', {})
-        conditions = saved.get('conditions', [])
         def normalized(values):
             try:
                 return sorted((c.get('field_id'),c.get('operator'),json.dumps(json.loads(c.get('value','null')),sort_keys=True)) for c in values)
-            except (TypeError,ValueError):
+            except (AttributeError,TypeError,ValueError):
                 return None
-        if (saved.get('conjunction') != 'and' or saved.get('condition_omitted')
-                or normalized(conditions)!=normalized(expected)):
+        def filter_matches(properties):
+            saved=properties.get('filter_info') or {}
+            return (saved.get('conjunction')=='and' and not saved.get('condition_omitted')
+                    and normalized(saved.get('conditions',[]))==normalized(expected))
+        def visibility_matches(properties):
+            return ('hidden_fields' not in props or
+                    sorted(properties.get('hidden_fields') or [])==sorted(props['hidden_fields']))
+        # A fresh read proves an unchanged view already satisfies this version.
+        # Do not PATCH hundreds of identical views on every incremental run.
+        saved=self.request('GET',path)['view'].get('property') or {}
+        if not (filter_matches(saved) and visibility_matches(saved)):
+            self.request('PATCH', path, json={'property': props})
+            saved=self.request('GET',path)['view'].get('property') or {}
+        if not filter_matches(saved):
             raise ValueError('current_view_filter_readback_failed')
+        if not visibility_matches(saved):
+            raise ValueError('current_view_visibility_readback_failed')
         t = self.state['tables'][key]
         return f'https://my.feishu.cn/base/{t["app_token"]}?table={t["table_id"]}&view={view["view_id"]}'
 

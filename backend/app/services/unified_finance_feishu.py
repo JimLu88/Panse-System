@@ -304,6 +304,24 @@ class ShadowFeishu:
             return current
         return self.request('POST',self.table_path(key)+'/fields',json=spec)['field']
 
+    def records_by_ids(self,key,record_ids):
+        """Fresh complete rows for a known write receipt, never an old-row merge."""
+        ids=list(record_ids)
+        if (len(set(ids))!=len(ids) or any(not isinstance(i,str) or not i for i in ids)):
+            raise ValueError('invalid_readback_record_ids')
+        result=[]
+        for offset in range(0,len(ids),100):
+            chunk=ids[offset:offset+100]
+            data=self.request('POST',self.table_path(key)+'/records/batch_get',json={'record_ids':chunk})
+            rows=data.get('records')
+            if (data.get('absent_record_ids') or data.get('forbidden_record_ids')
+                    or not isinstance(rows,list) or len(rows)!=len(chunk)
+                    or any(not isinstance(r,dict) or not isinstance(r.get('fields'),dict) for r in rows)
+                    or {r.get('record_id') for r in rows}!=set(chunk)):
+                raise ValueError('targeted_record_readback_incomplete')
+            result.extend(rows)
+        return result
+
     def records(self,key):
         # Stay on the same dedicated connection pool and timeout policy.
         result=[];token=None;seen_tokens=set();seen_records=set();expected_total=None

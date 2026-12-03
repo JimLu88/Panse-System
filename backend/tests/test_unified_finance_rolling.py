@@ -24,6 +24,8 @@ class Remote:
         self.calls.append((method, path, copy.deepcopy(kwargs)))
         if self.fail_before:
             raise TimeoutError('unknown')
+        if path.endswith('batch_get'):
+            return {'records':[copy.deepcopy(self.rows[i]) for i in kwargs['json']['record_ids'] if i in self.rows]}
         out = []
         for value in kwargs['json']['records']:
             if path.endswith('batch_delete'):
@@ -199,11 +201,13 @@ def test_partial_update_response_requires_actual_complete_read_not_old_field_mer
     actual_request=r.client.request;reads=[]
     r.client.records=lambda key:reads.append(key) or copy.deepcopy(list(r.rows.values()))
     def partial(method,path,**kwargs):
-        actual_request(method,path,**kwargs)
+        result=actual_request(method,path,**kwargs)
+        if path.endswith('batch_get'):return result
         return {'records':copy.deepcopy(kwargs['json']['records'])}
     r.client.request=partial
     r.client.append_records('t',[dict(row(2),详情='完整原件')])
-    assert len(reads)==2 and r.state['rolling']['t']['pending'] is None
+    assert len(reads)==1 and r.state['rolling']['t']['pending'] is None
+    assert r.calls[-1][1].endswith('batch_get')
     assert r.state['rolling']['t']['rows']['one']['batch_id']=='2'
 
 
@@ -211,7 +215,8 @@ def test_partial_response_fallback_finds_concurrent_edit_to_unchanged_money():
     r=Remote();r.client.append_records('t',[dict(row(1),详情='原件')]);r.archives.add('1')
     actual_request=r.client.request
     def partial(method,path,**kwargs):
-        actual_request(method,path,**kwargs)
+        result=actual_request(method,path,**kwargs)
+        if path.endswith('batch_get'):return result
         r.rows['r1']['fields']['金额']=999
         return {'records':copy.deepcopy(kwargs['json']['records'])}
     r.client.request=partial
