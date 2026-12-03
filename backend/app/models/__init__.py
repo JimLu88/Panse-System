@@ -181,3 +181,4 @@ __all__ = [
     "ProcurementInquiry",
     "ProcurementMessage",
 ]
+from app.models.temporary_campaign import TemporaryCampaignVersion, TemporaryCampaignExecution
