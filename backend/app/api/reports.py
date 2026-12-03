@@ -412,6 +412,7 @@ def operating_analysis(
         {"name": "额外售后(退款外)", "amount": _dec(s["aftersales"]), "pct": _pct(s["aftersales"])},
         {"name": "推广费", "amount": _dec(s["promo"]), "pct": _pct(s["promo"])},
         {"name": "人员外包", "amount": _dec(s["outsourcing"]), "pct": _pct(s["outsourcing"])},
+        {"name": "日常费用", "amount": _dec(s["operating_expenses"]), "pct": _pct(s["operating_expenses"])},
         {"name": "固定成本(房租等)", "amount": _dec(s["fixed"]), "pct": _pct(s["fixed"])},
         {"name": "补单(刷单)成本", "amount": _dec(s["refill"]["total"]), "pct": _pct(s["refill"]["total"])},
     ]
@@ -690,6 +691,8 @@ def _business_month(db: Session, year: int, month: int) -> dict:
         "aftersales_rate": aftersales_rate,
         "outsourcing_expense": round(outsourcing, 2),
         "outsourcing_estimated": outsourcing_estimated,          # 5月起按¥10000/月预估
+        "operating_expense": float(s["operating_expenses"]),
+        "operating_expense_items": s["operating_expense_items"],
         "fixed_costs": round(fixed_costs, 2),                    # 固定成本/管理费用 (房租等)
         "refill_cost": round(refill_cost, 2),                    # 补单(刷单)纯成本
         "total_expense": round(total_expense, 2),
@@ -778,6 +781,8 @@ def business_monthly_table(
         "outsourcing_expense": _sum("outsourcing_expense"),
         "outsourcing_estimated": _any("outsourcing_estimated"),
         "fixed_costs": _sum("fixed_costs"),
+        "operating_expense": _sum("operating_expense"),
+        "operating_expense_items": [i for r in rows for i in r["operating_expense_items"]],
         "refill_cost": _sum("refill_cost"),
         "total_expense": total_exp,
         "net_profit": total_net,
@@ -916,7 +921,9 @@ def per_order_reconcile(
     rc = _ofin.refill_cost(db, start, end, coef)                  # 补单=刷单 纯成本 (本金回流非收入)
     refill_c = float(rc["total"])
     # 本月真实净利 = 行净利合计 − 推广 − 人员 − 固定成本 − 补单成本(刷单是纯支出)
-    period_net = sums["net_profit"] - promo - outsourcing - fixed_costs - refill_c
+    from app.services import recognized_expense_service
+    operating = recognized_expense_service.summary(db, start, end)
+    period_net = sums["net_profit"] - promo - outsourcing - fixed_costs - refill_c - float(operating["total"])
 
     # 问题单高亮: 亏损 / 支付宝未覆盖 (用推演是常态——未对账, 单列标蓝, 不算问题, 否则会全是问题)
     problem_count = sum(1 for r in rows if r["is_loss"] or not r["alipay_covered"])
@@ -942,6 +949,8 @@ def per_order_reconcile(
             "outsourcing_estimated": os_est,
             "fixed_costs": round(fixed_costs, 2),
             "fixed_cost_items": _ofin.fixed_cost_items(db),
+            "operating_expense": float(operating["total"]),
+            "operating_expense_items": operating["items"],
             "refill_count": rc["count"],
             "refill_gmv": float(rc["gmv"]),         # 刷单流水(本金, 来回滚抵销)
             "refill_cost": refill_c,                # 补单成本 = 平台扣点+税+运费+佣金
@@ -1068,7 +1077,7 @@ def per_order_reconcile_export(
     fr = ws.max_row + 2
     line = (f"行净利合计 ¥{st['net_profit']:,.0f}   − 推广费 ¥{st['promo_expense']:,.0f}   "
             f"− 人员成本 ¥{st['outsourcing_expense']:,.0f}   − 固定成本 ¥{st['fixed_costs']:,.0f}   "
-            f"− 补单成本 ¥{st['refill_cost']:,.0f}   =   本月真实净利 ¥{st['period_net_profit']:,.0f} "
+            f"− 补单成本 ¥{st['refill_cost']:,.0f}   − 日常费用 ¥{st['operating_expense']:,.0f}   =   本月真实净利 ¥{st['period_net_profit']:,.0f} "
             f"({st['period_net_margin']}%)")
     fc = ws.cell(fr, 1, line)
     fc.font = Font(bold=True, size=11, color=GREEN if st["period_net_profit"] >= 0 else RED)
@@ -1206,13 +1215,14 @@ def _build_reconcile_workbook_all(db: Session, months: list[tuple[int, int]]):
         st = data["subtotal"]   # 本月真实净利 = 行净利合计 − 推广 − 人员 − 固定 − 补单 (公式)
         fr2 = sr + 2
         items = [("推广费", st["promo_expense"]), ("人员外包", st["outsourcing_expense"]),
-                 ("固定成本", st["fixed_costs"]), ("补单成本", st["refill_cost"])]
-        ws.cell(fr2, 1, "本月真实净利 = 行净利合计 − 推广 − 人员 − 固定 − 补单 :").font = Font(bold=True, size=10)
+                 ("固定成本", st["fixed_costs"]), ("补单成本", st["refill_cost"]),
+                 ("日常费用", st["operating_expense"])]
+        ws.cell(fr2, 1, "本月真实净利 = 行净利合计 − 推广 − 人员 − 固定 − 补单 − 日常费用 :").font = Font(bold=True, size=10)
         for i, (name, val) in enumerate(items, 1):
             ws.cell(fr2 + i, 1, name)
             ws.cell(fr2 + i, 2, float(val)).number_format = MONEY
-        ws.cell(fr2 + 5, 1, "本月真实净利").font = Font(bold=True, size=11)
-        rn = ws.cell(fr2 + 5, 2, f"=Q{sr}-B{fr2 + 1}-B{fr2 + 2}-B{fr2 + 3}-B{fr2 + 4}")
+        ws.cell(fr2 + len(items) + 1, 1, "本月真实净利").font = Font(bold=True, size=11)
+        rn = ws.cell(fr2 + len(items) + 1, 2, f"=Q{sr}-SUM(B{fr2 + 1}:B{fr2 + len(items)})")
         rn.number_format, rn.font = MONEY, Font(bold=True, size=11, color=GREEN)
 
     if not any_sheet:

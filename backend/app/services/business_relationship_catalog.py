@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-12-03.unified-finance'
+VERSION = '2026-12-03.unified-finance-integrated'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -27,6 +27,10 @@ def node(id, label, domain, field, path, anchor='', note=''):
 
 
 NODES = [
+    node('campaign.temporary','按日期临时活动调价','campaign','TemporaryCampaignVersion / TemporaryCampaignExecution','services/temporary_campaign_service.py','def prepare','追加独立版本；原ERP价格和订单不写回；实际报名价、官方规则、精确SKU与下架状态校验；缺证据保留问题。'),
+    node('campaign.temporary_api','临时调价管理入口','campaign','versions / executions / discount-at','api/temporary_campaigns.py','router =','读取沿用pricing权限；财务和写入限admin；只记录和生成，不执行淘宝操作。'),
+    node('finance.dated_coupon','日期限定消费券承担','finance','coupon_policy / fee_coverage / OrderSettlement','services/dated_coupon_cost.py','def breakdown','原订单日期选政策；结算单一来源不叠加镜像；实际扣回减返还；未核齐保留预估，核齐凭据绑定账单指纹。'),
+
     node('product.gallery_annotations','ERP图片标注与星级','product','GalleryAnnotation.path/product_code/revision/payload/sha256','models/gallery_annotation.py','class GalleryAnnotation','独立图库元数据；不改产品材质、价格和原图。图片变化重新审核，版本号阻止并发覆盖。'),
     node('product.gallery_curation','图片审核保存','product','purposes/parts/materials/rating/reviewed/external_use','services/gallery_curation.py','def save','产品编码精确隔离；材质可区分桦木、榉木与海洋板；大原图可仅标注；说明图仅内部整理；外发保持格式/大小及客户授权校验；建议标签不自动批准。'),
     node('product.gallery_editor','图库编辑接口','product','图库二级标注评分入口','api/gallery_curation.py','def save_image','只允许登录的管理员和操作员修改；前端分页48张，原图按需预览。'),
@@ -183,6 +187,11 @@ def edge(a, b, action, condition, check, path, anchor='', kind='data', evidence=
 
 
 EDGES = [
+    edge('price.current','campaign.temporary','冻结当次ERP目标','精确商品SKU与本场日期','除0.90向上取整到分；不写长期价格、成本','services/temporary_campaign_service.py','def prepare'),
+    edge('campaign.temporary_api','campaign.temporary','留版重算和执行回执','管理员保存且旧版本一致','成功才按实际时间生效；到期按当前正常ERP目标生成；保留历史','services/temporary_campaign_service.py','def discount_at'),
+    edge('finance.agg_settlement','finance.dated_coupon','真实费用及退款关联原单','有原订单号与流水号','不把未到账货款当费用；不按8%丢弃实费；变更后核齐失效','services/dated_coupon_cost.py','def load_evidence'),
+    edge('finance.dated_coupon','finance.profit','指定日期替换平台费口径','仅淘宝天猫日期规则命中','已有确认总额不重扣；规则外恢复旧算法；预估和实费分别显示','services/order_financials.py','def platform_deduction'),
+
     edge('finance.mixed_purpose','finance.flow_review','用途不明逐笔登记待核','主力号待核标签且未被人工关闭','保留原金额；异常不代表新增费用或已完成核销','services/smart_matching_service.py','def run'),
     edge('finance.mixed_purpose','finance.expense_owner','按用途进入原费用归属','原备注与精确账户可核对','退款易是软件；多个同额候选不猜最近；已引用付款不重复配','services/alipay_flow_router_service.py','def _match_flow'),
     edge('automation.agent','order.history_daily','每日普通拉单后补历史','正常三报表独立收口后','历史失败不影响当天新单；共享浏览器任务互斥','services/agent_ingest_service.py','def _orchestrate_locked'),
@@ -621,3 +630,11 @@ EDGES += [
 FLOWS += [{'id':'unified_finance','name':'统一财务并行核对','steps':[
     'finance.unified_source','finance.unified_price','finance.unified_inventory','finance.unified_engine','finance.unified_formula',
     'finance.unified_adapter','finance.unified_store','finance.unified_cases','finance.unified_period','finance.unified_api']}]
+
+NODES += [node('finance.recognized_period','已核实日常费用','finance',
+    'DailyOperation.expense_type / record_date / alipay_flow_no',
+    'services/recognized_expense_service.py','def summary',
+    '只计已核实期间费用；原始流水和分类不直接计成本。房租、工资、税费及已有订单成本只核销，流水查重。')]
+EDGES += [edge('finance.recognized_period','finance.profit','日常费用进入统一利润',
+    '已核实、明确日期、唯一原交易身份','月报/经营状况/逐单导出只扣一次；退款按负数冲抵，跨月保留原记录',
+    'services/order_financials.py','def accounting_summary')]

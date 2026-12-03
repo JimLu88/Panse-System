@@ -151,6 +151,8 @@ def load_coefficients(db: Session) -> dict:
         _nv = _d(_sv) if _sv else Decimal("0")
         if _nv > 0:
             _SAMPLE_CFG[_ck] = _nv
+    from app.services.dated_coupon_cost import load_context
+    out['dated_coupon_context'] = load_context(db)
     return out
 
 
@@ -612,6 +614,10 @@ def platform_deduction(o: Order, coef: dict) -> Decimal:
     护栏(2026-06-20): 分期购/部分到账单 实收 远小于 实付, 直接取 实付−实收 会把"未到账分期款"
     误当平台费(实测 5117408713503179541 分期被算成实付58%的扣点, 单笔虚增费用¥3698)。
     故 实付−实收 超过合理扣点上限(实付×8%, 正常平台扣点仅2-4%)时, 判为部分到账, 改用率算法。"""
+    if coef.get('dated_coupon_context'):
+        from app.services.dated_coupon_cost import breakdown, window_for
+        if window_for(o, coef['dated_coupon_context']):
+            return breakdown(o, coef, coef['dated_coupon_context'])['total']
     state = getattr(o, "platform_field_state", None) or {}
     if state.get("platform_fee_basis") == "confirmed_amount" and o.platform_fee is not None:
         return _d(o.platform_fee)
@@ -876,10 +882,12 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
             PromotionFlow.transaction_date >= start, PromotionFlow.transaction_date <= end)
     ).scalar() or 0)
     outsourcing, os_est = outsourcing_for_range(db, start, end, coef)
-    fixed = fixed_costs_monthly(db)
+    fixed = fixed_costs_monthly(db) * sum(1 for _ in _iter_months(start, end))
+    from app.services import recognized_expense_service
+    operating = recognized_expense_service.summary(db, start, end)
     rc = refill_cost(db, start, end, coef)
     order_cost = goods + freight + install + platform + tax + aftersales
-    period_cost = promo + outsourcing + fixed + rc["total"]
+    period_cost = promo + outsourcing + fixed + rc["total"] + operating["total"]
     net = revenue - order_cost - period_cost
     return {
         "count": sum(sales_analytics.is_settled_sale(o) for o in orders),
@@ -891,6 +899,7 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
         "tax": tax, "aftersales": aftersales, "aftersales_count": as_count, "order_cost": order_cost,
         "promo": promo, "outsourcing": outsourcing, "outsourcing_estimated": os_est,
         "fixed": fixed, "refill": rc, "period_cost": period_cost,
+        "operating_expenses": operating["total"], "operating_expense_items": operating["items"],
         "total_cost": order_cost + period_cost, "net": net,
         "net_margin": (net / revenue * 100) if revenue else Decimal("0"),
         "coef": coef,

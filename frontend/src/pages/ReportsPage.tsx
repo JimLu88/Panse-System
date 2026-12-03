@@ -7,6 +7,7 @@ import {
   DatePicker,
   Empty,
   Progress,
+  Popover,
   Row,
   Segmented,
   Select,
@@ -591,6 +592,17 @@ function BusinessMonthlyTab() {
           title: <Tooltip title="补单=刷单的纯成本(平台扣点+税+佣金), 本金来回滚不算收入">补单成本</Tooltip>,
           dataIndex: 'refill_cost', width: 85, render: fmtY,
         },
+        {
+          title: '日常费用', dataIndex: 'operating_expense', width: 100,
+          render: (v: number, r: BusinessMonthRow) => <Popover trigger="click" title="已入账日常费用"
+            content={<div style={{ maxHeight: 350, maxWidth: 620, overflow: 'auto' }}>
+              {(r.operating_expense_items || []).map(i => <div key={i.id} style={{ marginBottom: 8 }}>
+                <div>{i.date} · {i.category} · {fmtY(i.amount)}</div>
+                <div>{i.item}</div>
+                <Typography.Text type="secondary">流水：{i.transaction_no}</Typography.Text>
+              </div>)}
+            </div>}><Typography.Link>{fmtY(v || 0)}</Typography.Link></Popover>,
+        },
         { title: '支出合计', dataIndex: 'total_expense', width: 100, render: fmtY },
       ],
     },
@@ -623,6 +635,7 @@ function BusinessMonthlyTab() {
                 {line('税费', r.tax_expense)}
                 {line('人员外包', r.outsourcing_expense)}
                 {line('固定成本', r.fixed_costs)}
+                {line('日常费用', r.operating_expense)}
                 {line('售后赔付', r.aftersales_compensation)}
                 {line('物流费', r.freight_display)}
                 {line('安装上楼', r.install_display)}
@@ -718,6 +731,7 @@ function BusinessMonthlyTab() {
               { label: '税费', value: fmtY(r.tax_expense) },
               { label: '人员外包', value: fmtY(r.outsourcing_expense) },
               { label: '固定成本', value: fmtY(r.fixed_costs) },
+              { label: '日常费用', value: fmtY(r.operating_expense) },
               { label: '补单成本', value: fmtY(r.refill_cost) },
               { label: '补单', value: `${fmt(r.refill_order_count)} 笔 · ${pct(r.refill_order_ratio)}` },
               { label: '支出合计', value: fmtY(r.total_expense) },

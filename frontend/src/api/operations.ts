@@ -238,6 +238,8 @@ export interface BusinessMonthRow {
   aftersales_rate: number;
   outsourcing_expense: number;
   outsourcing_estimated?: boolean;
+  operating_expense?: number;
+  operating_expense_items?: {id: number; date: string; category: string; item: string; amount: number; transaction_no: string}[];
   fixed_costs?: number;               // 固定成本/管理费用 (房租等)
   refill_cost?: number;               // 补单(刷单)成本
   total_expense: number;
@@ -315,6 +317,7 @@ export interface PerOrderSubtotal {
   predicted_wood: number; est_parts: number; est_packaging: number; actual_wood: number; wood_diff: number;
   promo_expense: number; outsourcing_expense: number; outsourcing_estimated: boolean;
   fixed_costs: number; fixed_cost_items: FixedCostItem[];
+  operating_expense: number;
   refill_count: number; refill_gmv: number; refill_cost: number;
   refill_platform: number; refill_tax: number; refill_commission: number;
   period_net_profit: number; period_net_margin: number;

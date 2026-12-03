@@ -447,6 +447,8 @@ app.include_router(web_agent_api.router)
 app.include_router(wechat_callback_api.router)
 app.include_router(npd_api.router)
 app.include_router(factory_settlement_api.router)
+from app.api import temporary_campaigns as temporary_campaigns_api
+app.include_router(temporary_campaigns_api.router)
 app.include_router(campaigns_api.router)
 app.include_router(refill_sync_api.router)
 

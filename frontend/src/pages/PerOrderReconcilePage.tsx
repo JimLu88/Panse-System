@@ -344,6 +344,7 @@ export default function PerOrderReconcilePage() {
             <Tooltip title={`补单=刷单(${st.refill_count}单, 流水¥${st.refill_gmv}本金来回滚抵销不算收入)。纯支出=平台扣点¥${st.refill_platform}+税¥${st.refill_tax}+佣金¥${st.refill_commission}`}>
               <span>− 补单成本(刷单) <Text type="danger">{yuan2(st.refill_cost)}</Text></span>
             </Tooltip>
+            <span>− 日常费用 <Text type="danger">{yuan2(st.operating_expense || 0)}</Text></span>
             <span>=&nbsp; 本月真实净利{' '}
               <Text strong style={{ fontSize: 18, color: st.period_net_profit >= 0 ? '#389e0d' : '#cf1322' }}>
                 {yuan2(st.period_net_profit)}

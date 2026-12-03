@@ -30,6 +30,7 @@ import ProductThumb from '../components/ProductThumb';
 import PricingEditorModal from '../components/PricingEditorModal';
 import PricingDownloadsTab from './PricingDownloadsTab';
 import ActivityAutoFillTab from './ActivityAutoFillTab';
+import TemporaryCampaignPanel from './TemporaryCampaignPanel';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   PricingSku,
@@ -558,7 +559,7 @@ function ProductPricingCard({ group, onEdit }: { group: ProductGroup; onEdit: (s
 export default function PricingPage() {
   const qc = useQueryClient();
   const [q, setQ] = useState('');
-  const [downloadTab, setDownloadTab] = useState<'sheet' | 'downloads' | 'activity'>('sheet');
+  const [downloadTab, setDownloadTab] = useState<'sheet' | 'downloads' | 'activity' | 'temporary'>('sheet');
   const [sizeCategory, setSizeCategory] = useState<string | undefined>(undefined);
   const [category, setCategory] = useState<string | undefined>(undefined);
   const [page, setPage] = useState(1);
@@ -962,12 +963,13 @@ export default function PricingPage() {
       </Modal>
       <Tabs
         activeKey={downloadTab}
-        onChange={(k) => setDownloadTab(k as 'sheet' | 'downloads' | 'activity')}
+        onChange={(k) => setDownloadTab(k as 'sheet' | 'downloads' | 'activity' | 'temporary')}
         items={[{ key: 'sheet', label: '定价总表' }, { key: 'downloads', label: '📥 表格下载' },
-          { key: 'activity', label: '🚀 活动自动填写' }]}
+          { key: 'activity', label: '🚀 活动自动填写' }, {key:'temporary',label:'临时活动调价'}]}
       />
       {downloadTab === 'downloads' && <PricingDownloadsTab />}
       {downloadTab === 'activity' && <ActivityAutoFillTab />}
+      {downloadTab === 'temporary' && <TemporaryCampaignPanel />}
       {downloadTab === 'sheet' && (
       <>
       <Space style={{ justifyContent: 'space-between', width: '100%' }}>
