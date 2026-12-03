@@ -67,3 +67,6 @@ rsync -az --delete /volume1/.../Panse-System/backups/ user@otherhost:/backup/pan
 ```
 
 > 验证异地副本同样要能恢复(走上面流程 A),"有备份"和"能恢复"是两回事。
+# 新并行财务库
+
+PostgreSQL 备份不包含独立的财务 SQLite、备注和检查点。新系统的定时备份与隔离恢复方法见 [统一财务备份](unified-finance-backup-20261203.md)。

@@ -35,6 +35,40 @@ def archive_batch(root, batch_id, payload):
     return {'path': str(target), 'sha256': checksum}
 
 
+def archive_status_record(root, prior, record):
+    """Preserve an operational status even when its financial prepare failed.
+
+    Status rows are explicitly outside sealed finance archives. Never create
+    a fictitious financial archive to permit their next status transition.
+    """
+    fields = {name: record['fields'].get(name) for name in prior['names']}
+    if signature(fields, prior['names'], prior['numeric']) != prior['signature']:
+        raise ValueError('status_history_controlled_value_changed')
+    payload = {'schema': 'unified-finance-status-history.v1', 'table': 'control_04',
+               'ownership': prior, 'fields': fields}
+    checksum = digest(payload)
+    directory = Path(root) / 'status-history'
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (checksum + '.json')
+    if path.exists():
+        if digest(json.loads(path.read_text(encoding='utf-8'))) != checksum:
+            raise ValueError('status_history_changed')
+    else:
+        temporary = path.with_suffix('.tmp')
+        with temporary.open('w', encoding='utf-8') as stream:
+            json.dump(payload, stream, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        if os.name != 'nt':
+            descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+    return {'path': str(path), 'sha256': checksum}
+
+
 def stable_identity(row, identity='记录编号'):
     ident = str(row[identity])
     prefix = str(row.get('批次')) + ':'
@@ -89,9 +123,10 @@ def changed_managed_fields(actual, after):
 
 
 class RollingShadowFeishu(ShadowFeishu):
-    def __init__(self, db, state, checkpoint, *, archive_check):
+    def __init__(self, db, state, checkpoint, *, archive_check, status_archive=None):
         super().__init__(db, state, checkpoint)
         self.archive_check = archive_check
+        self.status_archive = status_archive
         self.state.setdefault('rolling', {})
         self._fields_cache = {}
 
@@ -103,6 +138,12 @@ class RollingShadowFeishu(ShadowFeishu):
             self.checkpoint(self.state, dirty_table=key)
         else:
             self.checkpoint(self.state)
+
+    def _archive_previous(self, key, prior, record):
+        if key == 'control_04' and self.status_archive is not None:
+            self.status_archive(prior, record)
+        else:
+            self.archive_check(prior['batch_id'])
 
     def _adopt(self, key, pending, actual):
         owned = self._owned(key)
@@ -174,7 +215,7 @@ class RollingShadowFeishu(ShadowFeishu):
             ids[row[identity]] = record['record_id']
             if matches(record['fields'], after):
                 continue
-            self.archive_check(prior['batch_id'])
+            self._archive_previous(key, prior, record)
             update.append({'logical_id': logical, 'record_id': record['record_id'],
                            'after': after, 'batch_id': row['批次']})
         # Check before changing any row: do not partly update a table and then
@@ -225,7 +266,7 @@ class RollingShadowFeishu(ShadowFeishu):
             record = by_record.get(prior['record_id'])
             if record is None or signature(record['fields'], prior['names'], prior['numeric']) != prior['signature']:
                 raise ValueError('retired_rolling_record_changed')
-            self.archive_check(prior['batch_id'])
+            self._archive_previous(key, prior, record)
             # There is no conditional delete API: a person could add a note
             # after this read. Retain retired identities in their original
             # batch, even when the note currently looks empty. Current views

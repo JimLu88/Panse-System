@@ -1,0 +1,23 @@
+# Independent service: no database/Feishu credentials and no network access.
+services:
+  finance-backup:
+    image: panse-system-api:latest
+    restart: unless-stopped
+    network_mode: none
+    command: ["python", "-m", "app.cli.unified_finance_backup", "serve"]
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - ./storage/unified-finance-shadow:/state
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.cli.unified_finance_backup", "health"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: '0.5'

@@ -14,7 +14,7 @@ from app.services.unified_finance_schema import physical_specs
 from app.services.unified_finance_directory import (
     DIRECTORY_FIELDS, directory_rows, display_plan, foundation_rows, project_table,
 )
-from app.services.unified_finance_rolling import RollingShadowFeishu, archive_batch
+from app.services.unified_finance_rolling import RollingShadowFeishu, archive_batch, archive_status_record
 from app.services.unified_finance_hash import archive_digest
 from app.services.unified_finance_sharding import (
     parts_for, plan_table, split_rows, append_logical, read_union,
@@ -80,7 +80,8 @@ class UnifiedFinanceFeishuAdapter:
                         raise ValueError('previous_batch_archive_changed')
                     checked.add(str(batch_id))
             checked=set()
-            client=RollingShadowFeishu(self.credential_db,self.persistent_state,save,archive_check=archived)
+            client=RollingShadowFeishu(self.credential_db,self.persistent_state,save,archive_check=archived,
+                status_archive=lambda prior,record:archive_status_record(self.archive_root,prior,record))
             self._clients.append(client)
             return client
         if not state and self.bootstrap:
