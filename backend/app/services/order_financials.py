@@ -882,10 +882,12 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
             PromotionFlow.transaction_date >= start, PromotionFlow.transaction_date <= end)
     ).scalar() or 0)
     outsourcing, os_est = outsourcing_for_range(db, start, end, coef)
-    fixed = fixed_costs_monthly(db)
+    fixed = fixed_costs_monthly(db) * sum(1 for _ in _iter_months(start, end))
+    from app.services import recognized_expense_service
+    operating = recognized_expense_service.summary(db, start, end)
     rc = refill_cost(db, start, end, coef)
     order_cost = goods + freight + install + platform + tax + aftersales
-    period_cost = promo + outsourcing + fixed + rc["total"]
+    period_cost = promo + outsourcing + fixed + rc["total"] + operating["total"]
     net = revenue - order_cost - period_cost
     return {
         "count": sum(sales_analytics.is_settled_sale(o) for o in orders),
@@ -897,6 +899,7 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
         "tax": tax, "aftersales": aftersales, "aftersales_count": as_count, "order_cost": order_cost,
         "promo": promo, "outsourcing": outsourcing, "outsourcing_estimated": os_est,
         "fixed": fixed, "refill": rc, "period_cost": period_cost,
+        "operating_expenses": operating["total"], "operating_expense_items": operating["items"],
         "total_cost": order_cost + period_cost, "net": net,
         "net_margin": (net / revenue * 100) if revenue else Decimal("0"),
         "coef": coef,

@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-12-03.temporary-campaign'
+VERSION = '2026-12-03.recognized-expenses'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -551,3 +551,12 @@ EDGES += [
     edge('product.gallery_curation','sync.gallery_export','已审图片只读导出','内容匹配先于星级排序','文件缺失或变化撤出；客服180秒失效缓存不回退旧图','services/gallery_curation.py','def approved'),
     edge('product.gallery_curation','product.gallery_move','产品内移动','移动成功且目标无旧标注','失败或崩溃不将标注套给其他图片','services/gallery_curation.py','def relocate'),
 ]
+
+
+NODES += [node('finance.recognized_period','已核实日常费用','finance',
+    'DailyOperation.expense_type / record_date / alipay_flow_no',
+    'services/recognized_expense_service.py','def summary',
+    '只计已核实期间费用；原始流水和分类不直接计成本。房租、工资、税费及已有订单成本只核销，流水查重。')]
+EDGES += [edge('finance.recognized_period','finance.profit','日常费用进入统一利润',
+    '已核实、明确日期、唯一原交易身份','月报/经营状况/逐单导出只扣一次；退款按负数冲抵，跨月保留原记录',
+    'services/order_financials.py','def accounting_summary')]

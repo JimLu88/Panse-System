@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-03.temporary-campaign",
+  "version": "2026-12-03.recognized-expenses",
   "reviewed_at": "2026-12-03T11:20:12.020037+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "4ec6440bc8360c8eb214c4919c07c7b3cd87bee82761a41504010ef9b96fb67f",
+    "backend/app/services/business_relationship_catalog.py": "47f573188cbe0a59cf8bf547e102b8ce0da1ff3934cd4006a0ecbb968e86f451",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -80,7 +80,7 @@
     "backend/app/services/order_completeness_incident.py": "a9beafb42609a5a8bf9a5a3ed9bf987adae0ca898fafeb6a3e69c87d62cfd3d6",
     "backend/app/services/order_cost_service.py": "50c8c82536280d2a5d21a79a505cba06b652531620e9598e2e214e2d5f0ae3d7",
     "backend/app/services/order_delivery_completion_service.py": "bb85aa2a8954a336301f39a31e1e689af5aa7f3993c97bfd24f285272c871eee",
-    "backend/app/services/order_financials.py": "0659dfef8c7b8ad2c190dd37e1bd3d7626a83e2ffd95ab310f9890ae9a726344",
+    "backend/app/services/order_financials.py": "08015c64fe1ca19dbfde8fbb856101f268700d8df8c02f4736fd1c729d806f18",
     "backend/app/services/order_line_delivery_service.py": "b3c8ef3f699d4854768562b837ca9b5ce547a2bcfbc8e2759530a565858da79d",
     "backend/app/services/order_purchase_facts.py": "f0420fc5a60e22f365924755c8c74ff77df0b84bd37a06fff3ea9b254de44ae3",
     "backend/app/services/order_sheet_archive_service.py": "fb95e0ac4eb466b2774af99eb6dcc624eebd889a6931bf5a6ecad8d88410fd90",
@@ -151,7 +151,7 @@
     "backend/app/services/mixed_account_classification.py": "b4e0efbf864b34d2e70a2c7fac27a3313c148a9aaa36b29819a7aeff5aca3dac",
     "backend/app/services/expense_flow_match_service.py": "a7089f72980b2c76b6f1dbff53aa0732b3b45f55140a0ffb64fc610de66ff6b0",
     "backend/app/services/verified_parts_cost.py": "4afd8285cad6b82886232941d976b6aef9e1c4a1043917540590631ac311384c",
-    "backend/app/api/reports.py": "34d0d5c2aa6546bd87be3d03967262b990eaca902aba49282e0577d9a7d7186e",
+    "backend/app/api/reports.py": "96eb054c322963eeafd63269a0dbd796038a46448fc776717ccd895fa3cbb09a",
     "backend/app/services/parts_recon_service.py": "10627d9d3e5f2dd87bde2b0e6f44e0250eb016e6d3f05f839446f2b50b428984",
     "backend/app/api/gallery.py": "70a7da3800a97bc5e86dce267666b86fcdd3acaca9d5324878af7a42b269c899",
     "backend/app/api/gallery_curation.py": "9fde6b43eae1489dae16209f0f1a8d17673db8b0bcfa9870fbe0b440f6cf1037",
@@ -161,7 +161,8 @@
     "backend/app/main.py": "d5c8c9ea548e69b01cd3e817485945266e198ab07db865a9e6b4462ba719ab77",
     "backend/app/services/temporary_campaign_service.py": "170de5e167f783d377870da71a8147a5aa433f73288aea52ff6b42919cb1b3c0",
     "backend/app/services/dated_coupon_cost.py": "d41d06697b03ad66fbb37a2e322722e61ec5c2d7c61bd934722d0eed1e585aeb",
-    "backend/app/api/temporary_campaigns.py": "44c2735463b36caa91ea0252944a00ec9a034aa0c9339806abc4915efb8fea4d"
+    "backend/app/api/temporary_campaigns.py": "44c2735463b36caa91ea0252944a00ec9a034aa0c9339806abc4915efb8fea4d",
+    "backend/app/services/recognized_expense_service.py": "b1bb5c3208edecda2555ae5e871ecaa963322d86077dfb34304f5e213ff824ae"
   },
   "scoped_review_20261116": {
     "paths": [
