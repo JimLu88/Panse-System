@@ -11,13 +11,14 @@ from __future__ import annotations
 import copy
 import re
 from collections import defaultdict
+from contextlib import closing
 
 from sqlalchemy import select
 
 from app.models.unified_finance import UnifiedFinanceBatch, UnifiedFinanceControl, UnifiedFinanceNote, UnifiedFinanceRow
 from app.services import unified_finance_catalog as catalog
 from app.services import unified_finance_store as store
-from app.services.unified_finance_feishu import scalar
+from app.services.unified_finance_feishu import ShadowFeishu, scalar, read_many
 
 PROCESSOR_VERSION = "finance-note-v1"
 ALIASES = {
@@ -395,6 +396,33 @@ def _identity_conflict_key(table, physical, logical, record_id):
 
 
 def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None, records_reader=None):
+    """Prefetch bounded GET-only note pages; process all notes on the owner thread."""
+    from app.services.unified_finance_sharding import parts_for
+    reader=records_reader or client.records
+    method=getattr(reader,'__name__',None)
+    options=dict(batch_id=batch_id,remote_batch_id=remote_batch_id,table_keys=table_keys)
+    if (not isinstance(client,ShadowFeishu) or client.read_concurrency==1
+            or getattr(reader,'__self__',None) is not client or method not in ('records','notes_records')):
+        return _pull_feishu_notes(db,client,records_reader=reader,**options)
+    specs=catalog.get_catalog()
+    selected=set(table_keys) if table_keys is not None else set(client.state.get('tables',{}))
+    keys=[]
+    for spec in specs['tables']+specs['support_tables']:
+        table=spec['table_key'];parts=parts_for(client.state,table)
+        if selected.intersection(parts) and catalog.can_write_note(table) and spec.get('dataset'):
+            keys.extend(parts)
+    if len(keys)!=len(set(keys)):
+        raise ValueError('duplicate_prefetch_note_table')
+    with closing(read_many(client,keys,lambda remote,key:getattr(remote,method)(key))) as reads:
+        def observed(physical):
+            key,records=next(reads)
+            if key!=physical:
+                raise ValueError('prefetch_note_table_identity_mismatch')
+            return records
+        return _pull_feishu_notes(db,client,records_reader=observed,**options)
+
+
+def _pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None, records_reader=None):
     """Read notes with row-version cursors. Never overwrite either editor."""
     from app.services.unified_finance_sharding import parts_for
     remote_batch_id = str(remote_batch_id)

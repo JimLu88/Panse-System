@@ -1,6 +1,6 @@
 {
   "version": "2026-12-03.unified-finance-integrated",
-  "reviewed_at": "2026-12-03T19:08:02.449078+00:00",
+  "reviewed_at": "2026-12-03T19:36:35.636815+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -168,7 +168,7 @@
     "backend/app/api/unified_finance.py": "70b722b45cfa85128ddc7518d5164249dc352f8a4850ea4ce709ffcb2ea814ea",
     "backend/app/services/unified_finance_catalog.py": "9c4e8745b4e5e412f6eb9e15cc52aaf63c16b99a18a6ac220d449efd05a76a51",
     "backend/app/cli/unified_finance.py": "eb086dff9b8882c98c970ead9513b13338114c912bae4aca78739f0dbdc44354",
-    "backend/app/services/unified_finance_notes.py": "979b46aab2ce68ffcc1028c21cdab4e87b019c408739ac1a7902b8f54208baa3",
+    "backend/app/services/unified_finance_notes.py": "684f02deb04b6949871b1ff109316d42072ec8166f616fe1dd8de40248695c46",
     "backend/app/services/unified_finance_source_catalog.py": "3122ff41f6e772dba79e1bae29ed7fe88dd0d2b5aef47adfe95b26df328bb406",
     "backend/app/services/unified_finance_store.py": "497419585fad8a3b78e5239e4b55dca830fc58c26b385e10b7b414991eeaa270",
     "backend/app/services/unified_finance_source.py": "6261fabcd7b7bacb05615559d53406f87030807531ee4cf8582120e8bf4e55ff",
