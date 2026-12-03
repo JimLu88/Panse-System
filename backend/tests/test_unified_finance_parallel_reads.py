@@ -9,6 +9,63 @@ from app.services import unified_finance_feishu as f
 from app.services.unified_finance_adapter import UnifiedFinanceFeishuAdapter
 
 
+@pytest.mark.parametrize('workers',[1,3])
+def test_invalid_read_token_refreshes_on_owner_once_and_replays_reads_only(monkeypatch,workers):
+    owner=threading.get_ident();token=['old'];refreshes=[];methods=[]
+    original=httpx.Client
+    def headers(db):
+        assert threading.get_ident()==owner and db=='owner'
+        return {'Authorization':'Bearer '+token[0]}
+    def refresh(db,*,force=False):
+        assert threading.get_ident()==owner and db=='owner' and force
+        refreshes.append(True);token[0]='new';return 'new'
+    def respond(request):
+        methods.append(request.method)
+        if request.headers['Authorization']=='Bearer old':
+            return httpx.Response(200,json={'code':99991663,'msg':'invalid access token'})
+        return httpx.Response(200,json={'code':0,'data':{'value':request.url.path}})
+    monkeypatch.setattr(f.fc,'_headers',headers)
+    monkeypatch.setattr(f.fc,'get_tenant_access_token',refresh)
+    monkeypatch.setattr(f.httpx,'Client',lambda **kw:original(transport=httpx.MockTransport(respond),**kw))
+    with f.ShadowFeishu('owner',{},lambda *_:pytest.fail('read checkpoint')) as c:
+        c.read_concurrency=workers
+        result=list(c.read_many(['a','b','c','d'],lambda reader,key:reader.request('GET','/'+key)))
+    assert [key for key,_ in result]==['a','b','c','d']
+    assert refreshes==[True] and set(methods)=={'GET'}
+
+
+@pytest.mark.parametrize('workers',[1,3])
+def test_invalid_token_second_read_failure_remains_bounded(monkeypatch,workers):
+    original=httpx.Client;requests=[];refreshes=[];owner=threading.get_ident()
+    monkeypatch.setattr(f.fc,'_headers',lambda db:{'Authorization':'Bearer test'})
+    def refresh(db,*,force=False):
+        assert threading.get_ident()==owner and db=='owner' and force
+        refreshes.append(True)
+    def respond(request):
+        requests.append(request.method)
+        return httpx.Response(200,json={'code':99991663,'msg':'invalid access token'})
+    monkeypatch.setattr(f.fc,'get_tenant_access_token',refresh)
+    monkeypatch.setattr(f.httpx,'Client',lambda **kw:original(transport=httpx.MockTransport(respond),**kw))
+    with f.ShadowFeishu('owner',{},lambda *_:None) as c:
+        c.read_concurrency=workers
+        with pytest.raises(f.fc.FeishuError) as error:
+            list(c.read_many(['a'],lambda reader,key:reader.request('GET','/'+key)))
+    assert error.value.code==99991663 and requests==['GET','GET'] and refreshes==[True]
+
+
+def test_invalid_token_write_is_never_replayed_or_refreshed(monkeypatch):
+    original=httpx.Client;requests=[]
+    monkeypatch.setattr(f.fc,'_headers',lambda db:{'Authorization':'Bearer test'})
+    monkeypatch.setattr(f.fc,'get_tenant_access_token',lambda *a,**kw:pytest.fail('write refresh'))
+    def respond(request):
+        requests.append(request.method)
+        return httpx.Response(200,json={'code':99991663,'msg':'invalid access token'})
+    monkeypatch.setattr(f.httpx,'Client',lambda **kw:original(transport=httpx.MockTransport(respond),**kw))
+    with f.ShadowFeishu('owner',{},lambda *_:None) as c:
+        with pytest.raises(f.fc.FeishuError):c.request('POST','/update',json={'value':1})
+    assert requests==['POST']
+
+
 @pytest.fixture
 def remote(monkeypatch):
     owner=threading.get_ident();clients=[];requests=[];version=[1]

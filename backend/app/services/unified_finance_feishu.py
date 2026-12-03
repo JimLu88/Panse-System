@@ -104,6 +104,11 @@ class ShadowFeishu:
     def request_headers(self):
         return fc._headers(self.db)
 
+    def refresh_read_credentials(self):
+        # Called only by the owner thread, never as a reason to replay a write.
+        fc.get_tenant_access_token(self.db,force=True)
+        return True
+
     def read_many(self,keys,read):
         """One fresh read barrier, bounded to three independent GET clients.
 
@@ -120,10 +125,12 @@ class ShadowFeishu:
             return
         if self._closed:raise RuntimeError('shadow_feishu_client_closed')
         headers=self.request_headers()
+        credential_generation=0
         state={name:self.state.get(name,{}) for name in ('bases','tables','table_partitions')}
         def no_checkpoint(*args,**kwargs):raise ValueError('read_barrier_cannot_checkpoint')
         class Reader(ShadowFeishu):
             def request_headers(self):return headers
+            def refresh_read_credentials(self):return False
             def request(self,method,path,**kwargs):
                 if method.upper()!='GET':raise ValueError('read_barrier_get_only')
                 return super().request(method,path,**kwargs)
@@ -137,13 +144,27 @@ class ShadowFeishu:
                 for reader in readers:
                     try:key=next(iterator)
                     except StopIteration:break
-                    pending.append((key,reader,pool.submit(read,reader,key)))
+                    pending.append((key,reader,credential_generation,pool.submit(read,reader,key)))
                 while pending:
-                    key,reader,future=pending.popleft()
-                    yield key,future.result()
+                    key,reader,generation,future=pending.popleft()
+                    try:
+                        value=future.result()
+                    except fc.FeishuError as exc:
+                        if exc.code!=99991663:raise
+                        # The observed invalid-token response can arrive after
+                        # a long barrier. Refresh on the session-owning thread;
+                        # queued readers from the old generation share it.
+                        if generation==credential_generation:
+                            self.refresh_read_credentials()
+                            headers=self.request_headers()
+                            credential_generation+=1
+                        # One fresh GET-only replay of this read. A second
+                        # failure propagates; no checkpoint or write is retried.
+                        value=pool.submit(read,reader,key).result()
+                    yield key,value
                     try:following=next(iterator)
                     except StopIteration:continue
-                    pending.append((following,reader,pool.submit(read,reader,following)))
+                    pending.append((following,reader,credential_generation,pool.submit(read,reader,following)))
 
     def request(self,method,path,**kwargs):
         if self._closed:
@@ -155,6 +176,7 @@ class ShadowFeishu:
                 limits=httpx.Limits(max_connections=2,max_keepalive_connections=2,keepalive_expiry=60.0),
                 follow_redirects=False)
         method=method.upper()
+        credentials_refreshed=False
         for attempt in range(4 if method=='GET' else 1):
             try:
                 response=self._http_client.request(method,fc._BASE+path,headers=self.request_headers(),**kwargs)
@@ -165,6 +187,10 @@ class ShadowFeishu:
                 # reconciliation; never replay a write at the transport layer.
                 raise fc.FeishuError(f'飞书财务请求网络失败: {exc}') from exc
             data=fc._json(response)
+            if (method=='GET' and data.get('code')==99991663 and attempt<3
+                    and not credentials_refreshed and self.refresh_read_credentials()):
+                credentials_refreshed=True
+                continue
             # Feishu may acknowledge a write before its record index is ready.
             # Retry only the identical read, with a shared four-attempt budget.
             # A write error remains unknown to this layer and is never replayed.
