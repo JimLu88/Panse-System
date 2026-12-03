@@ -6,7 +6,8 @@ The 18k planning budget leaves headroom under the observed 20k record limit.
 """
 from __future__ import annotations
 
-from app.services.unified_finance_feishu import scalar
+from contextlib import closing
+from app.services.unified_finance_feishu import scalar, read_many
 from app.services.unified_finance_rolling import RollingShadowFeishu, stable_identity
 
 SOFT_ROW_LIMIT = 18_000
@@ -153,15 +154,41 @@ def split_rows(client, logical, rows):
     return result
 
 
-def append_logical(client, logical, rows):
+def append_logical(client, logical, rows, *, observed_reader=None):
     if not isinstance(client, RollingShadowFeishu):
         return client.append_records(logical, rows)
     result = {}
     for physical, values in split_rows(client, logical, rows).items():
-        result.update(client.append_records(physical, values))
+        options={} if observed_reader is None else {'observed_records':observed_reader(physical)}
+        result.update(client.append_records(physical, values, **options))
         owned = client._owned(physical)
         remaining = [identity for identity in owned.get('route_reservations', []) if identity not in owned['rows']]
         if remaining != owned.get('route_reservations', []):
             owned['route_reservations'] = remaining
             client._checkpoint(physical)
     return result
+
+
+def append_sets(client, datasets):
+    """Prefetch at most three different tables; consume/write in original order.
+
+    Observations live only for this pass. Full post-write verification remains
+    the adapter's responsibility and must never reuse these observations.
+    """
+    if not isinstance(client,RollingShadowFeishu) or getattr(client,'read_concurrency',1)==1:
+        for logical,rows in datasets.items():
+            append_logical(client,logical,rows)
+            yield logical
+        return
+    keys=[physical for logical in datasets for physical in parts_for(client.state,logical)]
+    if len(keys)!=len(set(keys)):
+        raise ValueError('duplicate_prefetch_physical_table')
+    with closing(read_many(client,keys,lambda reader,key:reader.records(key))) as reads:
+        def observed(physical):
+            key,records=next(reads)
+            if key!=physical:
+                raise ValueError('prefetch_table_identity_mismatch')
+            return records
+        for logical,rows in datasets.items():
+            append_logical(client,logical,rows,observed_reader=observed)
+            yield logical

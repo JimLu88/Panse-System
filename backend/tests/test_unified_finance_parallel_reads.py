@@ -109,3 +109,40 @@ def test_serial_transport_keeps_test_and_custom_reader_contracts():
     client.read_concurrency=4
     with pytest.raises(ValueError,match='invalid_finance_read_concurrency'):
         list(client.read_many([1],lambda *_:None))
+
+
+def prefetched_workspace(remote):
+    from app.services.unified_finance_rolling import RollingShadowFeishu,ownership
+    client,_,_,_=remote
+    values={'记录编号':'current:item','批次':'current','金额':1}
+    state=client.state
+    state['rolling']={k:{'rows':{'item':ownership('r',values,1)},'pending':None} for k in state['tables']}
+    rolling=RollingShadowFeishu('owner-session',state,lambda *_:pytest.fail('unchanged rows checkpointed'),archive_check=lambda _:None)
+    rolling.working_set=True;rolling.write_batch_id=2;rolling.read_concurrency=3
+    return rolling,{k:[dict(values)] for k in state['tables']}
+
+
+def test_incremental_prefetch_reads_each_table_once_and_does_not_write_unchanged_rows(remote):
+    from app.services.unified_finance_sharding import append_sets
+    rolling,values=prefetched_workspace(remote)
+    assert list(append_sets(rolling,values))==list(values)
+    _,clients,requests,_=remote
+    assert len(requests)==len(values) and all(c.is_closed for c in clients)
+
+
+def test_prefetched_controlled_edit_still_blocks_and_closes_readers(remote):
+    from app.services.unified_finance_sharding import append_sets
+    rolling,values=prefetched_workspace(remote)
+    remote[3][0]=2
+    with pytest.raises(ValueError,match='rolling_controlled_value_changed'):
+        list(append_sets(rolling,values))
+    assert all(c.is_closed for c in remote[1])
+
+
+def test_prefetch_stops_after_first_consumed_table_when_caller_fails(remote):
+    from app.services.unified_finance_sharding import append_sets
+    rolling,values=prefetched_workspace(remote)
+    writes=append_sets(rolling,values)
+    assert next(writes)=='0'
+    writes.close()
+    assert len(remote[2])<=3 and all(c.is_closed for c in remote[1])

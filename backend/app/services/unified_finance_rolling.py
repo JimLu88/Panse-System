@@ -223,12 +223,12 @@ class RollingShadowFeishu(ShadowFeishu):
         owned['pending'] = None
         self._checkpoint(key)
 
-    def append_records(self, key, rows, *, identity='记录编号'):
+    def append_records(self, key, rows, *, identity='记录编号', observed_records=None):
         # Interface-compatible with the immutable sample client. Normal jobs use
         # replacement only after preserving the previous full version locally.
         validate_numeric_rows(rows)
         owned = self._owned(key)
-        remote = self.records(key)
+        remote = self.records(key) if observed_records is None else observed_records
         by_record = {r['record_id']: r for r in remote}
         if owned['pending']:
             self._adopt(key, owned['pending'], by_record)

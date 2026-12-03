@@ -197,6 +197,27 @@ def execute(client, adapter, source, result, batch, plan):
     return receipt
 
 
+def test_prefetched_write_observation_is_not_reused_for_final_validation():
+    client=MemoryRollingFeishu();source=source_for();bindings=[]
+    adapter,result,batch,plan=prepare(client,source,1,bindings)
+    client.read_concurrency=3
+    def read_many(keys,read):
+        for key in keys:yield key,read(client,key)
+    client.read_many=read_many
+    client.install_fake_formula_results(plan);client.remote.archived_batches.add(batch.id)
+    original=client.append_records;target='reports_monthly'
+    def append(key,rows,**kwargs):
+        response=original(key,rows,**kwargs)
+        if key==list(plan['sealed'])[-1]:
+            table=client.remote.tables[client.state['tables'][target]['table_id']]
+            next(iter(table['records'].values()))['fields']['利润']=123456
+        return response
+    client.append_records=append
+    with pytest.raises(ValueError,match='external_amount_readback_mismatch'):
+        adapter.execute(snapshot=source,result=result,batch=batch,state={},checkpoint=lambda _:None)
+    assert not bindings
+
+
 def forced_partitions(monkeypatch, budgets):
     original = adapter_module.plan_table
     def lowered(client, spec, rows, **kwargs):

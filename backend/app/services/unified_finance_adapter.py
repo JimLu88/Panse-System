@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from app.services.unified_finance_directory import (
 from app.services.unified_finance_rolling import RollingShadowFeishu, archive_batch, archive_status_record
 from app.services.unified_finance_hash import archive_digest
 from app.services.unified_finance_sharding import (
-    parts_for, plan_table, split_rows, append_logical, read_union,
+    parts_for, plan_table, split_rows, append_logical, append_sets, read_union,
 )
 
 
@@ -333,8 +334,9 @@ class UnifiedFinanceFeishuAdapter:
         if isinstance(client,RollingShadowFeishu):
             self.finalize_status({'batch_id':batch.id,'state':'syncing','cutoff':snapshot.get('as_of')},
                                  publish_binding=False)
-        for key,rows in plan['inputs'].items():
-            append_logical(client,key,rows)
+        with closing(append_sets(client,plan['inputs'])) as writes:
+            for _ in writes:
+                pass
         def read_set(values):
             def read(reader,key):
                 stamp=client.record_batch_for(key,batch.id) if isinstance(client,RollingShadowFeishu) else batch.id
@@ -386,9 +388,9 @@ class UnifiedFinanceFeishuAdapter:
                 physical_bindings.append({'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True})
             bindings[key]={**physical_bindings[0],**plan.get('partition_bindings',{}).get(key,{})}
             if len(physical_bindings)>1:bindings[key]['parts']=physical_bindings
-        for key,rows in plan['sealed'].items():
+        with closing(append_sets(client,plan['sealed'])) as writes:
+          for key in writes:
             spec=table_specs.get(key,plan.get('specs_by_key',{}).get(key,{'key':key}))
-            append_logical(client,key,rows)
             physical_bindings=[]
             for physical in parts_for(client.state,key):
                 fields=client.fields(physical)
