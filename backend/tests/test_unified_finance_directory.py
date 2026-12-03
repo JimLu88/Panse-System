@@ -29,12 +29,12 @@ def test_master_directory_covers_every_independent_physical_table_once():
     catalog = get_catalog()
     output = directory_rows(catalog, bindings(), snapshot(), result(), 7)
     master = output['finance_results_directory']
-    expected=148+len(catalog['support_tables'])+3
+    expected=149+len(catalog['support_tables'])+3
     assert len(master) == expected
     assert len({r['来源编号'] for r in master}) == expected
     assert len({r['表格链接']['link'] for r in master}) == expected
     assert all(r['批次'] == '7' for r in master)
-    assert len(output['business_sources_directory']) == 67
+    assert len(output['business_sources_directory']) == 68
     assert len(output['tools_status_directory']) == 26
     assert all('你的备注' not in row for row in master)
 
@@ -208,6 +208,6 @@ def test_catalog_accepts_separate_directory_bindings_without_merging_tabs():
     from app.services.unified_finance_catalog import get_catalog
     c=get_catalog({'finance_results_directory':{'table_id':'tblDirectory','verified':True,
         'feishu_url':'https://my.feishu.cn/base/abc?table=tblDirectory&view=vewCurrent'}})
-    assert len(c['tables'])==148
+    assert len(c['tables'])==149
     assert c['directories'][0]['binding_status']=='verified'
 

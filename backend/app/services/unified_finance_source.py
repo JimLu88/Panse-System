@@ -42,9 +42,11 @@ SOURCE_TABLES = (
     "pricing_sku_costs", "pricing_sku_version", "pricing_formula_rules",
     "materials", "material_price_history", "bom_lines", "products",
     "product_inventory", "part_inventory", "refill_records", "inventory_lock_ledger",
-    "product_stock_movement", "imported_files",
+    "product_stock_movement", "imported_files", "temporary_campaign_versions", "temporary_campaign_executions",
 )
 SOURCE_COLUMN_ALLOWLIST = {
+    "temporary_campaign_versions": {"id", "kind", "series", "revision", "payload", "created_at"},
+    "temporary_campaign_executions": {"id", "version_id", "item_id", "sku_id", "status", "effective_at", "created_at"},
     "imported_files": {"id", "kind", "stored_path", "file_hash", "original_filename",
                        "row_summary", "import_job_id", "size_bytes", "created_at"},
 }
@@ -186,6 +188,18 @@ class _Normalizer:
         self.product_lineage_evidence=copy.deepcopy(product_lineage_evidence)
         self.price_lineage=prepare_price_lineage(self.source,self.product_lineage_evidence)
         self.price_lineage_gaps=set()
+        policies=[r for r in self.tables.get('temporary_campaign_versions',[]) if r.get('kind')=='coupon_policy']
+        self.coupon_policy=max(policies,key=lambda r:r['revision']) if policies else None
+        if self.coupon_policy:
+            from app.services.dated_coupon_cost import validate_windows
+            validate_windows(self.coupon_policy['payload']['windows'])
+
+    def coupon_window(self, order):
+        if not self.coupon_policy or order.get('platform','淘宝') not in ('淘宝','天猫','taobao','tmall'):
+            return None
+        day=iso_day(order.get('order_date'))
+        return next((w for w in self.coupon_policy['payload']['windows']
+                     if day and w['start_date']<=day<=w['end_date']),None)
 
     def _prepare_date_evidence(self):
         """Use previously verified original workbook cells, never ID/import dates."""
@@ -544,6 +558,7 @@ class _Normalizer:
     def platform_and_tax(self, o, oid, month, gross):
         from decimal import Decimal, ROUND_HALF_UP
         state = o.get("platform_field_state") or {}
+        window=self.coupon_window(o)
         for category, rate_key, default in (("platform", "fin_platform_handling_rate", "0.006"),
                                              ("tax", "fin_tax_rate", "0.02")):
             try:
@@ -552,12 +567,15 @@ class _Normalizer:
                 if category == "platform":
                     start = iso_day(self.settings.get("fin_platform_activity_since") or "2026-05-01")
                     end = iso_day(self.settings.get("fin_platform_activity_until") or "2027-12-31")
-                    if start and end and start <= iso_day(o["order_date"]) <= end:
+                    if window:
+                        rate += Decimal(str(window['estimate_rate']))
+                    elif start and end and start <= iso_day(o["order_date"]) <= end:
                         activity = self.settings.get("fin_platform_activity_rate")
                         rate += Decimal(str("0.02" if activity in (None, "") else activity))
                 if not rate.is_finite() or not 0 <= rate <= 1:
                     raise ValueError("invalid rate")
-                estimate = int((Decimal(gross) * rate).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+                fee_base=max(0,gross-(self.amount(o,'refund_amount',oid) or 0)) if window and category=='platform' else gross
+                estimate = int((Decimal(fee_base) * rate).quantize(Decimal(1), rounding=ROUND_HALF_UP))
             except Exception:
                 estimate = None
                 self.gap("invalid_fee_rate", "费率缺失或无效", key=f"{oid}:{category}", blocking=True)
@@ -567,7 +585,9 @@ class _Normalizer:
                 reserve=max(v for v in (estimate, actual) if v is not None) if estimate is not None or actual is not None else None,
                 actual=actual if confirmed else None,
                 evidence={"source": "orders.platform_field_state", "basis": "confirmed_amount"} if confirmed else None,
-                source_basis={"rate_key": rate_key, "gross_cents": gross, "actual_candidate_cents": actual})
+                source_basis={"rate_key": rate_key, "gross_cents": gross, "actual_candidate_cents": actual,
+                    **({'coupon_policy_id':self.coupon_policy['id'],'coupon_window':copy.deepcopy(window)}
+                       if window and category=='platform' else {})})
 
     def normalize_fixed(self):
         try:
@@ -1084,10 +1104,13 @@ class _Normalizer:
             # order's customer receipts, even if a legacy importer attached it.
             if "店铺过户" in text or row.get("entry_type") in {"转账", "提现", "保证金扣款"}:
                 continue
+            window=self.coupon_window(self.active_orders[oid])
+            coupon='消费券' in text or '平台出资合作费用' in text
+            coupon_fee=coupon and bool(window and window['mode']=='full' or '商家出资' in text)
             statements[oid].append({"source_id": f"order_settlements:{row.get('id')}",
                 "income": income, "expense": expense, "source": row.get("source"),
-                "is_fee": "软件服务费" in text,
-                "is_coupon_advance": "消费券" in text and "扣回" in text,
+                "is_fee": any(word in text for word in ('软件服务费','支付手续费','技术服务费')) or coupon_fee,
+                "is_coupon_advance": coupon and not coupon_fee,
                 "is_refund": "退款" in str(row.get("entry_type") or "") or "退款" in text,
                 "entry_type": row.get("entry_type"), "settle_time": str(row.get("settle_time")),
                 "pay_no": row.get("pay_no")})
@@ -1402,6 +1425,32 @@ def build_source_datasets(snapshot: Mapping[str, Any], bindings=None) -> dict:
             connected = True
             rows = [{"key": r["key"], "value": r.get("value_plain")}
                     for r in snapshot.get("settings", [])]
+        elif name == 'temporary_campaign_versions':
+            executions=snapshot['tables'].get('temporary_campaign_executions',[])
+            for version in source_rows:
+                payload=version.get('payload') or {}
+                config=payload.get('config') or {}
+                if version.get('kind')=='pricing':
+                    for index, item in enumerate(payload.get('rows',[])):
+                        exact=[e for e in executions if e.get('version_id')==version['id']
+                               and e.get('item_id')==item.get('item_id') and e.get('sku_id')==item.get('sku_id')]
+                        latest=max(exact,key=lambda e:str(e.get('created_at') or '')) if exact else {}
+                        row={'source_id':f"temporary_campaign_versions:{version['id']}:{index}",
+                             'name':str(config.get('name') or version.get('series'))+' / '+str(item.get('sku_code') or item.get('sku_id') or index),
+                             'date':config.get('start_at'),'end_at':config.get('end_at'),
+                             'category':'临时活动价格','version_id':version['id'],'revision':version['revision'],
+                             'item_id':item.get('item_id'),'sku_id':item.get('sku_id'),'sku_code':item.get('sku_code'),
+                             'status':latest.get('status') or item.get('execution_status') or '未执行',
+                             'formula':item.get('formula'),'treatment':'售价依据；不额外计入收入或费用'}
+                        for key in ('original_target','target_price','increase','actual_signup_price','official_discount','new_single_discount'):
+                            row[key+'_cents']=money_cents(item.get(key))
+                        rows.append(row)
+                elif version.get('kind')=='coupon_policy':
+                    for index, window in enumerate(payload.get('windows',[])):
+                        rows.append({'source_id':f"temporary_campaign_versions:{version['id']}:window:{index}",
+                            'name':'消费券承担规则','date':window['start_date'],'end_at':window['end_date'],
+                            'category':'消费券规则','mode':window['mode'],'estimate_rate':window['estimate_rate'],
+                            'version_id':version['id'],'revision':version['revision']})
         else:
             for source_row in source_rows:
                 row = {k: v for k, v in source_row.items() if k in _DISPLAY_FIELDS

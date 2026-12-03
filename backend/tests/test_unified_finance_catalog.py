@@ -7,13 +7,13 @@ from app.services.unified_finance_catalog import can_write_note, get_catalog, ge
 def test_approved_ui_coverage_and_no_container_double_count():
     catalog = get_catalog()
     tables = catalog["tables"]
-    assert len(tables) == 148
-    assert len({table["logical_id"] for table in tables}) == 148
+    assert len(tables) == 149
+    assert len({table["logical_id"] for table in tables}) == 149
     assert sum(table["classification"] == "财务直接" for table in tables) == 57
-    assert sum(table["classification"] == "来源" for table in tables) == 66
+    assert sum(table["classification"] == "来源" for table in tables) == 67
     assert sum(table["classification"] == "非财务" for table in tables) == 25
     assert sum(table["logical_id"].startswith("dynamic:") for table in tables) == 2
-    assert {row["planned_total"] for row in catalog["base_limits"]} == {65, 40, 74, 32}
+    assert {row["planned_total"] for row in catalog["base_limits"]} == {65, 40, 75, 32}
 
 
 def test_operating_and_monthly_share_facts_but_not_physical_output():

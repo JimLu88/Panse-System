@@ -22,7 +22,7 @@ def _approved_catalog() -> dict[str, Any]:
     data = json.loads(_DATA_PATH.read_text(encoding="utf-8"))
     tables = data["tables"]
     all_tables = tables + data["support_tables"]
-    if len(tables) != 148 or len({row["table_key"] for row in all_tables}) != len(all_tables):
+    if len(tables) != data['result_table_count'] or len({row["table_key"] for row in all_tables}) != len(all_tables):
         raise ValueError("统一财务目录不完整或存在重复键")
     if any(not row.get("independent_physical_table") for row in tables):
         raise ValueError("固定结果表必须各有独立物理表")

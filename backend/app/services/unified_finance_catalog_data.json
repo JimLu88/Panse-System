@@ -1,9 +1,9 @@
 {
-  "catalog_version": "unified-finance-catalog-v1-20261203",
+  "catalog_version": "unified-finance-catalog-v2-20261203",
   "schema_version": 1,
   "mode": "shadow",
   "production_unchanged": true,
-  "result_table_count": 148,
+  "result_table_count": 149,
   "approved_sources": [
     {
       "name": "finance-plan.json",
@@ -4662,6 +4662,38 @@
       "feishu_table_id": null,
       "binding_status": "not_provisioned",
       "data_status": "awaiting_batch"
+    },
+    {
+      "table_key": "pricing__temporary",
+      "logical_id": "pages/PricingPage.tsx:964:temporary",
+      "name": "定价表-临时活动调价-结果",
+      "base_key": "business_sources",
+      "classification": "来源",
+      "kind": "Tabs标签",
+      "catalog_group": "result",
+      "dataset": "source__temporary_campaign_versions",
+      "source_datasets": [
+        "temporary_campaign_versions",
+        "temporary_campaign_executions"
+      ],
+      "result_role": "source_records",
+      "row_filters": {},
+      "source_refs": [
+        {
+          "file": "frontend/src/pages/PricingPage.tsx",
+          "line": 968
+        }
+      ],
+      "routes": [
+        "/pricing"
+      ],
+      "read_only": false,
+      "allowed_note": true,
+      "independent_physical_table": true,
+      "feishu_url": null,
+      "feishu_table_id": null,
+      "binding_status": "not_provisioned",
+      "data_status": "awaiting_batch"
     }
   ],
   "support_tables": [
@@ -5046,7 +5078,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 8,
-      "planned_total": 74
+      "planned_total": 75
     },
     {
       "base_key": "tools_status",
