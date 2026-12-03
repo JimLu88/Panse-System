@@ -246,7 +246,10 @@ def create_backup(state_root, backup_root, *, schedule_day=None):
         references = _checkpoint_files(root)
         names = {p.name for p in root.glob('*.json') if not p.name.startswith('trigger-event-')}
         names |= references
-        for directory in ('archives', 'status-history'):
+        # Rejected-create evidence contains the original intent and exact
+        # zero-created readback that permitted a later corrected request.
+        # Keep it with the checkpoint, including after a restored installation.
+        for directory in ('archives', 'status-history', 'rejected-creates'):
             archive_root = root / directory
             if archive_root.exists():
                 _no_links(archive_root)

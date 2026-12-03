@@ -66,6 +66,22 @@ def test_wal_commit_is_backed_up_and_pending_transaction_is_not(state, tmp_path)
     assert backup.verify_backup(result['path'])['backup_id']==result['backup_id']
 
 
+def test_rejected_create_recovery_evidence_survives_backup_restore(state,tmp_path):
+    directory=state/'rejected-creates';directory.mkdir()
+    proof=directory/'foundation_17-batch10.json'
+    proof.write_text(json.dumps({'error_code':1254130,'found_count':0,
+        'pending':{'kind':'create','items':[{'logical_id':'price:1','after':{'详情':'完整原写入'}}]}},ensure_ascii=False),encoding='utf-8')
+    result=backup.create_backup(state,tmp_path/'backup')
+    manifest=backup.verify_backup(result['path'])
+    assert 'rejected-creates/foundation_17-batch10.json' in manifest['files']
+    backup.restore_backup(result['path'],tmp_path/'restored')
+    assert (tmp_path/'restored/rejected-creates'/proof.name).read_bytes()==proof.read_bytes()
+    target=Path(result['path'])/'state/rejected-creates'/proof.name
+    target.write_text('{}')
+    with pytest.raises(ValueError,match='backup_file_hash_mismatch'):
+        backup.verify_backup(result['path'])
+
+
 @pytest.mark.parametrize('which',['bootstrap.lock','trigger-drain.lock','pipeline.lock'])
 def test_live_worker_lock_refuses_backup_without_touching_database(state,tmp_path,which):
     before=(state/'shadow.sqlite').read_bytes()

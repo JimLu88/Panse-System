@@ -1,6 +1,6 @@
 {
   "version": "2026-12-03.unified-finance-integrated",
-  "reviewed_at": "2026-12-03T18:51:40.158354+00:00",
+  "reviewed_at": "2026-12-03T19:08:02.449078+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -193,7 +193,7 @@
     "backend/app/services/unified_finance_sharding.py": "2ca79cf320e3efc6d0246da882584784a18cc5a6079795e204adce7cdb1887f6",
     "backend/app/services/unified_finance_formula_topology.py": "d0d9c55a86b5b7116210d83e79f1e6e61b0e9a18a6b96b9573b9cfa670c7540a",
     "backend/app/services/unified_finance_partition_directory.py": "79e217d2bbe775439994134a0e579f4fc2d7495ac3d7f8c6a75b93eba352277a",
-    "backend/app/cli/unified_finance_backup.py": "4d86abefadf266c7d911d13b8f61f4e0b6c731823dc53363d99497ef79c10916",
+    "backend/app/cli/unified_finance_backup.py": "063c794d30b1d8b075d0327e50af04daff0b78946eeb03e54c29866fd09628e9",
     "backend/app/services/temporary_campaign_service.py": "170de5e167f783d377870da71a8147a5aa433f73288aea52ff6b42919cb1b3c0",
     "backend/app/services/dated_coupon_cost.py": "d41d06697b03ad66fbb37a2e322722e61ec5c2d7c61bd934722d0eed1e585aeb",
     "backend/app/api/temporary_campaigns.py": "44c2735463b36caa91ea0252944a00ec9a034aa0c9339806abc4915efb8fea4d",
