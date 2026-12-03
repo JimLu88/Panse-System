@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.services.unified_finance_database import state_directory
 from app.services.unified_finance_pipeline import PipelineBusy, _writer_lock
 from app.services.unified_finance_source import SETTING_KEYS, SOURCE_TABLES
+from app.services.unified_finance_hash import NONFINANCIAL_FIELDS
 
 QUIET_SECONDS = 120
 MAX_ATTEMPTS = 3
@@ -241,6 +242,12 @@ def _before_flush(session, flush_context, instances):
             continue
         name = getattr(getattr(obj, '__table__', None), 'name', '')
         if name in SOURCE_TABLES:
+            if obj not in session.new and obj not in session.deleted and name in NONFINANCIAL_FIELDS:
+                changed = {attr.key for attr in inspect(obj).attrs if attr.history.has_changes()}
+                changed.update(column.name for column in obj.__table__.columns
+                               if column.onupdate is not None or column.server_onupdate is not None)
+                if changed and changed <= NONFINANCIAL_FIELDS[name]:
+                    continue
             reasons.add(name)
         elif name == 'system_settings':
             state = inspect(obj)
@@ -279,12 +286,28 @@ def _settings_dml_touches_finance(state, table):
     return any(state.session.connection().execute(query, p).first() is not None for p in parameters)
 
 
+def _reminder_only_update(state, table):
+    """Only a known explicit UPDATE can skip wake-up; unknown DML stays strict."""
+    excluded = NONFINANCIAL_FIELDS.get(getattr(table, 'name', ''))
+    if not state.is_update or not excluded or state.parameters:
+        return False
+    values = getattr(state.statement, '_values', None)
+    if not values:
+        return False
+    changed = {getattr(key, 'name', key) for key in values}
+    changed.update(column.name for column in table.columns
+                   if column.onupdate is not None or column.server_onupdate is not None)
+    return bool(changed) and changed <= excluded
+
+
 def _orm_execute(state):
     if not (state.is_insert or state.is_update or state.is_delete):
         return state.invoke_statement()
     table = getattr(state.statement, 'table', None)
     name = getattr(table, 'name', '')
     reasons = {name} if name in SOURCE_TABLES else set()
+    if reasons and _reminder_only_update(state, table):
+        reasons.clear()
     if name == 'system_settings':
         try:
             if _settings_dml_touches_finance(state, table):

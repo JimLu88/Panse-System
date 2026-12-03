@@ -29,6 +29,15 @@ class Setting(SourceBase):
     value_plain: Mapped[str] = mapped_column(String(128), default='0')
 
 
+class Accessory(SourceBase):
+    __tablename__ = 'order_accessory_items'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    qty_required: Mapped[int] = mapped_column(default=1)
+    alert_reason: Mapped[str] = mapped_column(default='old')
+    alert_level: Mapped[str] = mapped_column(default='low')
+    updated_at: Mapped[str] = mapped_column(default='before', onupdate='after')
+
+
 @pytest.fixture()
 def observed(tmp_path, monkeypatch):
     root = tmp_path / 'state'
@@ -60,6 +69,45 @@ def test_empty_status_is_read_only(tmp_path):
     root = tmp_path / 'absent'
     assert not triggers.status(root)['pending']
     assert not root.exists()
+
+
+def test_accessory_reminder_orm_and_dml_do_not_enqueue_but_business_changes_do(observed):
+    root, engine = observed
+    with Session(engine) as db:
+        obj = Accessory(id=1)
+        db.add(obj); db.commit()
+        assert triggers.status(root)['revision'] == 1
+        obj.alert_reason = 'daily refreshed'; obj.alert_level = 'high'; db.commit()
+        assert triggers.status(root)['revision'] == 1
+        db.execute(update(Accessory).where(Accessory.id == 1).values(alert_reason='next'))
+        db.commit()
+        assert triggers.status(root)['revision'] == 1
+        assert db.get(Accessory, 1).updated_at == 'after'
+        obj.qty_required = 2; obj.alert_reason = 'quantity changed'; db.commit()
+        assert triggers.status(root)['revision'] == 2
+        db.execute(update(Accessory).where(Accessory.id == 1).values(qty_required=3, alert_level='low'))
+        db.commit()
+        assert triggers.status(root)['revision'] == 3
+        db.delete(obj); db.commit()
+        assert triggers.status(root)['revision'] == 4
+
+
+def test_accessory_bulk_parameter_update_is_conservatively_observed(observed):
+    root, engine = observed
+    with Session(engine) as db:
+        db.add(Accessory(id=1)); db.commit()
+        db.execute(update(Accessory), [{'id': 1, 'qty_required': 4}]); db.commit()
+        assert triggers.status(root)['revision'] == 2
+
+
+def test_accessory_reminder_rollback_does_not_hide_later_business_commit(observed):
+    root, engine = observed
+    with Session(engine) as db:
+        db.add(Accessory(id=1)); db.commit()
+        obj = db.get(Accessory, 1)
+        obj.alert_reason = 'rollback'; db.flush(); db.rollback()
+        obj.qty_required = 9; db.commit()
+        assert triggers.status(root)['revision'] == 2
 
 
 def test_many_flushes_emit_once_only_after_root_commit(observed):

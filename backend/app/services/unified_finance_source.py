@@ -22,6 +22,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Mapping
+from app.services.unified_finance_hash import financial_tables
 
 from app.services.unified_finance_pricing import (
     iso_day, money_cents, normalize_parts_override, positive_quantity,
@@ -1331,7 +1332,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
     if status_evidence:
         source_identity['catalog_status_aggregates'] = status_evidence
     fingerprint = _digest(source_identity)
-    financial_fingerprint = _digest({"tables": {name: raw["tables"].get(name) for name in SOURCE_TABLES},
+    financial_fingerprint = _digest({"tables": financial_tables({name: raw["tables"].get(name) for name in SOURCE_TABLES}),
                                      "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
                                      "date_evidence": normalizer.date_evidence,
                                      "product_lineage_evidence":normalizer.product_lineage_evidence})

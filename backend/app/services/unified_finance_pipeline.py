@@ -134,7 +134,8 @@ def financial_freshness_identity(snapshot: dict) -> dict:
     identity.update({key:snapshot.get(key) for key in
                      ('inventory_policy','inventory_evidence','inventory_previous','account_control_evidence')})
     if "tables" in snapshot:
-        identity["financial_tables"] = {key: snapshot["tables"].get(key) for key in SOURCE_TABLES}
+        from app.services.unified_finance_hash import financial_tables
+        identity["financial_tables"] = financial_tables({key: snapshot["tables"].get(key) for key in SOURCE_TABLES})
         identity["settings"] = snapshot.get("settings")
     elif not snapshot.get("financial_source_version"):
         # Synthetic/older inputs have no independently scoped source digest.

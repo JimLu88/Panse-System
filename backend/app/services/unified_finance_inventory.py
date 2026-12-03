@@ -20,6 +20,7 @@ from collections import defaultdict
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from app.services.unified_finance_hash import financial_tables
 
 SCHEMA = "unified-finance-inventory.v1"
 POLICY_SCHEMA = "unified-finance-inventory-policy.v1"
@@ -445,7 +446,7 @@ def normalize_inventory(snapshot, *, policy=None, evidence=None):
     return {"schema": SCHEMA, "as_of": cutoff, "policy": policy, "groups": list(groups.values()),
         "purchases": purchases, "purchase_allocations": allocations, "events": events,
         "openings": copy.deepcopy(evidence.get("openings", [])), "source_positions": positions,
-        "supplier_returns": returns, "exceptions": errors, "input_hash": digest({"tables": tables,
+        "supplier_returns": returns, "exceptions": errors, "input_hash": digest({"tables": financial_tables(tables),
             "policy": policy, "evidence": evidence, "as_of": cutoff})}
 
 

@@ -5,6 +5,24 @@ import gzip
 from decimal import Decimal
 
 
+# These are operational reminders, never prices, quantities or accounting dates.
+# Keep the full original row for archives and evidence; project only at the
+# financial change boundary. Unknown columns and every other table stay strict.
+NONFINANCIAL_FIELDS = {
+    'order_accessory_items': frozenset({'alert_reason', 'alert_level', 'updated_at'}),
+}
+
+
+def financial_tables(tables):
+    result = dict(tables)
+    for name, excluded in NONFINANCIAL_FIELDS.items():
+        rows = tables.get(name)
+        if isinstance(rows, list):
+            result[name] = [{key: value for key, value in row.items() if key not in excluded}
+                            if isinstance(row, dict) else row for row in rows]
+    return result
+
+
 class _SurrogateCheckedReader:
     """Only supplement YAJL's escaped-surrogate validation, not JSON parsing.
 
