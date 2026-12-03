@@ -10,6 +10,9 @@ import copy
 import hashlib
 import json
 import uuid
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from decimal import Decimal
 
 import httpx
@@ -19,6 +22,14 @@ from app.services import feishu_client as fc
 def digest(value):
     from app.services.unified_finance_hash import canonical_digest
     return canonical_digest(value)
+
+
+def read_many(client,keys,read):
+    """Adapters without parallel transport keep their existing serial contract."""
+    if callable(getattr(client,'read_many',None)):
+        yield from client.read_many(keys,read)
+    else:
+        for key in keys:yield key,read(client,key)
 
 BASE_NAMES = {
     'calculation':'畔色财务 · 统一计算（并行核对）',
@@ -79,6 +90,51 @@ class ShadowFeishu:
         self.db=db;self.state=state;self.checkpoint=checkpoint
         self.state.setdefault('bases',{});self.state.setdefault('tables',{});self.state.setdefault('operations',{})
         self._http_client=None;self._closed=False
+        self.read_concurrency=1
+
+    def request_headers(self):
+        return fc._headers(self.db)
+
+    def read_many(self,keys,read):
+        """One fresh read barrier, bounded to three independent GET clients.
+
+        Credentials are obtained on the owner thread. SQLAlchemy sessions,
+        writes and checkpoints are never used by the reader threads. Results
+        are consumed in source order; at most three tables are prefetched.
+        Nothing is cached across barriers or formula convergence attempts.
+        """
+        workers=self.read_concurrency
+        if type(workers) is not int or not 1<=workers<=3:
+            raise ValueError('invalid_finance_read_concurrency')
+        if workers==1:
+            for key in keys:yield key,read(self,key)
+            return
+        if self._closed:raise RuntimeError('shadow_feishu_client_closed')
+        headers=self.request_headers()
+        state={name:self.state.get(name,{}) for name in ('bases','tables','table_partitions')}
+        def no_checkpoint(*args,**kwargs):raise ValueError('read_barrier_cannot_checkpoint')
+        class Reader(ShadowFeishu):
+            def request_headers(self):return headers
+            def request(self,method,path,**kwargs):
+                if method.upper()!='GET':raise ValueError('read_barrier_get_only')
+                return super().request(method,path,**kwargs)
+        iterator=iter(keys)
+        with ExitStack() as cleanup:
+            readers=[cleanup.enter_context(Reader(None,dict(state),no_checkpoint)) for _ in range(workers)]
+            # The executor exits before the clients, including on an error or
+            # early generator close. In-flight GETs cannot outlive this barrier.
+            with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='finance-read') as pool:
+                pending=deque()
+                for reader in readers:
+                    try:key=next(iterator)
+                    except StopIteration:break
+                    pending.append((key,reader,pool.submit(read,reader,key)))
+                while pending:
+                    key,reader,future=pending.popleft()
+                    yield key,future.result()
+                    try:following=next(iterator)
+                    except StopIteration:continue
+                    pending.append((following,reader,pool.submit(read,reader,following)))
 
     def request(self,method,path,**kwargs):
         if self._closed:
@@ -92,7 +148,7 @@ class ShadowFeishu:
         method=method.upper()
         for attempt in range(2 if method=='GET' else 1):
             try:
-                response=self._http_client.request(method,fc._BASE+path,headers=fc._headers(self.db),**kwargs)
+                response=self._http_client.request(method,fc._BASE+path,headers=self.request_headers(),**kwargs)
                 break
             except httpx.TransportError as exc:
                 if method=='GET' and attempt==0:

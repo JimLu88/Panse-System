@@ -313,14 +313,15 @@ class FormulaCalculation:
         expected['calculation_02']={self.batch+':'+r['id']:{name:r[key] for name,key in mapping.items() if key not in ('order_cost_cents','period_cost_cents')} for r in result['datasets']['orders']}
         return expected
 
-    def records(self,key):
+    def records(self,key,reader=None):
         """Read each physical shard once; never substitute an older formula field."""
+        reader=reader or self.client
         if not self.topology:
-            yield from self.client.records(key)
+            yield from reader.records(key)
             return
         aliases=self._formula_names.get(key,{})
         for physical in self.topology.physical_keys(key):
-            for record in self.client.records(physical):
+            for record in reader.records(physical):
                 fields=dict(record['fields'])
                 for logical,actual in aliases.items():
                     fields.pop(logical,None)
@@ -343,14 +344,16 @@ class FormulaCalculation:
         return {name:name for name in self.visible_formula_names(key)}
 
     def verify(self,result,*,attempts=8,wait_seconds=2,extra_expected=None,known_flags=None):
+        from app.services.unified_finance_feishu import read_many
         expected=self.expected_values(result)
         expected.update(extra_expected or {})
         last=[];observed={}
         for attempt in range(attempts):
             last=[];observed={}
-            for table,rows in expected.items():
+            for table,records in read_many(self.client,list(expected),lambda reader,key:list(self.records(key,reader))):
+                rows=expected[table]
                 found={}
-                for record in self.records(table):
+                for record in records:
                     f=record['fields']
                     if scalar(f.get('批次'))!=self.batch:
                         continue

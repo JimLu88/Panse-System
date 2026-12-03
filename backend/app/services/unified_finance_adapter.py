@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from app.services.unified_finance_catalog import get_catalog
-from app.services.unified_finance_feishu import ShadowFeishu, digest, scalar, validate_numeric_rows
+from app.services.unified_finance_feishu import ShadowFeishu, digest, scalar, validate_numeric_rows, read_many
 from app.services.unified_finance_formulas import FormulaCalculation
 from app.services.unified_finance_projection import project
 from app.services.unified_finance_schema import physical_specs
@@ -24,11 +24,12 @@ from app.services.unified_finance_sharding import (
 class UnifiedFinanceFeishuAdapter:
     def __init__(self,credential_db,*,bootstrap=None,binding_callback=None,
                  persistent_state=None,persist_state=None,archive_root=None,partitioned_checkpoint=False,
-                 incremental_working_set=False):
+                 incremental_working_set=False,read_concurrency=1):
         self.credential_db=credential_db;self.bootstrap=bootstrap;self.binding_callback=binding_callback
         self.persistent_state=persistent_state;self.persist_state=persist_state
         self.partitioned_checkpoint=partitioned_checkpoint
         self.incremental_working_set=incremental_working_set
+        self.read_concurrency=read_concurrency
         self.archive_root=Path(archive_root) if archive_root else None
         self._plans={}
         self.prepared_batch_id=None
@@ -84,11 +85,13 @@ class UnifiedFinanceFeishuAdapter:
             checked=set()
             client=RollingShadowFeishu(self.credential_db,self.persistent_state,save,archive_check=archived,
                 status_archive=lambda prior,record:archive_status_record(self.archive_root,prior,record))
+            client.read_concurrency=self.read_concurrency
             self._clients.append(client)
             return client
         if not state and self.bootstrap:
             state.update(copy.deepcopy(self.bootstrap));checkpoint(state)
         client=ShadowFeishu(self.credential_db,state,checkpoint)
+        client.read_concurrency=self.read_concurrency
         self._clients.append(client)
         return client
 
@@ -115,10 +118,9 @@ class UnifiedFinanceFeishuAdapter:
             client.ensure_tables(key,[s for s in specs if s['base_key']==key])
         # Feishu batch_create creates the table shell but can omit supplied
         # fields. Explicitly inspect every planned schema before inserting data.
-        prepared_fields={}
+        prepared_fields=dict(read_many(client,[s['key'] for s in specs],lambda reader,key:reader.fields(key)))
         for position,spec in enumerate(specs,1):
-            current=client.fields(spec['key'])
-            prepared_fields[spec['key']]=current
+            current=prepared_fields[spec['key']]
             for column in spec['fields']:
                 found=current.get(column['field_name'])
                 if found and found['type']!=column['type']:
@@ -322,7 +324,12 @@ class UnifiedFinanceFeishuAdapter:
                                  publish_binding=False)
         for key,rows in plan['inputs'].items():
             append_logical(client,key,rows)
-        input_readback={k:self._readback(client,k,rows,batch.id) for k,rows in plan['inputs'].items()}
+        def read_set(values):
+            def read(reader,key):
+                stamp=client.record_batch_for(key,batch.id) if isinstance(client,RollingShadowFeishu) else batch.id
+                return self._readback(reader,key,values[key],stamp)
+            return dict(read_many(client,list(values),read))
+        input_readback=read_set(plan['inputs'])
         if digest(input_readback)!=plan['contract']['input_set_hash']:
             raise ValueError('input_manifest_readback_mismatch')
         del input_readback
@@ -407,7 +414,7 @@ class UnifiedFinanceFeishuAdapter:
                 table,name=identity.split(':',1)
                 if table==key and current.get(name,{}).get('property',{}).get('formula_expression')!=expression:
                     raise ValueError('formula_changed_during_projection')
-        final_sealed={k:self._readback(client,k,rows,batch.id) for k,rows in plan['sealed'].items()}
+        final_sealed=read_set(plan['sealed'])
         if digest(final_sealed)!=plan['contract']['sealed_set_hash']:
             raise ValueError('result_changed_during_projection')
         del final_sealed
