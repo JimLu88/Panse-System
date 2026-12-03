@@ -2,6 +2,21 @@ import pytest
 from app.services.unified_finance_feishu import ShadowFeishu, number
 
 
+def test_url_response_metadata_preserves_exact_link_label_and_unknown_properties():
+    from app.services.unified_finance_feishu import scalar
+    from app.services.unified_finance_rolling import matches, signature
+    expected={'link':'https://my.feishu.cn/base/example?table=one','text':'打开表格'}
+    observed={**expected,'type':'url'}
+    assert scalar(observed)==expected
+    assert observed['type']=='url'
+    assert matches({'链接':observed},{'链接':expected})
+    assert signature({'链接':observed},['链接'],[])==signature({'链接':expected},['链接'],[])
+    for changed in ({**observed,'link':expected['link']+'2'},
+                    {**observed,'text':'不同标题'}, {**observed,'type':'other'},
+                    {**observed,'extra':'unknown'}, {'link':expected['link'],'type':'url'}):
+        assert not matches({'链接':changed},{'链接':expected})
+
+
 def test_observed_feishu_15_digit_limit_blocks_before_requests():
     from app.services.unified_finance_feishu import validate_numeric_rows
     validate_numeric_rows([{'金额':999999999999999},{'金额':-999999999999999}])

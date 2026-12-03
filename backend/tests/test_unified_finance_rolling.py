@@ -49,6 +49,25 @@ def row(batch, amount=100, name='one'):
     return r
 
 
+def test_unknown_url_update_recovers_by_readback_without_replaying_write():
+    r=Remote()
+    first={**row(1),'链接':{'link':'https://my.feishu.cn/base/one','text':'打开表格'}}
+    r.client.append_records('t',[first]);r.archives.add('1')
+    second={**row(2),'链接':{'link':'https://my.feishu.cn/base/two','text':'打开表格'}}
+    r.fail_after=True
+    with pytest.raises(TimeoutError):r.client.append_records('t',[second])
+    assert r.state['rolling']['t']['pending']
+    for record in r.rows.values():record['fields']['链接']['type']='url'
+    calls=len(r.calls);r.fail_after=False
+    r.client.append_records('t',[second])
+    assert len(r.calls)==calls
+    assert r.state['rolling']['t']['pending'] is None
+    third={**row(3),'链接':{'link':'https://my.feishu.cn/base/three','text':'打开表格'}}
+    r.archives.add('2')
+    r.client.append_records('t',[third])
+    assert len(r.calls)==calls+1
+
+
 def test_large_multibyte_records_are_bounded_on_create_and_update():
     from app.services.unified_finance_rolling import MAX_RECORD_PAYLOAD_BYTES
     r=Remote()

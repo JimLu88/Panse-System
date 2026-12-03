@@ -47,6 +47,14 @@ MAX_EXACT_INT=999_999_999_999_999
 
 
 def scalar(value):
+    # Feishu may decorate a URL cell with type=url on update/readback.
+    # Keep both the destination and label exact; only this observed transport
+    # discriminator is metadata. Unknown keys/types must still fail comparison.
+    if (isinstance(value,dict) and value.get('type')=='url'
+            and set(value)<= {'link','text','type'}
+            and isinstance(value.get('link'),str)
+            and isinstance(value.get('text'),str)):
+        return {key:item for key,item in value.items() if key!='type'}
     if isinstance(value,list) and all(isinstance(v,dict) and 'text' in v for v in value):
         return ''.join(v['text'] for v in value)
     return value
