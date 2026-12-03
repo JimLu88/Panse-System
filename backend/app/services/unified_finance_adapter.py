@@ -23,10 +23,12 @@ from app.services.unified_finance_sharding import (
 
 class UnifiedFinanceFeishuAdapter:
     def __init__(self,credential_db,*,bootstrap=None,binding_callback=None,
-                 persistent_state=None,persist_state=None,archive_root=None,partitioned_checkpoint=False):
+                 persistent_state=None,persist_state=None,archive_root=None,partitioned_checkpoint=False,
+                 incremental_working_set=False):
         self.credential_db=credential_db;self.bootstrap=bootstrap;self.binding_callback=binding_callback
         self.persistent_state=persistent_state;self.persist_state=persist_state
         self.partitioned_checkpoint=partitioned_checkpoint
+        self.incremental_working_set=incremental_working_set
         self.archive_root=Path(archive_root) if archive_root else None
         self._plans={}
         self.prepared_batch_id=None
@@ -93,6 +95,21 @@ class UnifiedFinanceFeishuAdapter:
     def _plan(self,client,snapshot,result,batch):
         from app.services import unified_finance_formula_extensions as ext
         catalog=get_catalog()
+        working = isinstance(client,RollingShadowFeishu) and (self.incremental_working_set or client.working_set)
+        if working:
+            client.working_set=True
+            client.write_batch_id=int(batch.id)
+            client.state['incremental_working_set_v1']={'version':1}
+        physical_batch=client.record_batch_for('calculation_01',batch.id) if working else batch.id
+        def working_rows(key, rows):
+            if working and client.uses_working_set(key):
+                for row in rows:
+                    prefix=str(row['批次'])+':'
+                    if not str(row['记录编号']).startswith(prefix):
+                        raise ValueError('working_set_projection_identity_invalid')
+                    row['记录编号']=str(physical_batch)+':'+row['记录编号'][len(prefix):]
+                    row['批次']=str(physical_batch)
+            return rows
         specs=physical_specs(catalog)
         for key in dict.fromkeys(s['base_key'] for s in specs):
             client.ensure_tables(key,[s for s in specs if s['base_key']==key])
@@ -117,7 +134,7 @@ class UnifiedFinanceFeishuAdapter:
                 client.checkpoint(client.state)
         def calculation(topology,fields):
             from app.services.unified_finance_formula_topology import topology_generation
-            value=FormulaCalculation(client,batch.id,prepared_fields=fields,
+            value=FormulaCalculation(client,physical_batch,prepared_fields=fields,
                 table_parts=topology or None,formula_generation=topology_generation(topology) if topology else None)
             ext.install_extension_inputs(value)
             from app.services.unified_finance_inventory import install_inventory_formulas
@@ -142,8 +159,9 @@ class UnifiedFinanceFeishuAdapter:
         prior_topology=client.state.get('formula_partition_topology',{})
         calc=calculation(prior_topology,prepared_fields)
         inputs=input_rows(calc)
-        sealed={s['table_key']:project_table(s,snapshot,result,batch.id) for s in catalog['tables']}
+        sealed={s['table_key']:working_rows(s['table_key'],project_table(s,snapshot,result,batch.id)) for s in catalog['tables']}
         supports=foundation_rows(snapshot,result,batch.id,catalog=catalog)
+        for key,rows in supports.items():working_rows(key,rows)
         if set(supports)&set(inputs):
             raise ValueError('formula_support_projection_overlap')
         sealed.update(supports)
@@ -184,6 +202,7 @@ class UnifiedFinanceFeishuAdapter:
             bindings['control_06']=prepare_case_navigation(client,batch.id)
         directories=directory_rows(catalog,bindings,snapshot,result,batch.id,
             support_rows=supports,formula_inputs=inputs)
+        for key,rows in directories.items():working_rows(key,rows)
         for key in directories:
             existing=calc.prepare_fields(key)
             for spec in DIRECTORY_FIELDS:
@@ -254,6 +273,7 @@ class UnifiedFinanceFeishuAdapter:
         return plan['contract']
 
     def _readback(self,client,key,wanted,batch_id):
+        if isinstance(client,RollingShadowFeishu):batch_id=client.record_batch_for(key,batch_id)
         expected={row['记录编号']:row for row in wanted};actual={}
         controlled_numbers={name for part in parts_for(client.state,key)
                             for name,f in client.fields(part).items() if f['type']==2}
@@ -324,13 +344,14 @@ class UnifiedFinanceFeishuAdapter:
         history=result.get('datasets',{}).get('historical_months',result.get('datasets',{}).get('months',[]))
         years=sorted({int(row['month'][:4]) for row in history})
         def current_view(key,visible,monthly=False):
+            visible_batch=client.record_batch_for(key,batch.id) if isinstance(client,RollingShadowFeishu) else batch.id
             if monthly and '期间' in client.fields(key):
                 visible=set(visible)|{'期间'};visible.discard('月份')
             if not monthly or not isinstance(client,RollingShadowFeishu):
-                return client.fixed_view(key,batch.id,visible_fields=visible)
-            url=client.fixed_view(key,batch.id,visible_fields=visible,year=report_year)
+                return client.fixed_view(key,visible_batch,visible_fields=visible)
+            url=client.fixed_view(key,visible_batch,visible_fields=visible,year=report_year)
             for value in years:
-                client.fixed_view(key,batch.id,visible_fields=visible,year=value,view_name=f'{value}年')
+                client.fixed_view(key,visible_batch,visible_fields=visible,year=value,view_name=f'{value}年')
             return url
         table_specs={s['table_key']:s for s in plan['catalog']['tables']+plan['catalog'].get('support_tables',[])}
         # Formula and operand tables also get a current-version view/binding.
@@ -360,7 +381,7 @@ class UnifiedFinanceFeishuAdapter:
                 binding={'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True}
                 if isinstance(client,RollingShadowFeishu) and spec.get('allowed_note') and not spec.get('read_only'):
                     owned=client.state.get('rolling',{}).get(physical,{}).get('rows',{})
-                    if any(str(r['batch_id'])!=str(batch.id) for r in owned.values()):
+                    if any(r.get('retired') for r in owned.values()):
                         binding['retained_notes_url']=client.retained_notes_view(physical,visible_fields=visible)
                 physical_bindings.append(binding)
             bindings[key]={**physical_bindings[0],**plan.get('partition_bindings',{}).get(key,{})}

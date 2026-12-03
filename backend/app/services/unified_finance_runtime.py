@@ -217,7 +217,8 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
                 row.revision += 1
                 db.commit()
             adapter = adapter_class(credentials, persistent_state=workspace,
-                persist_state=persist, archive_root=root, binding_callback=bind, partitioned_checkpoint=True)
+                persist_state=persist, archive_root=root, binding_callback=bind, partitioned_checkpoint=True,
+                incremental_working_set=True)
             if callable(getattr(adapter, 'close', None)):
                 cleanup.callback(adapter.close)
             # Pull only the one user-editable note column before capturing a new

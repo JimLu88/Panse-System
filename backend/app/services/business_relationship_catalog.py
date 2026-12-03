@@ -557,7 +557,7 @@ NODES += [
     node('finance.unified_store','不可变历史批次','finance','源版本/结果集hash/备注修订/发布指针','services/unified_finance_store.py','def verify_and_publish','此处发布只指新并行系统；晚批不能盖新批，旧账切换没有入口。'),
     node('finance.unified_notes','唯一人工备注列','finance','你的备注/版本/原记录锚点/处理结果','services/unified_finance_notes.py','def apply_notes','只作用于新试算；ERP与飞书并发保留冲突，不推测实际交易。'),
     node('finance.unified_feishu','独立飞书传输','sync','指定新Base/字段所有权/未知结果回读','services/unified_finance_feishu.py','class ShadowFeishu','不用旧删字段同步器；不通知、不改旧飞书表。'),
-    node('finance.unified_rolling','当前表更新与历史封存','sync','稳定业务行ID/受控哈希/归档','services/unified_finance_rolling.py','class RollingShadowFeishu','保留远端记录ID与人工备注；新批次仍更新批次标记，不能把字段差量宣传为仅更新变动行。'),
+    node('finance.unified_rolling','当前表更新与历史封存','sync','稳定业务行ID/受控哈希/归档','services/unified_finance_rolling.py','class RollingShadowFeishu','当前明细标记与真实财务批次分开；升级后只写变动行，仍整批回读归档。留存行保留原记录ID、人工备注及最后有来源的批次；运行状态和导航单独更新。'),
     node('finance.unified_status_history','运行状态独立留痕','governance','control_04/原状态/所有权hash','services/unified_finance_rolling.py','def archive_status_record','准备失败可能没有财务归档；只对运行状态单独封存，不伪造财务档、不放开金额明细归档校验。'),
     node('finance.unified_backup','新财务库一致性备份恢复','governance','SQLite/人工备注/月结/规则/检查点/归档','cli/unified_finance_backup.py','def create_backup','在线备份提交事务，完整核验文件和原归档；恢复仅到不存在的新目录且关闭自动运行。'),
     {'id':'finance.unified_backup_schedule','label':'财务每日备份服务','domain':'automation','field':'03:30 Asia/Shanghai/同日去重/三次重试',

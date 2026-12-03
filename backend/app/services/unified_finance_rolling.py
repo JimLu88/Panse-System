@@ -17,6 +17,10 @@ from pathlib import Path
 from app.services.unified_finance_feishu import ShadowFeishu, digest, scalar, validate_numeric_rows
 from app.services.unified_finance_hash import archive_digest
 
+WORKING_BATCH = 'current'
+RETIRED_BATCH = 'retired'
+OPERATIONAL_TABLES = {'control_04', 'control_06', 'partition_directory', 'case_partition_directory'}
+
 
 def archive_batch(root, batch_id, payload):
     root = Path(root) / 'archives'
@@ -127,11 +131,26 @@ class RollingShadowFeishu(ShadowFeishu):
         super().__init__(db, state, checkpoint)
         self.archive_check = archive_check
         self.status_archive = status_archive
+        self.working_set = bool(state.get('incremental_working_set_v1'))
+        self.write_batch_id = None
         self.state.setdefault('rolling', {})
         self._fields_cache = {}
 
     def _owned(self, key):
         return self.state['rolling'].setdefault(key, {'rows': {}, 'pending': None})
+
+    def uses_working_set(self, key):
+        return self.working_set and key.split('__part_', 1)[0] not in OPERATIONAL_TABLES
+
+    def record_batch_for(self, key, batch_id):
+        return WORKING_BATCH if self.uses_working_set(key) else str(batch_id)
+
+    def _archival_batch(self, key, row):
+        if not self.uses_working_set(key):
+            return row['批次']
+        if type(self.write_batch_id) is not int or self.write_batch_id <= 0:
+            raise ValueError('working_set_financial_batch_required')
+        return str(self.write_batch_id)
 
     def _checkpoint(self, key):
         if getattr(self.checkpoint, 'supports_dirty_table', False):
@@ -164,6 +183,12 @@ class RollingShadowFeishu(ShadowFeishu):
                 if record is None or not matches(record['fields'], item['after']):
                     raise ValueError('rolling_update_unknown_readback_required')
                 owned['rows'][item['logical_id']] = ownership(item['record_id'], item['after'], item['batch_id'])
+                # The physical current-set stamp is separate from the real,
+                # immutable financial batch that last changed this record.
+                if item['after'].get('批次') in (WORKING_BATCH, RETIRED_BATCH):
+                    owned['rows'][item['logical_id']]['record_batch_id'] = item['after']['批次']
+                if item.get('retired'):
+                    owned['rows'][item['logical_id']]['retired'] = True
         owned['pending'] = None
         self._checkpoint(key)
 
@@ -184,7 +209,7 @@ class RollingShadowFeishu(ShadowFeishu):
                     prefix,logical=str(ident).split(':',1)
                     prior=owned['rows'].get(logical)
                     record=by_record.get(prior.get('record_id')) if prior else None
-                    if (not prior or str(prior['batch_id'])!=prefix or not record
+                    if (not prior or str(prior.get('record_batch_id',prior['batch_id']))!=prefix or not record
                             or scalar(record['fields'].get(identity))!=ident
                             or signature(record['fields'],prior['names'],prior['numeric'])!=prior['signature']):
                         raise ValueError('rolling_legacy_create_unknown_requires_recovery')
@@ -192,6 +217,8 @@ class RollingShadowFeishu(ShadowFeishu):
                 self._checkpoint(key)
         desired = {}
         for row in rows:
+            if self.uses_working_set(key) and str(row.get('批次')) != WORKING_BATCH:
+                raise ValueError('working_set_row_stamp_required')
             logical = stable_identity(row, identity)
             if logical in desired:
                 raise ValueError('duplicate_rolling_identity')
@@ -217,7 +244,25 @@ class RollingShadowFeishu(ShadowFeishu):
                 continue
             self._archive_previous(key, prior, record)
             update.append({'logical_id': logical, 'record_id': record['record_id'],
-                           'after': after, 'batch_id': row['批次']})
+                           'after': after, 'batch_id': self._archival_batch(key, row)})
+        if self.uses_working_set(key):
+            # Retired rows keep their record ID and human notes. An explicit
+            # non-current stamp excludes them from both formulas and views.
+            for logical, prior in owned['rows'].items():
+                if logical in desired:
+                    continue
+                record = by_record.get(prior['record_id'])
+                if record is None or signature(record['fields'],prior['names'],prior['numeric']) != prior['signature']:
+                    raise ValueError('retired_rolling_record_changed')
+                if prior.get('retired') and prior.get('record_batch_id') == RETIRED_BATCH:
+                    continue
+                self._archive_previous(key, prior, record)
+                after = {name:record['fields'].get(name) for name in prior['names']}
+                after.update({'批次':RETIRED_BATCH,identity:RETIRED_BATCH+':'+logical})
+                update.append({'logical_id':logical,'record_id':prior['record_id'], 'after':after,
+                    # The retiring snapshot no longer contains this source.
+                    # Notes must still resolve against its last real version.
+                    'batch_id':prior['batch_id'],'retired':True})
         # Check before changing any row: do not partly update a table and then
         # discover that new identities cannot fit. Overflow planning happens
         # at the logical-table layer and never moves existing human notes.
@@ -251,7 +296,7 @@ class RollingShadowFeishu(ShadowFeishu):
         for offset in range(0,len(missing),500):
             chunk=missing[offset:offset+500]
             pending={'kind':'create','items':[{'logical_id':stable_identity(row,identity),
-                'after':copy.deepcopy(row),'batch_id':row['批次']} for row in chunk]}
+                'after':copy.deepcopy(row),'batch_id':self._archival_batch(key,row)} for row in chunk]}
             owned['pending']=pending;self._checkpoint(key)
             response=self.request('POST',self.table_path(key)+'/records/batch_create',
                 json={'records':[{'fields':row} for row in chunk]})
@@ -259,6 +304,8 @@ class RollingShadowFeishu(ShadowFeishu):
             self._adopt(key,pending,{r['record_id']:r for r in created})
             for row in chunk:
                 ids[row[identity]]=owned['rows'][stable_identity(row,identity)]['record_id']
+        if self.uses_working_set(key):
+            return ids
         retired = False
         for logical, prior in list(owned['rows'].items()):
             if logical in desired:

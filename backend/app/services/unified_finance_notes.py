@@ -430,13 +430,15 @@ def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None,
                 identity_owner = {"table": table, "physical_table": physical,
                                   "logical_id": logical, "record_id": record.get("record_id")}
                 identity_key = _identity_conflict_key(table, physical, logical, record.get("record_id"))
-                if record_batch != str(owner.get("batch_id")) or identity != record_batch + ":" + logical:
+                if record_batch != str(owner.get("record_batch_id",owner.get("batch_id"))) or identity != record_batch + ":" + logical:
                     report["source_missing"].append({"table": table, "row_id": logical, "reason": "owned_remote_identity_changed"})
                     _issue_control(db, identity_key,
                         {"table": table, "table_key": dataset, "row_id": logical.removeprefix(dataset + ":"),
                          "state": "conflict", "reason": "owned_remote_identity_changed", "local_note_id": None,
                          "owner": identity_owner})
                     continue
+                if owner.get('record_batch_id') is not None:
+                    retired = bool(owner.get('retired'))
                 try:
                     original_batch_id = int(owner["batch_id"])
                 except (ValueError, TypeError, KeyError):
