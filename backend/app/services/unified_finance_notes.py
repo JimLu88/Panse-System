@@ -406,6 +406,7 @@ def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None,
         return _pull_feishu_notes(db,client,records_reader=reader,**options)
     specs=catalog.get_catalog()
     selected=set(table_keys) if table_keys is not None else set(client.state.get('tables',{}))
+    options['table_keys']=selected  # Preserve one-shot selections for the processing pass.
     keys=[]
     for spec in specs['tables']+specs['support_tables']:
         table=spec['table_key'];parts=parts_for(client.state,table)

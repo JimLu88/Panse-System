@@ -12,7 +12,8 @@ from tests.test_unified_finance_notes import prepare
 
 
 @pytest.mark.parametrize('failure',[False,True])
-def test_parallel_notes_preserve_order_and_rollback_on_later_read_failure(finance_db_session,monkeypatch,failure):
+@pytest.mark.parametrize('one_shot_selection',[False,True])
+def test_parallel_notes_preserve_order_and_rollback_on_later_read_failure(finance_db_session,monkeypatch,failure,one_shot_selection):
     db=finance_db_session;_,batch=prepare(db);owner=threading.get_ident()
     keys=['a','b','c','d'];clients=[];requested=[];saved=[]
     monkeypatch.setattr(notes.catalog,'get_catalog',lambda:{'tables':[
@@ -46,14 +47,15 @@ def test_parallel_notes_preserve_order_and_rollback_on_later_read_failure(financ
             'batch_id':batch.id,'record_batch_id':'current'}}} for key in keys}}
     with feishu.ShadowFeishu(db,state,lambda *_:pytest.fail('reader checkpointed')) as client:
         client.read_concurrency=3
+        selection=iter(keys) if one_shot_selection else None
         if failure:
             with pytest.raises(feishu.fc.FeishuError,match='test-late-read-failure'):
-                notes.pull_feishu_notes(db,client,batch_id=batch.id,remote_batch_id='current',records_reader=client.notes_records)
+                notes.pull_feishu_notes(db,client,batch_id=batch.id,remote_batch_id='current',records_reader=client.notes_records,table_keys=selection)
             assert saved==['AI软件订阅']
             db.rollback()
             assert list(db.scalars(select(UnifiedFinanceNote)))==[]
         else:
-            result=notes.pull_feishu_notes(db,client,batch_id=batch.id,remote_batch_id='current',records_reader=client.notes_records)
+            result=notes.pull_feishu_notes(db,client,batch_id=batch.id,remote_batch_id='current',records_reader=client.notes_records,table_keys=selection)
             assert result['imported']==1 and result['unchanged']==3 and not result['conflicts']
             assert saved==['AI软件订阅'] and len(list(db.scalars(select(UnifiedFinanceNote))))==1
     assert len(clients)==3 and all(c.is_closed for c in clients)
