@@ -1,6 +1,6 @@
 {
   "version": "2026-12-03.unified-finance-integrated",
-  "reviewed_at": "2026-12-03T18:32:05.925906+00:00",
+  "reviewed_at": "2026-12-03T18:51:40.158354+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -161,7 +161,7 @@
     "backend/app/main.py": "8a7d11e60c9e65f3fdf2a8c7a6d18231e6d862d4970ab9d0d88e3a80f8efb475",
     "backend/app/services/unified_finance_database.py": "43cdefbc738cbabf0f38208ec3b538b58263c34f751a23791084041c2e78baf8",
     "backend/app/services/unified_finance_engine.py": "cfd5e9231a353f4481c51c6a26f8c4433b99b8286f93568785bd64905c90149f",
-    "backend/app/services/unified_finance_rolling.py": "5750a05a9e543bb48076512abe9879dbf94e3e5a93c47ed826b844bfde350b2b",
+    "backend/app/services/unified_finance_rolling.py": "8fd0f298e294a94fa7c50f3fb7d9bc2280a661bf96802c2c94d891928e47c54d",
     "backend/app/services/unified_finance_triggers.py": "4f910c5f861d39025725ffc13c9eb9937c8fdf5d4821d3c3dd2aa133d69771df",
     "backend/app/services/unified_finance_directory.py": "8b1c7e0bb5ca136def0623ce5f63fd97c1467e03d6668d6aa8ecd62dc3456198",
     "backend/app/services/unified_finance_formula_extensions.py": "7084d2b5840fdc4ef40f7b3eb85bf2359be6e03b6103a7c56842b3bed5a19cb4",

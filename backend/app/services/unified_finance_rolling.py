@@ -21,6 +21,33 @@ WORKING_BATCH = 'current'
 RETIRED_BATCH = 'retired'
 OPERATIONAL_TABLES = {'control_04', 'control_06', 'partition_directory', 'case_partition_directory'}
 
+# Count alone is insufficient for rows with many detail continuation columns.
+# This is a conservative transport budget, not an asserted Feishu cell limit.
+MAX_RECORD_PAYLOAD_BYTES = 256 * 1024
+
+
+def record_chunks(items, encode_record):
+    """Plan sequential requests within both row-count and UTF-8 body budgets.
+
+    Plan the complete set before writing so an oversized individual record
+    cannot be discovered only after earlier requests have changed the table.
+    The envelope and commas match httpx's compact JSON encoding.
+    """
+    chunks = []; chunk = []; size = len(b'{"records":[]}')
+    for item in items:
+        encoded = json.dumps(encode_record(item), ensure_ascii=False,
+                             separators=(',', ':'), allow_nan=False).encode('utf-8')
+        if len(encoded) + len(b'{"records":[]}') > MAX_RECORD_PAYLOAD_BYTES:
+            raise ValueError('finance_record_payload_budget_exceeded')
+        addition = len(encoded) + bool(chunk)
+        if chunk and (len(chunk) >= 500 or size + addition > MAX_RECORD_PAYLOAD_BYTES):
+            chunks.append(chunk); chunk = []; size = len(b'{"records":[]}')
+            addition = len(encoded)
+        chunk.append(item); size += addition
+    if chunk:
+        chunks.append(chunk)
+    return chunks
+
 
 def archive_batch(root, batch_id, payload):
     root = Path(root) / 'archives'
@@ -300,8 +327,12 @@ class RollingShadowFeishu(ShadowFeishu):
         from app.services.unified_finance_sharding import HARD_ROW_LIMIT
         if len(remote) + len(missing) > HARD_ROW_LIMIT:
             raise ValueError('partition_record_capacity_exceeded:' + key)
-        for offset in range(0, len(update), 500):
-            chunk = update[offset:offset+500]
+        def encode_update(r):
+            return {'record_id': r['record_id'],
+                    'fields': changed_managed_fields(by_record[r['record_id']]['fields'], r['after'])}
+        update_chunks = record_chunks(update, encode_update)
+        create_chunks = record_chunks(missing, lambda row: {'fields': row})
+        for chunk in update_chunks:
             pending = {'kind': 'update', 'items': copy.deepcopy(chunk)}
             owned['pending'] = pending
             self._checkpoint(key)
@@ -324,8 +355,7 @@ class RollingShadowFeishu(ShadowFeishu):
             # rereads the complete table at the end. An unknown request is
             # reconciled from one fresh full read on the next invocation.
             self._adopt(key, pending, current)
-        for offset in range(0,len(missing),500):
-            chunk=missing[offset:offset+500]
+        for chunk in create_chunks:
             pending={'kind':'create','items':[{'logical_id':stable_identity(row,identity),
                 'after':copy.deepcopy(row),'batch_id':self._archival_batch(key,row)} for row in chunk]}
             owned['pending']=pending;self._checkpoint(key)

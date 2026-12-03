@@ -49,6 +49,44 @@ def row(batch, amount=100, name='one'):
     return r
 
 
+def test_large_multibyte_records_are_bounded_on_create_and_update():
+    from app.services.unified_finance_rolling import MAX_RECORD_PAYLOAD_BYTES
+    r=Remote()
+    rows=[{**row(1,name=str(i)), '详情': '玻璃😀'*1000} for i in range(80)]
+    r.client.append_records('t',rows)
+    assert len(r.rows)==80 and len(r.calls)>1
+    r.archives.add('1')
+    newer=[{**row(2,name=str(i)), '详情': '钢板😀'*1000} for i in range(80)]
+    r.client.append_records('t',newer)
+    for _,_,request in r.calls:
+        body=json.dumps(request['json'],ensure_ascii=False,separators=(',',':')).encode()
+        assert len(body)<=MAX_RECORD_PAYLOAD_BYTES
+        assert len(request['json']['records'])<=500
+    assert len(r.rows)==80
+    assert all(v['fields']['详情']=='钢板😀'*1000 for v in r.rows.values())
+
+
+def test_oversize_single_record_blocks_before_any_write():
+    from app.services.unified_finance_rolling import MAX_RECORD_PAYLOAD_BYTES
+    r=Remote()
+    with pytest.raises(ValueError,match='record_payload_budget'):
+        r.client.append_records('t',[row(1),{**row(1,name='large'),'详情':'x'*MAX_RECORD_PAYLOAD_BYTES}])
+    assert not r.calls and not r.rows and not r.state['rolling']['t']['pending']
+
+
+def test_large_chunk_unknown_create_adopts_without_duplicate():
+    r=Remote();r.fail_after=True
+    rows=[{**row(1,name=str(i)), '详情':'明细'*4000} for i in range(40)]
+    with pytest.raises(TimeoutError):
+        r.client.append_records('t',rows)
+    created=len(r.rows)
+    assert 0<created<40
+    r.fail_after=False
+    r.client.append_records('t',rows)
+    assert len(r.rows)==40
+    assert len({v['fields']['记录编号'] for v in r.rows.values()})==40
+
+
 def test_daily_refresh_keeps_single_record_and_human_note():
     r=Remote(); r.client.append_records('t', [row(1)])
     r.rows['r1']['fields'].update({'你的备注':'房租', '自建列':'保留'})
