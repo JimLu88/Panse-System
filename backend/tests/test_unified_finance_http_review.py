@@ -37,6 +37,9 @@ def local_http(monkeypatch):
             payload = {'code': 0, 'data': {'ok': True}}
             if self.path == '/api-error':
                 payload = {'code': 99991400, 'msg': 'fixture-rate-limit'}
+            endpoint=self.path.split('?',1)[0]
+            if endpoint == '/not-ready-always' or (endpoint == '/not-ready-once' and count[self.path] == 1):
+                payload = {'code': 1254607, 'msg': 'Data not ready'}
             raw = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -102,3 +105,21 @@ def test_adapter_closes_each_actual_connection_pool(local_http):
     adapter.close()
     with pytest.raises(RuntimeError, match='unified_finance_adapter_closed'):
         adapter.client({}, lambda state: None)
+
+
+def test_index_lag_retries_same_read_but_never_a_write(local_http, monkeypatch):
+    calls,count,_=local_http
+    sleeps=[]
+    monkeypatch.setattr(feishu.time,'sleep',sleeps.append)
+    with feishu.ShadowFeishu(None,{},lambda state:None) as client:
+        assert client.request('GET','/not-ready-once',params={'page_token':'same-page'})=={'ok':True}
+        assert [row[1] for row in calls]==['/not-ready-once?page_token=same-page']*2
+        assert sleeps==[1]
+        with pytest.raises(feishu.fc.FeishuError) as error:
+            client.request('GET','/not-ready-always')
+        assert error.value.code==1254607 and count['/not-ready-always']==4
+        assert sleeps==[1,1,2,4]
+        with pytest.raises(feishu.fc.FeishuError):
+            client.request('POST','/not-ready-always',json={'amount':19400})
+        assert count['/not-ready-always']==5 and calls[-1][0]=='POST'
+        assert sleeps==[1,1,2,4]

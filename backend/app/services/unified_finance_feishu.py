@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import time
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -146,20 +147,25 @@ class ShadowFeishu:
                 limits=httpx.Limits(max_connections=2,max_keepalive_connections=2,keepalive_expiry=60.0),
                 follow_redirects=False)
         method=method.upper()
-        for attempt in range(2 if method=='GET' else 1):
+        for attempt in range(4 if method=='GET' else 1):
             try:
                 response=self._http_client.request(method,fc._BASE+path,headers=self.request_headers(),**kwargs)
-                break
             except httpx.TransportError as exc:
                 if method=='GET' and attempt==0:
                     continue
                 # A write may already have happened. Its caller owns exact-ID
                 # reconciliation; never replay a write at the transport layer.
                 raise fc.FeishuError(f'飞书财务请求网络失败: {exc}') from exc
-        data=fc._json(response)
-        if data.get('code')!=0:
-            raise fc.FeishuError(f"飞书 API 错误: {data.get('msg')} (code={data.get('code')})",code=data.get('code'))
-        return data.get('data',{})
+            data=fc._json(response)
+            # Feishu may acknowledge a write before its record index is ready.
+            # Retry only the identical read, with a shared four-attempt budget.
+            # A write error remains unknown to this layer and is never replayed.
+            if method=='GET' and data.get('code')==fc.ERR_DATA_NOT_READY and attempt<3:
+                time.sleep(2**attempt)
+                continue
+            if data.get('code')!=0:
+                raise fc.FeishuError(f"飞书 API 错误: {data.get('msg')} (code={data.get('code')})",code=data.get('code'))
+            return data.get('data',{})
 
     def close(self):
         if not self._closed:
