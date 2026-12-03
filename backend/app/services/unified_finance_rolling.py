@@ -126,6 +126,28 @@ def changed_managed_fields(actual, after):
             if name!='你的备注' and not matches(actual,{name:value})}
 
 
+def retained_managed_fields(fields, prior):
+    """Keep the original declared numeric types when a row is retired.
+
+    Feishu list/get endpoints can serialize the same Number cell differently.
+    Only the original numeric ownership metadata permits numeric conversion;
+    text identities such as '001' must remain text.
+    """
+    after={name:scalar(fields.get(name)) for name in prior['names']}
+    for name in prior['numeric']:
+        value=after[name]
+        if value in (None,'',[]):
+            after[name]=None
+            continue
+        if isinstance(value,bool):raise ValueError('invalid_retained_numeric_value')
+        number=Decimal(str(value))
+        if not number.is_finite():raise ValueError('invalid_retained_numeric_value')
+        after[name]=int(number) if number==number.to_integral_value() else float(number)
+        if Decimal(str(after[name]))!=number:raise ValueError('retained_numeric_precision_loss')
+    validate_numeric_rows([after])
+    return after
+
+
 class RollingShadowFeishu(ShadowFeishu):
     def __init__(self, db, state, checkpoint, *, archive_check, status_archive=None):
         super().__init__(db, state, checkpoint)
@@ -167,6 +189,15 @@ class RollingShadowFeishu(ShadowFeishu):
     def _adopt(self, key, pending, actual):
         owned = self._owned(key)
         for item in pending['items']:
+            if item.get('retired'):
+                prior=owned['rows'].get(item['logical_id'])
+                if (not prior or item['record_id']!=prior['record_id']
+                        or item['batch_id']!=prior['batch_id']
+                        or set(item['after'])!=set(prior['names'])):
+                    raise ValueError('retired_pending_ownership_changed')
+                # Recover an earlier journal with number-as-text serialization
+                # by exact original numeric type, without resending the write.
+                item={**item,'after':retained_managed_fields(item['after'],prior)}
             if pending['kind']=='create':
                 matches_=[r for r in actual.values() if scalar(r['fields'].get('记录编号'))==item['after']['记录编号']]
                 if len(matches_)!=1:
@@ -257,7 +288,7 @@ class RollingShadowFeishu(ShadowFeishu):
                 if prior.get('retired') and prior.get('record_batch_id') == RETIRED_BATCH:
                     continue
                 self._archive_previous(key, prior, record)
-                after = {name:record['fields'].get(name) for name in prior['names']}
+                after = retained_managed_fields(record['fields'],prior)
                 after.update({'批次':RETIRED_BATCH,identity:RETIRED_BATCH+':'+logical})
                 update.append({'logical_id':logical,'record_id':prior['record_id'], 'after':after,
                     # The retiring snapshot no longer contains this source.
