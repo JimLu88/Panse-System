@@ -11,6 +11,20 @@ from app.services.unified_finance_directory import (
 from app.services.unified_finance_schema import physical_specs
 
 
+def test_large_details_roundtrip_unicode_without_extra_business_rows_or_amounts():
+    from app.services.unified_finance_directory import split_long_details
+    original=json.dumps({'价格':'玻璃😀'*20000,'quote':12345},ensure_ascii=False)
+    rows=[{'记录编号':'current:price:1','金额':123.45,'详情':original},
+          {'记录编号':'current:price:2','金额':8.2,'详情':'short'}]
+    names=split_long_details(rows)
+    assert rows[0]['详情']+''.join(rows[0][name] for name in sorted(names))==original
+    assert len(rows)==2 and [r['金额'] for r in rows]==[123.45,8.2]
+    assert all(len(v.encode('utf-8'))<=16000 for k,v in rows[0].items() if k=='详情' or k in names)
+    assert rows[1]['详情']=='short'
+    plan=display_plan({'table_key':'foundation_17'},rows[0])
+    assert names<=set(plan['hidden_fields'])
+
+
 def snapshot():
     return {'as_of': '2026-12-03', 'source_version': 'source-v1',
             'normalized': {}, 'source_datasets': {}, 'source_counts': {}}

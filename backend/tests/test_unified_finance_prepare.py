@@ -65,6 +65,31 @@ def planned():
     return client,adapter,source,result,batch,plan
 
 
+def test_long_source_details_are_fully_sealed_and_late_segment_edit_is_rejected():
+    import json
+    client=SchemaRemote();adapter=UnifiedFinanceFeishuAdapter(None)
+    source=snapshot(orders=[order()],components=[component()])
+    original={'id':'price-long','detail':'真实材料😀'*10000}
+    source['normalized']['price_snapshots']=[original]
+    result=calculate(source)
+    batch=SimpleNamespace(id=1,source_manifest={'fingerprint':'source'},result_hash='result')
+    plan=adapter._plan(client,source,result,batch);adapter._plans[batch.id]=plan
+    row=plan['sealed']['foundation_17'][0]
+    names=sorted(n for n in row if n.startswith('详情续'))
+    assert names and all(client.remote_fields['foundation_17'][n]['type']==1 for n in names)
+    assert json.loads(row['详情']+''.join(row[n] for n in names))==original
+    assert source['normalized']['price_snapshots']==[original]
+    plan['calc'].verify=lambda *args,**kwargs:{'state':'passed','checked_fields':1,'difference_count':0}
+    append=client.append_records
+    def write(key,rows):
+        append(key,rows)
+        if key==list(plan['sealed'])[-1]:
+            client.rows['foundation_17'][0]['fields'][names[-1]]='changed tail'
+    client.append_records=write
+    with pytest.raises(ValueError,match='external_value_readback_mismatch'):
+        adapter.execute(snapshot=source,result=result,batch=batch,state={},checkpoint=lambda _:None)
+
+
 def test_each_preparation_reads_every_table_once_and_next_preparation_reads_again():
     client,adapter,source,result,batch,first=planned()
     assert set(client.reads)=={s['key'] for s in physical_specs(get_catalog())}

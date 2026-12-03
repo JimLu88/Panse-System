@@ -12,7 +12,7 @@ from app.services.unified_finance_formulas import FormulaCalculation
 from app.services.unified_finance_projection import project
 from app.services.unified_finance_schema import physical_specs
 from app.services.unified_finance_directory import (
-    DIRECTORY_FIELDS, directory_rows, display_plan, foundation_rows, project_table,
+    DIRECTORY_FIELDS, directory_rows, display_plan, foundation_rows, project_table, split_long_details,
 )
 from app.services.unified_finance_rolling import RollingShadowFeishu, archive_batch, archive_status_record
 from app.services.unified_finance_hash import archive_digest
@@ -224,10 +224,21 @@ class UnifiedFinanceFeishuAdapter:
         # meaningful label/value, rather than exposing an empty first column.
         for key,rows in {**inputs,**sealed}.items():
             primary_names=set()
+            detail_columns=split_long_details(rows) if key in sealed else set()
             for physical in parts_for(client.state,key):
                 fields=calc.physical_fields.get(physical)
                 if fields is None:
                     fields=client.fields(physical);calc.physical_fields[physical]=fields
+                for name in sorted(detail_columns):
+                    found=fields.get(name)
+                    if found and found['type']!=1:
+                        raise ValueError('detail_continuation_field_type_changed:'+physical+':'+name)
+                    if not found:
+                        created=client.request('POST',client.table_path(physical)+'/fields',
+                            json={'field_name':name,'type':1})['field']
+                        if created.get('field_name')!=name or created.get('type')!=1 or not created.get('field_id'):
+                            raise ValueError('detail_continuation_field_create_failed')
+                        fields[name]=created
                 primary=next((f for f in fields.values() if f.get('is_primary')),None)
                 if primary and primary['type']==1:
                     name=primary['field_name']

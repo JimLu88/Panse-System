@@ -42,6 +42,29 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, default=str)
 
 
+def split_long_details(rows):
+    """Keep complete detail text on the same business row, without duplicating money.
+
+    4,000 Unicode code points occupy at most 16KB in UTF-8 (8K UTF-16 units).
+    Continuations are managed, hidden text columns and participate in readback.
+    """
+    names=set()
+    for row in rows:
+        detail=row.get('详情')
+        if not isinstance(detail,str) or len(detail)<=4000:
+            continue
+        chunks=[detail[i:i+4000] for i in range(0,len(detail),4000)]
+        if len(chunks)>200:
+            raise ValueError('detail_continuation_field_budget_exceeded')
+        for index,chunk in enumerate(chunks[1:],2):
+            name=f'详情续{index:03d}'
+            if name in row:
+                raise ValueError('detail_continuation_field_collision')
+            row[name]=chunk;names.add(name)
+        row['详情']=chunks[0]
+    return names
+
+
 def _status_row(table_key, name, message, batch_id, *, status='source_missing', detail=None):
     return {'内容/订单': name, '日期': '', '分类': '资料状态', '处理结果': message,
             '记录编号': f'{batch_id}:{table_key}:status', '批次': str(batch_id),
