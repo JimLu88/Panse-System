@@ -11,7 +11,7 @@ NAS_DIR="${NAS_DIR:-/volume1/docker/panse}"
 [[ "$NAS_DIR" == '/volume1/docker/panse' ]] || { echo 'FATAL: Panse production directory required' >&2; exit 1; }
 SSH=(ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=20 -p "$SSH_PORT" "$SSH_HOST")
 expected=$(git rev-parse HEAD)
-revision=$("${SSH[@]}" "$NAS_DOCKER inspect --format '{{ index .Config.Labels \"org.opencontainers.image.revision\" }}' panse-system-api-1")
+revision=$("${SSH[@]}" "$NAS_DOCKER exec panse-system-api-1 python -c 'import os; print(os.environ.get(\"GIT_COMMIT\", \"\"))'")
 [[ "$revision" == "$expected" ]] || { echo 'FATAL: API image revision does not match backup candidate' >&2; exit 1; }
 local_sha=$(sha256sum deploy/finance-backup.nas.yml | cut -d' ' -f1)
 target="$NAS_DIR/finance-backup.nas.yml"
