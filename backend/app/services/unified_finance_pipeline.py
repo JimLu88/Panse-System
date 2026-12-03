@@ -15,7 +15,7 @@ import hashlib
 import os
 import re
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Protocol
 from uuid import uuid4
@@ -353,10 +353,12 @@ def run_shadow(db: Session, *, capture: Callable[[], dict], adapter: ExternalAda
             reconcile_cases(db,current,current_result,batch_id=batch.id,observed_at=_stamp())
             if not original_can_publish:
                 batch.verification = {**batch.verification, **verification, "state": "financial_blocked"}
+                batch.verified_at = datetime.now(timezone.utc)
                 save("financial_blocked", complete=True, published=False)
                 return copy.deepcopy(state)
             if not publish:
                 batch.verification = {**batch.verification, **verification, "state": "verified_preview"}
+                batch.verified_at = datetime.now(timezone.utc)
                 save("verified_preview", complete=True, published=False)
                 return copy.deepcopy(state)
             # Source identity is independently refreshed above, not supplied by

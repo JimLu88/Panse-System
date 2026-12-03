@@ -10,6 +10,18 @@ export interface FinanceBatch {
   formula_version?: string | null;
   verified_at?: string | null;
   created_at?: string | null;
+  verification?: { state?: string; difference_count?: number };
+}
+
+export function financeBatchReviewState(batch?: FinanceBatch | null): string {
+  if (!batch) return 'empty';
+  if (batch.status === 'published') return 'published';
+  const review = batch.verification;
+  if (['financial_blocked', 'verified_preview'].includes(review?.state || '') && review?.difference_count === 0) {
+    return review!.state!;
+  }
+  if (['failed', 'verification_failed'].includes(review?.state || '')) return 'verification_failed';
+  return review?.state === 'awaiting_feishu' ? 'awaiting_feishu' : batch.status;
 }
 export interface UnifiedFinanceStatus {
   mode: 'shadow';
@@ -196,7 +208,8 @@ export function financeStatusFingerprint(status?: UnifiedFinanceStatus): string 
   if (!status) return '';
   const latest = status.latest_batch || status.batch;
   return JSON.stringify([latest?.id, latest?.status, latest?.source_version, latest?.formula_version,
-    latest?.verified_at, status.active_version_id, status.published_version_id,
+    latest?.verified_at, latest?.verification?.state, latest?.verification?.difference_count,
+    status.active_version_id, status.published_version_id,
     status.note_revision, status.processed_note_revision, status.catalog_revision,
     status.pending_notes_count, status.attention_notes_count]);
 }

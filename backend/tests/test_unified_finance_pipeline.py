@@ -147,6 +147,8 @@ def test_formula_difference_preserves_exact_failure_and_never_publishes(finance_
     assert receipt["verification"]["difference_count"] == 1
     assert receipt["verification"]["differences"][0]["observed"] == 2
     assert store.control(finance_db_session, "publication").payload == {}
+    from app.models.unified_finance import UnifiedFinanceBatch
+    assert finance_db_session.get(UnifiedFinanceBatch,receipt['batch_id']).verified_at is None
 
 
 def test_unknown_external_write_checkpoint_survives_failure_and_resume(finance_db_session, tmp_path):
@@ -159,6 +161,8 @@ def test_unknown_external_write_checkpoint_survives_failure_and_resume(finance_d
     completed = run(finance_db_session, tmp_path, capture=source, adapter=adapter, run_key="unknown")
     assert completed["state"] == "verified_preview"
     assert completed["external"]["write_attempted"]
+    from app.models.unified_finance import UnifiedFinanceBatch
+    assert finance_db_session.get(UnifiedFinanceBatch,completed['batch_id']).verified_at is not None
 
 
 def test_resume_with_changed_source_does_no_external_calls(finance_db_session, tmp_path):
@@ -176,6 +180,10 @@ def test_financial_gap_can_be_reviewed_but_not_published(finance_db_session, tmp
     assert not receipt["published"]
     assert receipt["blocking_count"] == 1
     assert store.control(finance_db_session, "publication").payload == {}
+    from app.models.unified_finance import UnifiedFinanceBatch
+    batch=finance_db_session.get(UnifiedFinanceBatch,receipt['batch_id'])
+    assert batch.verified_at is not None and batch.status=='draft'
+    assert batch.verification['state']=='financial_blocked' and batch.verification['difference_count']==0
 
 
 def test_daily_repeat_has_same_run_and_no_replay_after_publication(finance_db_session, tmp_path):

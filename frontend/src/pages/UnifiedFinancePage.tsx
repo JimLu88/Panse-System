@@ -4,7 +4,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { CheckCircleOutlined, DownloadOutlined, FileSearchOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  FinanceCatalogTable, FinanceNoteInput, FinanceResults, FinanceRow, editFinanceNoteDraft, financeStatusFingerprint, firstFinanceAmount, formatFinanceCents, getUnifiedFinanceBatches, getUnifiedFinanceCatalog,
+  FinanceCatalogTable, FinanceNoteInput, FinanceResults, FinanceRow, editFinanceNoteDraft, financeStatusFingerprint, financeBatchReviewState, firstFinanceAmount, formatFinanceCents, getUnifiedFinanceBatches, getUnifiedFinanceCatalog,
   getUnifiedFinanceArchive, getUnifiedFinanceResults, getUnifiedFinanceStatus, restoreFinanceNoteDrafts, safeFinanceLink, saveUnifiedFinanceNote,
   FinanceAccountControl, FinancePeriodAction, changeFinancePeriod, createFinancePeriodRequestId, getFinanceAccountControls,
   getFinancePeriod, getFinancePeriodReport, getFinancePeriodStatus,
@@ -33,6 +33,8 @@ const STATE_LABELS: Record<string, string> = {
   error: '有错误', warning: '待核实', incomplete: '资料未齐', ready: '结果已生成',
   connected: '来源已接入', connected_empty: '本批来源无记录', source_only: '仅来源资料', not_connected: '来源尚未接入',
   source_missing: '实际来源表缺失',
+  financial_blocked: '计算已核对，凭据待补', verified_preview: '计算已核对，尚未发布',
+  awaiting_feishu: '等待飞书计算与回读', verification_failed: '计算核对未通过',
 };
 const CATEGORY_LABELS: Record<string, string> = {
   wood: '木作', parts: '配件材料', packing: '打包', freight: '物流', logistics: '物流', install: '安装上楼',
@@ -80,8 +82,8 @@ function resultError(error: unknown): string {
   return typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : e?.message || '读取失败，请重试。';
 }
 function StatusTag({ state }: { state?: string }) {
-  const good = ['verified', 'published', 'passed', 'pass', 'ok'].includes(state || '');
-  const bad = ['failed', 'blocked', 'error'].includes(state || '');
+  const good = ['verified', 'published', 'passed', 'pass', 'ok', 'verified_preview'].includes(state || '');
+  const bad = ['failed', 'blocked', 'error', 'verification_failed'].includes(state || '');
   return <Tag color={good ? 'green' : bad ? 'red' : 'gold'}>{STATE_LABELS[state || ''] || state || '尚未复核'}</Tag>;
 }
 function Details({ row }: { row: FinanceRow }) {
@@ -472,7 +474,7 @@ export default function UnifiedFinancePage() {
   const batchOptions = useMemo(() => {
     const available = [...(batches.data?.batches || status.data?.batches || []), ...(latest ? [latest] : [])];
     return [...new Map(available.map(batch => [String(batch.id), batch])).values()].map(batch => ({ value: String(batch.id),
-      label: `${batch.cutoff || batch.as_of || batch.created_at || batch.id} · ${STATE_LABELS[batch.status] || batch.status}` }));
+      label: `${batch.cutoff || batch.as_of || batch.created_at || batch.id} · ${STATE_LABELS[financeBatchReviewState(batch)] || financeBatchReviewState(batch)}` }));
   }, [status.data, batches.data, latest]);
   const currentBatch = (batches.data?.batches || status.data?.batches)?.find(batch => String(batch.id) === batchId) || (String(latest?.id) === batchId ? latest : undefined);
   const downloadArchive = useMutation({
@@ -548,7 +550,7 @@ export default function UnifiedFinancePage() {
       description={periodEditing ? '完成本次操作或清空月结说明后再切换批次。' : draftStorageFailed ? '浏览器暂时不能保留草稿，请保存后再离开页面。' : waitingForRefresh ? '有新结果等待更新。先保存备注，再自动载入；草稿不会套到新批次。' : '切换表页不会丢失草稿；保存后再切换批次。'} />}
     <Card size="small" className="uf-batch-card">
       <div className="uf-result-heading"><Space wrap><Text strong>查看批次</Text><Select aria-label="选择财务批次" style={{ minWidth: 260 }} value={batchId || undefined}
-        placeholder="尚无批次" options={batchOptions} disabled={editing} onChange={setSelectedBatch} /><StatusTag state={currentBatch?.status} />
+        placeholder="尚无批次" options={batchOptions} disabled={editing} onChange={setSelectedBatch} /><StatusTag state={financeBatchReviewState(currentBatch)} />
         {selectedBatch ? <Button size="small" disabled={editing} onClick={() => { setSelectedBatch(undefined); setAutomaticBatch(latestId); }}>跟随最新批次</Button> : <Text type="secondary">自动跟随最新批次</Text>}</Space>
         <Space wrap><Text type="secondary">待处理备注：{status.data?.pending_notes_count ?? '—'}{status.data?.attention_notes_count ? `，需补充说明：${status.data.attention_notes_count}` : ''}</Text>
           <Button size="small" icon={<DownloadOutlined />} disabled={!batchId} loading={downloadArchive.isPending} onClick={() => downloadArchive.mutate()}>下载本批依据</Button></Space></div>
@@ -573,9 +575,9 @@ export default function UnifiedFinancePage() {
       </Space> : noBatch },
       { key: 'checks', label: <span><CheckCircleOutlined /> 复核与版本</span>, children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         <Descriptions size="small" bordered column={2} items={[
-          { key: 'id', label: '本次批次', children: batchId }, { key: 'state', label: '处理状态', children: <StatusTag state={currentBatch?.status} /> },
+          { key: 'id', label: '本次批次', children: batchId }, { key: 'state', label: '处理状态', children: <StatusTag state={financeBatchReviewState(currentBatch)} /> },
           { key: 'formula', label: '计算规则版本', children: currentBatch?.formula_version || '未登记' },
-          { key: 'verified', label: '复核时间', children: currentBatch?.verified_at || '尚未完成复核' },
+          { key: 'verified', label: '计算复核时间', children: currentBatch?.verified_at || '尚无完整复核时间记录' },
         ]} /><CheckResults batchId={batchId} version={version} active={visible && activeTab === 'checks'} />
       </Space> : noBatch },
       { key: 'catalog', label: <span><FileSearchOutlined /> 全部结果表</span>, children: catalogPanel },

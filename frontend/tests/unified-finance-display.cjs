@@ -19,8 +19,24 @@ vm.runInNewContext(code, {
 return moduleResult.exports;
 }
 const { firstFinanceAmount, formatFinanceCents, safeFinanceLink, financeStatusFingerprint, editFinanceNoteDraft, restoreFinanceNoteDrafts } = loadModule();
+const { financeBatchReviewState } = loadModule();
 let passed = 0;
 function test(name, fn) { fn(); passed += 1; console.log(`PASS ${name}`); }
+
+test('verified incomplete accounts show calculation review instead of perpetual preparation', () => {
+  for (const state of ['financial_blocked','verified_preview']) {
+    assert.equal(financeBatchReviewState({id:9,status:'draft',verification:{state,difference_count:0}}),state);
+    assert.equal(financeBatchReviewState({id:9,status:'draft',verification:{state,difference_count:1}}),'draft');
+    assert.equal(financeBatchReviewState({id:9,status:'draft',verification:{state}}),'draft');
+  }
+  assert.equal(financeBatchReviewState({id:9,status:'draft',verification:{state:'awaiting_feishu'}}),'awaiting_feishu');
+  assert.equal(financeBatchReviewState({id:9,status:'draft',verification:{state:'failed',difference_count:1}}),'verification_failed');
+});
+test('a changed external verification refreshes the page even with the same draft batch', () => {
+  const base={latest_batch:{id:9,status:'draft',verification:{state:'awaiting_feishu'}}};
+  const checked={latest_batch:{id:9,status:'draft',verification:{state:'financial_blocked',difference_count:0}}};
+  assert.notEqual(financeStatusFingerprint(base),financeStatusFingerprint(checked));
+});
 
 test('unknown total never falls back to a partial reserve', () => {
   assert.equal(formatFinanceCents(firstFinanceAmount({ amount_cents: null, reserve_cents: 400 }, 'amount_cents', 'reserve_cents')), '待核金额');
