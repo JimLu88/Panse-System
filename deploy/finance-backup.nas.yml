@@ -4,6 +4,8 @@ services:
     image: panse-system-api:latest
     restart: unless-stopped
     network_mode: none
+    # NAS kernel supports shares, but not CFS CPU quota. This is a relative weight.
+    cpu_shares: 128
     command: ["python", "-m", "app.cli.unified_finance_backup", "serve"]
     environment:
       TZ: Asia/Shanghai
@@ -20,4 +22,3 @@ services:
       resources:
         limits:
           memory: 256m
-          cpus: '0.5'

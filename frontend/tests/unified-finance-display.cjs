@@ -19,7 +19,7 @@ vm.runInNewContext(code, {
 return moduleResult.exports;
 }
 const { firstFinanceAmount, formatFinanceCents, safeFinanceLink, financeStatusFingerprint, editFinanceNoteDraft, restoreFinanceNoteDrafts } = loadModule();
-const { financeBatchReviewState } = loadModule();
+const { financeBatchReviewState, financeResultReviewState } = loadModule();
 let passed = 0;
 function test(name, fn) { fn(); passed += 1; console.log(`PASS ${name}`); }
 
@@ -36,6 +36,14 @@ test('a changed external verification refreshes the page even with the same draf
   const base={latest_batch:{id:9,status:'draft',verification:{state:'awaiting_feishu'}}};
   const checked={latest_batch:{id:9,status:'draft',verification:{state:'financial_blocked',difference_count:0}}};
   assert.notEqual(financeStatusFingerprint(base),financeStatusFingerprint(checked));
+});
+test('result pages show checked calculations while preserving disconnected sources', () => {
+  const result = {batch_id:13,status:'draft',verification:{state:'financial_blocked',difference_count:0}};
+  assert.equal(financeResultReviewState(result),'financial_blocked');
+  assert.equal(financeResultReviewState({...result,status:'source_not_connected'}),'source_not_connected');
+  assert.equal(financeResultReviewState({...result,verification:{state:'verified_preview',difference_count:1}}),'draft');
+  assert.equal(financeResultReviewState({...result,verification:{state:'failed'}}),'verification_failed');
+  assert.equal(financeResultReviewState(null),'empty');
 });
 
 test('unknown total never falls back to a partial reserve', () => {

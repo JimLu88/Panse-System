@@ -4,7 +4,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { CheckCircleOutlined, DownloadOutlined, FileSearchOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  FinanceCatalogTable, FinanceNoteInput, FinanceResults, FinanceRow, editFinanceNoteDraft, financeStatusFingerprint, financeBatchReviewState, firstFinanceAmount, formatFinanceCents, getUnifiedFinanceBatches, getUnifiedFinanceCatalog,
+  FinanceCatalogTable, FinanceNoteInput, FinanceResults, FinanceRow, editFinanceNoteDraft, financeStatusFingerprint, financeBatchReviewState, financeResultReviewState, firstFinanceAmount, formatFinanceCents, getUnifiedFinanceBatches, getUnifiedFinanceCatalog,
   getUnifiedFinanceArchive, getUnifiedFinanceResults, getUnifiedFinanceStatus, restoreFinanceNoteDrafts, safeFinanceLink, saveUnifiedFinanceNote,
   FinanceAccountControl, FinancePeriodAction, changeFinancePeriod, createFinancePeriodRequestId, getFinanceAccountControls,
   getFinancePeriod, getFinancePeriodReport, getFinancePeriodStatus,
@@ -250,7 +250,7 @@ function DetailResults({ batchId, table, version, active, accounts = false }: {
     { title: '你的备注', width: 240, render: (_, row) => <NoteCell row={row} batchId={batchId} tableKey={table.table_key} writable={table.allowed_note && !table.read_only} /> },
   ];
   return <Space direction="vertical" className="uf-full-width" size="middle">
-    <div className="uf-result-heading"><Space wrap><Text strong>{table.name}</Text><StatusTag state={data?.status} /><Text type="secondary">{data ? `共 ${data.total} 条` : '正在读取'}</Text></Space>
+    <div className="uf-result-heading"><Space wrap><Text strong>{table.name}</Text><StatusTag state={financeResultReviewState(data)} /><Text type="secondary">{data ? `共 ${data.total} 条` : '正在读取'}</Text></Space>
       <Space wrap>{safeFinanceLink(table.feishu_url) && <a href={safeFinanceLink(table.feishu_url)} target="_blank" rel="noopener noreferrer">查看对应飞书表</a>}
         {safeFinanceLink(table.retained_notes_url) && <a href={safeFinanceLink(table.retained_notes_url)} target="_blank" rel="noopener noreferrer">查看保留的备注</a>}</Space></div>
     {data?.message && data.rows.length > 0 && <Alert type="info" message={data.message} />}

@@ -104,6 +104,12 @@ export interface FinanceQuery {
   to_month?: string;
   year?: number;
 }
+export function financeResultReviewState(result?: FinanceResults | null): string {
+  if (!result) return 'empty';
+  // Source-specific failures must remain visible even after batch verification.
+  if (result.status !== 'draft') return result.status;
+  return financeBatchReviewState({ id: result.batch_id, status: result.status, verification: result.verification });
+}
 export interface FinanceNoteInput {
   batch_id: string;
   table_key: string;
