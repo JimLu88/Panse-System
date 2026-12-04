@@ -182,7 +182,7 @@
     "backend/app/services/unified_finance_feishu.py": "7439c882e5d12d3eb06765440b4a1dd5d4519eed60c5cc993d62a2ca99b0e521",
     "backend/app/services/unified_finance_formulas.py": "31f104a33d61d862e90635f91347a7c3beaef56013f9e8b0fa11dc8fdc700345",
     "backend/app/services/unified_finance_schema.py": "06b8f9b262797c26b9f518fdb7d7dc00a347d804a1b12e7f5f903dc2c3322577",
-    "backend/app/services/unified_finance_adapter.py": "366215d5279f84e06deb5948e72d6dd59f1c0aaaea59ce775dbc0444e270fd89",
+    "backend/app/services/unified_finance_adapter.py": "ab63eb101476a9ddf724e02da4eaee5e97efcb1e432856c10a834ef0ba47bea4",
     "backend/app/services/unified_finance_pricing.py": "d99939ab52cee51637f411f91dd8e4efd380e9c6cf71e631482eac5312083e59",
     "backend/app/services/unified_finance_inventory.py": "1be1cd68be690e8561ce8c2244ffae6e7be13b322c9d78c73265f88e0b85c937",
     "backend/app/services/unified_finance_period_control.py": "dbc7e1b3e09c87b867623add7955bb7f1cd10cb87134a8c2c70d811c23610279",
@@ -208,9 +208,9 @@
     "backend/app/services/accessory_checklist_service.py": "5f8b188215d5959281bf71e3d8c33c533fbbb213f826c501777ccd4dd545ca97",
     "backend/app/api/purchases.py": "41c4daad770c50e09bcbf3f966176277a7c3d4a9466eb16f1eb7598376c6d55d",
     "backend/app/models/purchase_cost_link.py": "68a2dea0c7dbfdc903a93624a5b26aee489f5dfdebd9908ac15fd2066ec2e082",
-    "backend/app/services/purchase_cost_link_service.py": "7878830ace211443fb19ab37745f625f7fe8cf4e7f13bab95e3febf3d9d8321d",
+    "backend/app/services/purchase_cost_link_service.py": "92f7aea327dfc4f21f3d06a8b5cc0c17e593e16437485795770d31bf76bf139b",
     "backend/app/services/unified_finance_purchase_evidence.py": "e2004ea1d8782b9b7827ed2ac086cdc16edca121c6573eb08a2ba8a97e1f2b14",
-    "backend/app/services/unified_finance_purchase_formulas.py": "5c685e0aa364dedbd436ad70eee97b7b2d97f816b4eb71c181c23ee22298fe7d"
+    "backend/app/services/unified_finance_purchase_formulas.py": "3f59cdcb0ea30f76c7d514f651b3c43457166b826da07bdaba4b9b58c2e2112e"
   },
   "scoped_review_20261116": {
     "paths": [

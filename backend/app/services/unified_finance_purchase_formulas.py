@@ -13,7 +13,7 @@ KNOWN_FLAGS[TABLE].update({'原票金额':'分摊输入已知','本单分摊':'�
 
 
 def install(calc):
-    for spec in [field('采购行编号'), field('配件分项'), field('处理结果')] + [field(n, 2, formatter='0') for n in
+    for spec in [field(n) for n in ('采购行编号','采购单号','分配数量','采购总数量','配件分项','处理结果')] + [field(n, 2, formatter='0') for n in
             ('采购原额分', '分配数量单位', '采购数量单位', '稳定顺序', '分摊输入已知', '已核销', '替换原预估分','预估替换已知')]:
         calc.ensure_input_field(TABLE, spec)
     r = lambda n: calc.ref(TABLE, n)
@@ -41,6 +41,8 @@ def build_rows(calc, result):
         known = 'allocated_cents' in item
         row = calc.base_row(item)
         row.update({'采购行编号': str(item['purchase_id']), '配件分项': COMPONENT_LABELS.get(item.get('subcomponent'), item.get('subcomponent') or ''),
+            '采购单号': item.get('purchase_no') or '', '分配数量': item.get('quantity') or '',
+            '采购总数量': item.get('purchase_quantity') or '',
             '处理结果': '已替换对应预估并核销付款' if item['status']=='applied' else item.get('reason') or '待核',
             '采购原额分': item.get('amount_cents',0), '分配数量单位': item.get('weight',0),
             '采购数量单位': item.get('denominator',1), '稳定顺序': item.get('sequence',0),

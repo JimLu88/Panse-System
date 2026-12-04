@@ -396,7 +396,7 @@ class UnifiedFinanceFeishuAdapter:
                     visible={name for name in fields if name in desired or any(
                         name==calc.actual_formula_name(key,column) for column in desired)}
                 if key == 'calculation_11':
-                    desired={'内容/订单','月份','订单编号','采购行编号','配件分项','原票金额','本单分摊','替换预估','处理结果'}
+                    desired={'月份','订单编号','采购单号','分配数量','采购总数量','配件分项','原票金额','本单分摊','替换预估','处理结果'}
                     visible={name for name in fields if name in desired or any(
                         name==calc.actual_formula_name(key,column) for column in desired)}
                 url=current_view(physical,visible,monthly=key=='calculation_04',fields=fields)
