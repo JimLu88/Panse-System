@@ -1382,6 +1382,16 @@ class AccessoryItemOut(BaseModel):
         )
 
 
+@router.get("/{order_id}/accessories/bom-status")
+def accessory_bom_status(order_id: int, db: Session = Depends(get_db)):
+    """只读返回精确规格 BOM 是否明确及须保留人工核对的采购行。"""
+    from app.services import accessory_checklist_service
+    try:
+        return accessory_checklist_service.bom_match_status(db, order_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+
+
 @router.get("/{order_id}/accessories", response_model=list[AccessoryItemOut])
 def list_accessories(order_id: int, db: Session = Depends(get_db)):
     """订单配件清单 (BOM 自动 + 客户备注新增)。首次访问自动按 BOM 生成。"""

@@ -10,7 +10,7 @@ import {
 import { ReloadOutlined, TruckOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  listAccessories, updateAccessory, refreshAccessoryTracking,
+  listAccessories, getAccessoryBomStatus, updateAccessory, refreshAccessoryTracking,
   markAllAccessoriesArrived,
   type AccessoryItem,
 } from '../api/orders';
@@ -32,7 +32,15 @@ export default function AccessoryChecklistDrawer({
     enabled: orderId !== null && open,
   });
 
-  const invalidate = () => qc.invalidateQueries({ queryKey: ['accessories', orderId] });
+  const { data: bomStatus, isError: bomStatusError } = useQuery({
+    queryKey: ['accessory-bom-status', orderId],
+    queryFn: () => getAccessoryBomStatus(orderId!),
+    enabled: orderId !== null && open,
+  });
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ['accessories', orderId] });
+    qc.invalidateQueries({ queryKey: ['accessory-bom-status', orderId] });
+  };
 
   const patchMut = useMutation({
     mutationFn: ({ id, patch }: { id: number; patch: Partial<AccessoryItem> }) =>
@@ -74,6 +82,7 @@ export default function AccessoryChecklistDrawer({
         <Space size={4}>
           <span>{v ?? r.material_code}</span>
           {r.source === '客户备注' && <Tag color="orange">客户加配</Tag>}
+          {bomStatus?.retained_item_ids.includes(r.id) && <Tag color="orange">BOM待核</Tag>}
           {r.alert_level === 'critical' && <Tag color="red">急</Tag>}
           {r.alert_level === 'warn' && <Tag color="gold">催</Tag>}
         </Space>
@@ -164,11 +173,16 @@ export default function AccessoryChecklistDrawer({
             title="把本单所有配件标为已到货？" description="清掉缺料报警(历史单常用)。"
             okText="确认" cancelText="取消" onConfirm={() => markAllMut.mutate()}
           >
-            <Button size="small" type="primary" loading={markAllMut.isPending}>一键配齐</Button>
+            <Button size="small" type="primary" loading={markAllMut.isPending}
+              disabled={bomStatus?.status !== 'matched'}>一键配齐</Button>
           </Popconfirm>
         </Space>
       }
     >
+      {(bomStatus?.status === 'pending_review' || bomStatusError) && (
+        <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="配件清单待核"
+          description={bomStatusError ? '暂时无法核对该规格的 BOM，请稍后重试。' : bomStatus?.message} />
+      )}
       {criticalCount > 0 && (
         <Alert
           type="error" showIcon style={{ marginBottom: 12 }}
@@ -188,7 +202,7 @@ export default function AccessoryChecklistDrawer({
         pagination={false}
         size="small"
         rowClassName={(r) => (r.source === '客户备注' ? 'extra-accessory-row' : '')}
-        locale={{ emptyText: '该 SKU 暂无 BOM 配件，点「按 BOM 补全」或先录入 BOM' }}
+        locale={{ emptyText: '该规格尚无明确配件清单，请先核对并补齐 BOM' }}
       />
       <style>{`.extra-accessory-row td { background: #fff7e6; }`}</style>
     </Drawer>
