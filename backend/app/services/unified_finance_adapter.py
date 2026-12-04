@@ -271,6 +271,11 @@ class UnifiedFinanceFeishuAdapter:
             if primary_names:
                 name=next(iter(primary_names))
                 for row in rows:row.setdefault(name,str(row.get('内容/订单') or row.get('月份') or row['记录编号']))
+            required={name for row in rows for name in row}
+            for physical in parts_for(client.state,key):
+                missing=required-set(calc.physical_fields[physical])
+                if missing:
+                    raise ValueError('finance_output_field_missing:'+physical+':'+','.join(sorted(missing)))
         contract={'formula_hash':digest(calc.formulas),'input_set_hash':digest(inputs),
                   'formula_set_hash':digest(expected),'sealed_set_hash':digest(sealed)}
         return {'calc':calc,'inputs':inputs,'expected':expected,'sealed':sealed,'contract':contract,

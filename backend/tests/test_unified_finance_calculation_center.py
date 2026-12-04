@@ -64,6 +64,17 @@ def test_formula_operands_and_live_register_cover_every_installed_expression():
     assert FIELD_SCALES['calculation_10']['应扣费用']==100
 
 
+def test_formula_register_schema_covers_actual_projection_fields():
+    from app.services.unified_finance_schema import SPECIAL
+    from app.services.unified_finance_directory import _fields
+    from app.services.unified_finance_calculation_center import POLICY_ROWS
+    declared={f['field_name'] for f in SPECIAL['control_07']}
+    for row in POLICY_ROWS+[{'id':'expression','name':'费用合计','formula':'SUM([费用])','category':'公式'}]:
+        projected={**_fields(row,'control_07',27),'计算方式':row['formula']}
+        assert set(projected)<=declared
+    assert {'日期','来源编号','你的备注'}<=declared
+
+
 def test_undated_bank_and_separate_deposits_preserved_not_today_cash():
     raw=source(account_balances=[{'id':1,'account_name':'银行','period_year':2026,'period_month':7,'closing_balance':'30000'}],
         shop_deposits=[{'id':1,'shop_name':'店铺A','platform':'淘宝','amount':'5000'},

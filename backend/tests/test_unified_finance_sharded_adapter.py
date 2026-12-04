@@ -105,6 +105,9 @@ class MemoryFeishuAPI:
                 return {'items': items, 'total': len(records), 'has_more': more,
                         **({'page_token': str(offset+size)} if more else {})}
             if method == 'POST' and pieces[7] in ('batch_create', 'batch_update'):
+                allowed={f['field_name'] for f in table['fields'].values()}
+                for row in payload['records']:
+                    assert not set(row['fields'])-allowed, ('FieldNameNotFound',set(row['fields'])-allowed)
                 records = []
                 for row in payload['records']:
                     if pieces[7] == 'batch_create':

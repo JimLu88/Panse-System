@@ -9,7 +9,7 @@ SPECIAL={
     'calculation_11':META,
     'foundation_25':META+[field('分类组'),field('原流水号'),field('付款月份'),field('处理结果')]+numeric('待核金额分','金额已知'),
     'calculation_10':META+[field('分类组'),field('计算方式')]+numeric('预估已知','实际已知','替换已知','费用已知','待核已知','风险已知'),
-    'control_07':META+[field('计算方式'),field('处理结果')],
+    'control_07':list({f['field_name']:f for f in META+RESULT_FIELDS+[field('计算方式')]}.values()),
     'foundation_20':META,
     'foundation_04':META+numeric('原收入分'),
     'foundation_06':META+numeric('退款分'),
