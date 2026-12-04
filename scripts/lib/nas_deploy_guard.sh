@@ -8,6 +8,65 @@
 
 PANSE_NAS_DEPLOY_LOCK_DIR="${PANSE_NAS_DEPLOY_LOCK_DIR:-$NAS_DIR/.panse-release-lock}"
 
+panse_acquire_finance_release_guard() {
+  local encoded reply source_input_fd source_output_fd
+  encoded=$(base64 < scripts/lib/finance_release_lock.py | tr -d '\r\n')
+  # The host process outlives API replacement. A probe-only check would race
+  # with the next scheduled finance job between checking and restarting.
+  coproc PANSE_FINANCE_LOCK_PROCESS { "${SSH[@]}" "sudo /usr/bin/python3 -u -c \"import base64; exec(base64.b64decode('$encoded'))\""; }
+  PANSE_FINANCE_GUARD_PID=$PANSE_FINANCE_LOCK_PROCESS_PID
+  exec {PANSE_FINANCE_GUARD_INPUT_FD}>&"${PANSE_FINANCE_LOCK_PROCESS[1]}"
+  exec {PANSE_FINANCE_GUARD_OUTPUT_FD}<&"${PANSE_FINANCE_LOCK_PROCESS[0]}"
+  # Close the original coprocess endpoints so closing our ordinary FDs sends EOF.
+  source_input_fd=${PANSE_FINANCE_LOCK_PROCESS[1]}
+  source_output_fd=${PANSE_FINANCE_LOCK_PROCESS[0]}
+  exec {source_input_fd}>&-
+  exec {source_output_fd}<&-
+  export PANSE_FINANCE_GUARD_PID PANSE_FINANCE_GUARD_INPUT_FD PANSE_FINANCE_GUARD_OUTPUT_FD
+  if ! IFS= read -r -t 50 reply <&"$PANSE_FINANCE_GUARD_OUTPUT_FD" || [[ "${reply%$'\r'}" != "PANSE_FINANCE_LOCK_HELD" ]]; then
+    echo "FATAL: 财务同步正在运行，或无法核实其写入锁；本次不构建、不重启。等待原任务结束后再发布。${reply:+ ($reply)}" >&2
+    panse_release_finance_release_guard
+    return 1
+  fi
+  echo "[guard] finance writer locks held on NAS host; in-flight work is protected"
+}
+
+panse_assert_finance_release_guard() {
+  local reply
+  if [[ -z "${PANSE_FINANCE_GUARD_PID:-}" ]] || ! kill -0 "$PANSE_FINANCE_GUARD_PID" 2>/dev/null; then
+    echo "FATAL: finance release lock holder is unavailable; refusing service changes." >&2
+    return 1
+  fi
+  if ! printf 'PING\n' >&"$PANSE_FINANCE_GUARD_INPUT_FD" ||
+     ! IFS= read -r -t 10 reply <&"$PANSE_FINANCE_GUARD_OUTPUT_FD" || [[ "${reply%$'\r'}" != "PANSE_FINANCE_LOCK_HELD" ]]; then
+    echo "FATAL: finance release lock connection was lost; refusing service changes." >&2
+    return 1
+  fi
+}
+
+panse_run_with_finance_guard() (
+  # Git Bash closes coprocess-derived descriptors across exec, even dup'ed
+  # numbered FDs. Source the entry in a forked shell instead: the connection
+  # survives, script variables stay isolated, and only the parent releases it.
+  trap - EXIT
+  source "$@"
+)
+
+panse_release_finance_release_guard() {
+  if [[ -n "${PANSE_FINANCE_GUARD_INPUT_FD:-}" ]]; then
+    exec {PANSE_FINANCE_GUARD_INPUT_FD}>&-
+    unset PANSE_FINANCE_GUARD_INPUT_FD
+  fi
+  if [[ -n "${PANSE_FINANCE_GUARD_OUTPUT_FD:-}" ]]; then
+    exec {PANSE_FINANCE_GUARD_OUTPUT_FD}<&-
+    unset PANSE_FINANCE_GUARD_OUTPUT_FD
+  fi
+  if [[ -n "${PANSE_FINANCE_GUARD_PID:-}" ]]; then
+    wait "$PANSE_FINANCE_GUARD_PID" 2>/dev/null || true
+    unset PANSE_FINANCE_GUARD_PID
+  fi
+}
+
 panse_acquire_nas_deploy_lock() {
   if [[ "${PANSE_NAS_DEPLOY_LOCK_HELD:-0}" == "1" ]]; then
     return 0
@@ -24,6 +83,10 @@ panse_acquire_nas_deploy_lock() {
 
   PANSE_NAS_DEPLOY_LOCK_HELD=1
   export PANSE_NAS_DEPLOY_LOCK_HELD
+  if ! panse_acquire_finance_release_guard; then
+    panse_release_nas_deploy_lock
+    return 1
+  fi
   echo "[guard] acquired NAS deployment lock: $PANSE_NAS_DEPLOY_LOCK_TOKEN"
 }
 
@@ -32,6 +95,7 @@ panse_release_nas_deploy_lock() {
     return 0
   fi
 
+  panse_release_finance_release_guard
   "${SSH[@]}" "set -eu; if [ -f '$PANSE_NAS_DEPLOY_LOCK_DIR/owner' ] && grep -q '^${PANSE_NAS_DEPLOY_LOCK_TOKEN}|' '$PANSE_NAS_DEPLOY_LOCK_DIR/owner'; then rm -f '$PANSE_NAS_DEPLOY_LOCK_DIR/owner'; rmdir '$PANSE_NAS_DEPLOY_LOCK_DIR'; fi" || {
     echo "WARN: failed to release NAS deployment lock $PANSE_NAS_DEPLOY_LOCK_TOKEN; inspect it before the next release." >&2
     return 1

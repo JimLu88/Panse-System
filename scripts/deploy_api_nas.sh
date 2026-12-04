@@ -129,9 +129,11 @@ echo "[3/7] 传镜像 (docker save | gzip | ssh -> gunzip | docker load)"
 docker save "$IMAGE" | gzip | "${SSH[@]}" "gunzip | $NAS_DOCKER load"
 
 echo "[4/7] 起新 api 容器 (用载入的镜像, 不在 NAS 上 build)"
+panse_assert_finance_release_guard
 "${SSH[@]}" "cd $NAS_DIR && $NAS_COMPOSE -p panse-system up -d --no-build api"
 
 echo "[5/7] 重启 web (nginx 重新解析 api 容器 IP, 防 502) —— 红线步骤"
+panse_assert_finance_release_guard
 "${SSH[@]}" "$NAS_DOCKER restart panse-system-web-1"
 
 echo "[6/7] 验证健康 (api 容器内 + web 反代)"
