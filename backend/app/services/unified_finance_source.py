@@ -791,6 +791,7 @@ class _Normalizer:
                 "source": f"staff_salaries:{row.get('id')}"})
 
     def normalize_cash(self):
+        from app.services.unified_finance_classification import RULES, rule_for
         balances = defaultdict(list)
         for row in self.tables.get("account_balances", []):
             account = ACCOUNT_ALIASES.get(row.get("account_name"), row.get("account_name"))
@@ -831,8 +832,10 @@ class _Normalizer:
                 continue
             seen.add(identity)
             recon = str(row.get("reconciliation_type") or "")
-            kind = "internal_transfer" if recon in {"internal_transfer", "transfer", "refill_transfer"} else "unclassified"
+            kind = "internal_transfer" if rule_for(recon)['route'] == 'transfer' else "unclassified"
             event = {"id": f"alipay:{row.get('id')}",
+                "name": str(row.get('remark') or row.get('counterparty') or row.get('transaction_type') or f"流水{row.get('id')}"),
+                "transaction_no": row.get('transaction_no'),
                 "account_id": f"account:{account}", "date": day,
                 "amount_cents": amount, "kind": kind, "source_category": recon or None,
                 "source_id": f"alipay_flows:{row.get('id')}", "related_order_id": row.get("related_order_no")}
@@ -863,7 +866,7 @@ class _Normalizer:
         # different owned accounts and opposite amounts. Date proximity alone
         # never proves the two movements are the same transfer.
         for number, events in self.flows_by_no.items():
-            allowed = {None, "internal_transfer", "transfer", "refill_transfer"}
+            allowed = {None} | {code for code, rule in RULES.items() if rule['route'] == 'transfer'}
             for event in events:
                 if event["kind"] != "internal_transfer" or event.get("transfer_id"):
                     continue
@@ -1108,6 +1111,25 @@ class _Normalizer:
         for row in self.tables.get("after_sales", []):
             oid = str(row.get("platform_order_no") or "")
             order = self.active_orders.get(oid)
+            prefixed_payment = None
+            if not order and re.fullmatch(r'T200P\d{12,30}', oid):
+                # The original Alipay router kept its order prefix. Recover
+                # only this exact identity, with one explicit real payment and
+                # no saved refund or competing payment link. Never name-match.
+                candidate = self.active_orders.get(oid[5:])
+                values = [(field, self.amount(row, field, f"aftersales:{row.get('id')}"))
+                    for field in ('direct_compensation', 'second_visit_fee', 'return_pack_freight', 'refill_freight', 'good_review_refund')]
+                positive = [(field, value) for field, value in values if value is not None and value > 0]
+                if (candidate and self.amount(candidate, 'refund_amount', oid) == 0 and len(positive) == 1
+                        and positive[0][0] != 'good_review_refund'
+                        and not any(link.get('after_sales_id') == row.get('id')
+                            for link in self.tables.get('after_sales_payment_links', []))):
+                    prefixed_payment = self.exact_payment(row.get('alipay_flow_no'), positive[0][1])
+                    if (prefixed_payment and prefixed_payment.get('source_category') == 'aftersales'
+                            and prefixed_payment['id'] not in self.claimed_expense_flows):
+                        oid, order = oid[5:], candidate
+                    else:
+                        prefixed_payment = None
             if not order:
                 continue
             # In-platform compensation can already be the order refund. Only
@@ -1118,26 +1140,29 @@ class _Normalizer:
             for field in fields:
                 amount = self.amount(row, field, f"aftersales:{row.get('id')}")
                 if amount is not None and amount > 0:
+                    key = f"aftersales:{row.get('id')}:{field}"
                     self.component(oid, self.month(order["order_date"]), "aftersales", amount,
-                        key=f"aftersales:{row.get('id')}:{field}",
+                        key=key,
+                        **({'actual': amount, 'evidence': {'source_id': f"after_sales:{row.get('id')}",
+                            'cash_event_id': prefixed_payment['id'], 'basis': 'exact_T200P_order_and_single_payment'}}
+                            if prefixed_payment else {}),
                         source_basis={"source": "after_sales", "field": field, "refund_excluded": True})
+                    if prefixed_payment:
+                        self.allocate_payment(prefixed_payment, key, amount, key)
+                        self.claimed_expense_flows.add(prefixed_payment['id'])
 
     def normalize_flow_expenses(self):
         # Explicit flow classifications are projected into their existing ERP
         # categories. Pending personal-card purchases remain a named reserve.
         from app.services.unified_finance_settlement_evidence import refund_covered_aftersales
         refund_covered = refund_covered_aftersales(self.tables, self.n['cash_events'])
-        independent = {"ai_software": "AI与软件", "sample_development": "样品开发",
-                       "pending_review": "待核杂费", "other": "待核杂费"}
-        overlapping = {"salary": "人工费用", "rent": "房租", "tax": "税费",
-                       "logistics": "物流", "install": "安装", "packing_payment": "打包",
-                       "packing": "打包", "factory_payment": "木作", "boguan_payment": "配件",
-                       "aftersales": "售后", "parts": "配件"}
+        from app.services.unified_finance_classification import rule_for
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
             if not event or event["amount_cents"] >= 0 or event["id"] in self.claimed_expense_flows:
                 continue
             recon = row.get("reconciliation_type")
+            rule = rule_for(recon)
             if event['id'] in refund_covered:
                 self.claimed_expense_flows.add(event['id'])
                 self.n['period_expense_candidates'].append({
@@ -1147,14 +1172,14 @@ class _Normalizer:
                     'deduplication_confirmed': True,
                     'treatment': 'exact_platform_refund_cash_equals_saved_order_refund'})
                 continue
-            if recon in independent:
+            if rule['route'] == 'period':
                 key = f"cash-expense:{row.get('id')}"
-                self.period_reserve(key, event["date"][:7], independent[recon], -event["amount_cents"], event["source_id"], event)
+                self.period_reserve(key, event["date"][:7], rule['category'], -event["amount_cents"], event["source_id"], event)
                 if recon in {"pending_review", "other"}:
                     self.gap("expense_category_unverified", "付款内容未核清，按实际支出保守计入待核杂费",
                         key=key, reserve=-event["amount_cents"], component=key)
-            elif recon in overlapping:
-                self.overlap_candidate(f"cash-cost:{row.get('id')}", event["date"][:7], overlapping[recon],
+            elif rule['route'] == 'overlap':
+                self.overlap_candidate(f"cash-cost:{row.get('id')}", event["date"][:7], rule['category'],
                     -event["amount_cents"], event["source_id"], event)
 
     def normalize_payment_evidence(self):
@@ -1374,6 +1399,8 @@ class _Normalizer:
         self.normalize_flow_expenses()
         self.normalize_receivables()
         self.add_source_coverage()
+        from app.services.unified_finance_classification import rule_rows
+        self.n['classification_rules'] = rule_rows(self.n['cash_events'])
         if not self.tables.get("parts_monthly_recon"):
             self.gap("supplier_monthly_bills_missing", "配件月结实际账单未齐，玻璃/轨道预估不能视为已结清",
                      action="取得供应商逐月账单，按单据明细与付款分摊核销；保留已有订单预估")

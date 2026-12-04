@@ -877,6 +877,20 @@ class _Calculation:
         return self.finish(datasets, totals, scope=scope)
 
     def finish(self, datasets: dict, totals: dict, *, scope=None) -> dict:
+        if 'classification_rules' in self.normalized:
+            from app.services.unified_finance_classification import outflow_audit, settlement_cash_links
+            audit_result = {'datasets': datasets}
+            audit, checks = outflow_audit(self.normalized, audit_result,
+                settlement_links=settlement_cash_links(self.snapshot, audit_result))
+            datasets['cash_treatment'] = audit
+            datasets['classification_rules'] = copy.deepcopy(self.normalized['classification_rules'])
+            self.checks.extend(checks)
+            for check in checks:
+                if not check['passed']:
+                    self.error('cash_outflow_coverage_unresolved', check['id'], check['message'],
+                        month=check['month'], pending_cents=check['pending_cents'],
+                        excess_cents=check['excess_cents'],
+                        action='打开分类与支出核对，按同一流水补齐原订单、费用或资金往来依据；不能再新增一笔相同费用')
         result = {key: copy.deepcopy(self.snapshot.get(key))
                   for key in ("batch_id", "as_of", "source_version", "formula_version")}
         result["input_hash"] = digest(self.snapshot)

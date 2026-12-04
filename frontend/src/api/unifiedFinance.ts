@@ -103,6 +103,8 @@ export interface FinanceQuery {
   from_month?: string;
   to_month?: string;
   year?: number;
+  category?: string;
+  review_only?: boolean;
 }
 export function financeResultReviewState(result?: FinanceResults | null): string {
   if (!result) return 'empty';

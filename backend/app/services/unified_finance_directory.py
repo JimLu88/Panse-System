@@ -178,7 +178,7 @@ FOUNDATION_BINDINGS = {
     'foundation_19': ('source', ('pricing_formula_rules',)),
     'foundation_22': ('normalized', ('payables',)),
     'foundation_23': ('normalized', ('manual_decisions',)),
-    'foundation_24': ('source', ('financial_settings',)),
+    'foundation_24': ('normalized', ('classification_rules',)),
     'control_05': ('normalized', ('allocations', 'actual_cost_evidence', 'manual_decisions')),
 }
 
@@ -194,6 +194,9 @@ normalizer. Publication is supplied evidence, never inferred from can_publish.
     output = {}
     for key, (kind, names) in FOUNDATION_BINDINGS.items():
         source_rows, missing = (_normalized if kind == 'normalized' else _sources)(snapshot, names)
+        if key == 'foundation_02' and 'cash_treatment' in result.get('datasets', {}):
+            source_rows = [('cash_treatment', row) for row in result['datasets']['cash_treatment']]
+            missing = []
         if key == 'foundation_08':
             # Actual observed settlement fees only; never show expected revenue
             # or a rate estimate under the heading "platform fee facts".
@@ -203,11 +206,16 @@ normalizer. Publication is supplied evidence, never inferred from can_publish.
         for index, (name, row) in enumerate(source_rows):
             identity = str(row.get('id') or row.get('source_id') or row.get('order_id') or index)
             label = '真实来源资料；不在本表重复计入利润。'
+            if key in {'foundation_02', 'foundation_24'}:
+                label = str(row.get('treatment') or label)
             if key == 'foundation_08':
                 label = '实际结算扣费依据；缺少凭证时金额待核，未将费率预估当作实扣。'
             if key == 'foundation_07':
                 label = '退货相关来源；售后登记本身不等于已验收入库。'
-            rows.append(_fields(row, key, batch_id, source_label=label, identity=name + ':' + identity))
+            projected = _fields(row, key, batch_id, source_label=label, identity=name + ':' + identity)
+            if key == 'foundation_24':
+                projected['内容/订单'] = row.get('name', identity)
+            rows.append(projected)
         if missing or not rows:
             message = ('缺少实际来源：' + '、'.join(missing) + '；未按零计算。') if missing else '实际来源已读取，本批没有对应记录。'
             rows.append(_status_row(key, specs[key]['name'], message, batch_id,

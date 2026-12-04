@@ -1,0 +1,212 @@
+"""One visible routing registry and an independent cash-out coverage check.
+
+Classification is not settlement evidence. This module never posts money;
+allocations and exact source references, rather than a claimed flag, prove use.
+"""
+from collections import defaultdict
+from copy import deepcopy
+from hashlib import md5
+from app.services.unified_finance_pricing import money_cents
+
+VERSION = 'cash-classification-20261204-v1'
+
+# code, readable category, adapter route, accounting treatment
+_RULES = (
+    ('ai_software', 'AI与软件', 'period', '按实际支出计入期间费用；同一流水只计一次'),
+    ('sample_development', '样品开发', 'period', '按实际支出计入期间费用；同一流水只计一次'),
+    ('pending_review', '待核杂费', 'period', '保留支出预留，核实后替换原项'),
+    ('other', '待核杂费', 'period', '保留支出预留，核实后替换原项'),
+    ('salary', '人工费用', 'overlap', '每月计提；付款核销已有费用，不能再扣一遍'),
+    ('rent', '房租', 'overlap', '每月计提；付款核销已有费用，不能再扣一遍'),
+    ('tax', '税费', 'overlap', '核对原税费预留和实际税款，只补未覆盖部分'),
+    ('logistics', '物流', 'overlap', '按订单费用核销；保留未分配付款，不能丢失余款'),
+    ('install', '安装', 'overlap', '按订单费用核销；保留未分配付款，不能丢失余款'),
+    ('packing_payment', '打包', 'overlap', '按订单或结算账期核销，同一付款只处理一次'),
+    ('packing', '打包', 'overlap', '按订单或结算账期核销，同一付款只处理一次'),
+    ('factory_payment', '木作', 'overlap', '核销已有订单木作成本，不在付款月重复扣货款'),
+    ('boguan_payment', '配件', 'overlap', '实际账单覆盖同项预估；未分配部分保留待核'),
+    ('parts', '配件', 'overlap', '实际账单覆盖同项预估；未分配部分保留待核'),
+    ('aftersales', '售后', 'overlap', '关联原订单；已计退款不再重复计为售后费用'),
+    ('internal_transfer', '内部划账', 'transfer', '本金不计收入费用；单独核对双方流水'),
+    ('transfer', '内部划账', 'transfer', '本金不计收入费用；单独核对双方流水'),
+    ('refill_transfer', '内部划账', 'transfer', '沿用原分类，仅处理历史资金记录，不执行交易'),
+    ('promotion', '营销推广', 'evidence', '充值不直接作费用，按推广消耗计费并核对充值用途'),
+    ('platform_deposit', '平台保证金', 'balance', '保证金本金属于资产往来，不计营业费用'),
+    ('deposit', '往来款/押金', 'balance', '本金不计营业费用，扣罚另按凭据列费用'),
+    ('personal', '个人往来', 'balance', '沿用已确认个人往来分类，不计营业费用'),
+    ('opening', '期初', 'evidence', '核对期初来源，不重复增加当期收支'),
+    ('platform_fee', '平台费用', 'evidence', '核对逐单实际扣费与预留；消费券往来和费用分开'),
+    ('customer_payment', '客户付款', 'evidence', '核对原订单收款；支出须核实退款或券款性质'),
+    ('refund', '退款', 'evidence', '关联原订单退款和原费用，不再独立扣同一费用'),
+    ('refund_in', '收到退款', 'evidence', '冲回原付款或费用；反向支出需核实'),
+    ('refund_out', '付出退款', 'evidence', '关联原订单退款；不能仅凭分类当作已核销'),
+    ('refill_compensation', '历史补单支出', 'evidence', '核对原历史明细和付款，不重复列支，不执行交易'),
+    ('', '未分类', 'evidence', '必须列入待核明细，不默认为零、不静默跳过'),
+)
+RULES = {code: {'id': code or 'unclassified', 'code': code, 'name': category,
+    'category': category, 'route': route, 'treatment': treatment, 'version': VERSION}
+    for code, category, route, treatment in _RULES}
+
+
+def rule_for(code):
+    code = str(code or '')
+    return deepcopy(RULES.get(code, {'id': code, 'code': code, 'name': '未登记分类：' + code,
+        'category': '未登记分类', 'route': 'evidence', 'treatment': '规则未登记，逐笔待核，禁止自动跳过',
+        'version': VERSION, 'unsupported': True}))
+
+
+def rule_rows(cash_events):
+    rules = {k: deepcopy(v) for k, v in RULES.items()}
+    for event in cash_events:
+        code = str(event.get('source_category') or '')
+        rule = rules.setdefault(code, rule_for(code))
+        rule['record_count'] = rule.get('record_count', 0) + 1
+    return list(rules.values())
+
+
+def settlement_cash_links(snapshot, result):
+    """Recognize the existing importer's exact mirrored ledger identity.
+
+    No date/amount nearest matching: both the original business-key hash and
+    every signed amount/order/time must agree with a consumed settlement row.
+    """
+    tables = snapshot.get('tables', {})
+    statements = defaultdict(list)
+    for row in tables.get('order_settlements', []):
+        statements[row.get('pay_no')].append(row)
+    used = {}
+    verified_receipts = {r['id']: r for r in result.get('datasets', {}).get('receivables', [])
+        if type(r.get('received_cents')) is int}
+    for receipt in snapshot.get('normalized', {}).get('receivables', []):
+        if receipt['id'] in verified_receipts:
+            for ref in receipt.get('evidence', {}).get('source_ids', []):
+                used[ref] = receipt['order_id']
+    links = {}
+    for flow in tables.get('alipay_flows', []):
+        if not flow.get('transaction_no'):
+            continue
+        key = f"{flow.get('account')}:{flow.get('transaction_no')}:{flow.get('transaction_type')}:{flow.get('amount')}:{flow.get('balance')}"
+        matched = statements['ali:' + md5(key.encode('utf-8')).hexdigest()]  # existing import identity, not security
+        if len(matched) != 1:
+            continue
+        row = matched[0]; ref = f"order_settlements:{row.get('id')}"
+        try:
+            amount = money_cents(flow.get('amount'))
+            if (amount is None or amount >= 0 or money_cents(row.get('expense')) != -amount
+                    or money_cents(row.get('income')) != 0 or used.get(ref) != row.get('order_no')
+                    or flow.get('related_order_no') != 'T200P' + str(row.get('order_no'))
+                    or str(flow.get('transaction_time')) != str(row.get('settle_time'))):
+                continue
+        except (ValueError, TypeError):
+            continue
+        links[f"alipay:{flow['id']}"] = {'source_id': ref, 'amount_cents': -amount, 'order_id': row['order_no']}
+    return links
+
+
+def outflow_audit(normalized, result, *, settlement_links=None):
+    """Partition every outgoing cent; pending is visible, never reported settled.
+
+    Repeated evidence for one allocation isn't another use. Distinct competing
+    allocations are retained and fail coverage, rather than being clipped away.
+    """
+    components = {r['id']: r for r in result['datasets'].get('components', [])}
+    source_components = {r['id']: r for r in normalized.get('components', [])}
+    payments = {r['id']: r for r in normalized.get('payments', [])}
+    allocations, clearings, candidates = defaultdict(list), defaultdict(list), defaultdict(list)
+    for row in normalized.get('allocations', []):
+        payment = payments.get(row.get('payment_id'), {})
+        allocations[payment.get('cash_event_id')].append(row)
+    for row in normalized.get('period_expense_candidates', []):
+        event_id = row.get('cash_event_id')
+        if row.get('deduplication_confirmed') and event_id:
+            clearings[event_id].append(row)
+        elif event_id:
+            candidates[event_id].append(row)
+    verified_budgets = {b['id'] for b in result['datasets'].get('budgets', []) if type(b.get('funded_cents')) is int}
+    budgets = {key for b in normalized.get('budgets', []) if b['id'] in verified_budgets
+        for key in b.get('fund_cash_event_ids', [])}
+    rows, totals = [], {}
+    for event in normalized.get('cash_events', []):
+        if event['amount_cents'] >= 0:
+            rule = rule_for(event.get('source_category'))
+            rows.append({**deepcopy(event), 'name': event.get('name') or event['id'], 'category': rule['category'],
+                'direction': '收入', 'rule_version': VERSION,
+                'treatment': '收入流水原件；收入确认见原订单，分类不代表已核销'})
+            continue
+        identity = event['id']; amount = -event['amount_cents']
+        rule = rule_for(event.get('source_category'))
+        allocated = cleared = reserved = noncost = settled = budget = 0
+        evidence = []; problems = []
+        seen = set()
+        for allocation in allocations[identity]:
+            component = components.get(allocation.get('component_id'))
+            value = allocation.get('amount_cents')
+            if (not component or type(value) is not int or value <= 0 or allocation['id'] in seen
+                    or component.get('paid_cents') is None or value > component['paid_cents']):
+                problems.append('付款分配无效或重复'); continue
+            seen.add(allocation['id'])
+            evidence.append(allocation['component_id'])
+            # A management reserve is accounted, but its attribution isn't settled.
+            source_component = source_components.get(component['id'], {})
+            if source_component.get('source_basis', {}).get('management_reserve'):
+                reserved += value
+            else:
+                allocated += value
+        for clearing in clearings[identity]:
+            value = clearing.get('amount_cents')
+            if type(value) is int and value > 0:
+                cleared += value; evidence.append(clearing['id'])
+            else:
+                problems.append('核销金额无效')
+        if identity in budgets:
+            budget = amount; evidence.append('budget:' + identity)
+        if identity in (settlement_links or {}):
+            link = settlement_links[identity]
+            settled = link['amount_cents']; evidence.append(link['source_id'])
+        accounted = allocated + cleared + reserved + settled + budget
+        if not accounted and not problems and (event.get('kind') == 'internal_transfer' or rule['route'] == 'balance'):
+            noncost = amount
+        pending = max(0, amount - accounted - noncost)
+        excess = max(0, accounted + noncost - amount)
+        if excess:
+            problems.append('同笔支出被重复覆盖或超额分配')
+        if rule.get('unsupported'):
+            problems.append('分类规则未登记')
+        if pending:
+            problems.append('尚缺费用或核销对应')
+        needs_review = bool(problems or reserved or candidates[identity]
+            or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
+        parts = []
+        for label, value in [('已关联费用', allocated), ('核销已有费用/退款', cleared),
+                             ('保留待核预留', reserved), ('已关联订单结算', settled), ('已关联预算本金', budget),
+                             ('非费用本金', noncost), ('尚待核对', pending), ('重复覆盖', excess)]:
+            if value: parts.append(f'{label} {value / 100:.2f}元')
+        row = {**deepcopy(event), 'id': identity, 'name': event.get('name') or identity, 'category': rule['category'],
+            'direction': '支出',
+            'amount_cents': event['amount_cents'], 'outflow_cents': amount,
+            'rule_version': VERSION, 'allocated_cents': allocated,
+            'cleared_cents': cleared, 'reserved_cents': reserved, 'noncost_cents': noncost,
+            'settled_cents': settled,
+            'budget_cents': budget,
+            'pending_cents': pending, 'excess_cents': excess, 'needs_review': needs_review,
+            'treatment': '；'.join(parts), 'evidence_ids': evidence, 'issues': problems,
+            'classification_is_settlement': False}
+        rows.append(row)
+        key = (event['account_id'], event['date'][:7])
+        total = totals.setdefault(key, {'id': 'outflow-coverage:' + ':'.join(key), 'account': key[0],
+            'month': key[1], 'count': 0, 'amount_cents': 0, 'allocated_cents': 0, 'cleared_cents': 0,
+            'reserved_cents': 0, 'settled_cents': 0, 'budget_cents': 0, 'noncost_cents': 0, 'pending_cents': 0, 'excess_cents': 0, 'issue_count': 0})
+        total['count'] += 1
+        total['amount_cents'] += amount
+        for field in ('allocated_cents', 'cleared_cents', 'reserved_cents', 'settled_cents', 'budget_cents', 'noncost_cents', 'pending_cents', 'excess_cents'):
+            total[field] += row[field]
+        total['issue_count'] += bool(problems)
+    checks = []
+    for total in totals.values():
+        total['passed'] = total['issue_count'] == 0
+        total['message'] = ('支出覆盖检查通过' if total['passed'] else '支出存在未对应或重复覆盖')
+        total['treatment'] = total['message'] + f"；共{total['count']}笔，待对应{total['pending_cents']/100:.2f}元，重复{total['excess_cents']/100:.2f}元"
+        total['coverage_equation_balanced'] = total['amount_cents'] == sum(total[k] for k in
+            ('allocated_cents', 'cleared_cents', 'reserved_cents', 'settled_cents', 'budget_cents', 'noncost_cents', 'pending_cents')) - total['excess_cents']
+        checks.append(total)
+    return rows, checks

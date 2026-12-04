@@ -4711,7 +4711,7 @@
       "name": "账户流水事实",
       "catalog_group": "foundation",
       "base_key": "finance_calculation",
-      "dataset": null,
+      "dataset": "cash_treatment",
       "read_only": true,
       "allowed_note": false
     },
@@ -4909,7 +4909,7 @@
       "name": "分类与匹配规则版本",
       "catalog_group": "foundation",
       "base_key": "finance_calculation",
-      "dataset": null,
+      "dataset": "classification_rules",
       "read_only": true,
       "allowed_note": false
     },

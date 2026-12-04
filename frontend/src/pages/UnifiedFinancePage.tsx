@@ -228,22 +228,30 @@ function AmountDetails({ selection, onClose }: { selection: FinanceDrilldownScop
   </Drawer>;
 }
 
-function DetailResults({ batchId, table, version, active, accounts = false }: {
+function DetailResults({ batchId, table, version, active, accounts = false, category, month, reviewOnly, onCategorySelect }: {
   batchId: string; table?: FinanceCatalogTable; version?: string | number | null; active: boolean; accounts?: boolean;
+  category?: string; month?: string; reviewOnly?: boolean; onCategorySelect?: (category: string) => void;
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  useEffect(() => { setPage(1); }, [batchId, table?.table_key]);
+  useEffect(() => { setPage(1); }, [batchId, table?.table_key, category, month, reviewOnly]);
   const result = useQuery({
-    queryKey: ['unified-finance-results', batchId, version, table?.table_key, page, pageSize],
-    queryFn: () => getUnifiedFinanceResults(batchId, { table_key: table!.table_key, offset: (page - 1) * pageSize, limit: pageSize }),
+    queryKey: ['unified-finance-results', batchId, version, table?.table_key, page, pageSize, category, month, reviewOnly],
+    queryFn: () => getUnifiedFinanceResults(batchId, { table_key: table!.table_key, offset: (page - 1) * pageSize, limit: pageSize,
+      category, from_month: month || undefined, to_month: month || undefined, review_only: reviewOnly }),
     enabled: !!batchId && !!table && active,
     staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
   if (!table) return <Empty description="对应目录尚未加载。" />;
   if (result.isError) return <Alert type="error" showIcon message={resultError(result.error)} action={<Button onClick={() => result.refetch()}>重试</Button>} />;
   const data = result.data;
-  const columns: ColumnsType<FinanceRow> = accounts ? [
+  const columns: ColumnsType<FinanceRow> = table.table_key === 'foundation_24' ? [
+    { title: '分类', width: 140, render: (_, row) => onCategorySelect
+      ? <Button type="link" onClick={() => onCategorySelect(String(row.category))}>{display(row.name)}</Button> : display(row.name) },
+    { title: '怎样计算', dataIndex: 'treatment' },
+    { title: '本批流水笔数', render: (_, row) => display(row.record_count ?? 0), width: 120 },
+    { title: '规则版本', dataIndex: 'version', width: 230 },
+  ] : accounts ? [
     { title: '账户 / 项目', render: (_, row) => financeAccountLabel(row), width: 180 },
     { title: '金额', align: 'right', render: (_, row) => formatFinanceCents(financeAccountAmount(row)), width: 150 },
     { title: '来源截至', render: (_, row) => <Text type={first(row, 'as_of', 'source_date', 'date') ? undefined : 'warning'}>{display(first(row, 'as_of', 'source_date', 'date')) === '—' ? '日期未登记' : display(first(row, 'as_of', 'source_date', 'date'))}</Text>, width: 170 },
@@ -257,11 +265,11 @@ function DetailResults({ batchId, table, version, active, accounts = false }: {
     { title: '日期', width: 110, render: (_, row) => display(first(row, 'date', 'month', 'as_of', 'source_date')) },
     { title: '内容 / 订单', width: 210, render: (_, row) => <div><Text>{display(first(row, 'item', 'name', 'description', 'order_no', 'order_id', 'id'))}</Text>{row.order_id && row.item ? <div><Text type="secondary">{display(row.order_id)}</Text></div> : null}</div> },
     { title: '金额', width: 140, align: 'right', render: (_, row) => formatFinanceCents(firstFinanceAmount(row, 'amount_cents', 'cost_cents', 'balance_cents', 'revenue_cents', 'reserve_cents')) },
-    { title: '系统分类', width: 120, render: (_, row) => CATEGORY_LABELS[String(row.category || row.kind)] || display(first(row, 'category', 'type', 'kind')) },
+    { title: '系统分类', width: 120, render: (_, row) => <>{row.direction ? `${row.direction} · ` : ''}{CATEGORY_LABELS[String(row.category || row.kind)] || display(first(row, 'category', 'type', 'kind'))}</> },
     { title: '处理结果', width: 180, render: (_, row) => row.actual_cents !== undefined || row.reserve_cents !== undefined
       ? <div>已确认 {formatFinanceCents(row.actual_cents)}<br /><Text type="secondary">保留预估 {formatFinanceCents(row.reserve_cents)}</Text></div>
       : display(first(row, 'treatment', 'message', 'reason', 'explanation', 'status')) },
-    { title: '你的备注', width: 240, render: (_, row) => <NoteCell row={row} batchId={batchId} tableKey={table.table_key} writable={table.allowed_note && !table.read_only} /> },
+    ...(table.allowed_note && !table.read_only ? [{ title: '你的备注', width: 240, render: (_: unknown, row: FinanceRow) => <NoteCell row={row} batchId={batchId} tableKey={table.table_key} writable /> }] : []),
   ];
   return <Space direction="vertical" className="uf-full-width" size="middle">
     <div className="uf-result-heading"><Space wrap><Text strong>{table.name}</Text><StatusTag state={financeResultReviewState(data)} /><Text type="secondary">{data ? `共 ${data.total} 条` : '正在读取'}</Text></Space>
@@ -384,6 +392,9 @@ export default function UnifiedFinancePage() {
   });
   const initialDraft = Object.values(initialDrafts)[0];
   const [activeTab, setActiveTab] = useState(initialDraft ? initialDraft.table_key === 'expenses' ? 'expenses' : 'catalog' : 'monthly');
+  const [classificationCategory, setClassificationCategory] = useState<string>();
+  const [classificationMonth, setClassificationMonth] = useState('');
+  const [classificationReviewOnly, setClassificationReviewOnly] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState<string | undefined>(initialDraft?.batch_id);
   const [automaticBatch, setAutomaticBatch] = useState('');
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
@@ -586,6 +597,17 @@ export default function UnifiedFinancePage() {
       { key: 'expenses', label: '逐笔费用', children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         <Text type="secondary">只填“你的备注”；处理结果由系统更新，备注不会直接改金额或凭证。</Text>
         <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'expenses'} table={tableFor('expenses')} />
+      </Space> : noBatch },
+      { key: 'classification', label: '分类与支出核对', children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
+        <Text>分类规则统一控制计算。每笔支出显示费用、核销、预留或资金往来的去向；待核金额单独列出。</Text>
+        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_24')} onCategorySelect={setClassificationCategory} />
+        <Space wrap><Text>下方明细：{classificationCategory || '全部分类'}</Text>
+          {classificationCategory && <Button onClick={() => setClassificationCategory(undefined)}>查看全部分类</Button>}
+          <Input type="month" aria-label="核对月份" value={classificationMonth} onChange={e => setClassificationMonth(e.target.value)} style={{ width: 170 }} />
+          <Select aria-label="核对范围" value={classificationReviewOnly} onChange={setClassificationReviewOnly} style={{ width: 160 }} options={[{ value: false, label: '全部流水' }, { value: true, label: '仅待核明细' }]} />
+        </Space>
+        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_02')}
+          category={classificationCategory} month={classificationMonth} reviewOnly={classificationReviewOnly} />
       </Space> : noBatch },
       { key: 'checks', label: <span><CheckCircleOutlined /> 复核与版本</span>, children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         <Descriptions size="small" bordered column={2} items={[

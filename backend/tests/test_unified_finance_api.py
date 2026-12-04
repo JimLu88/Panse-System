@@ -107,6 +107,19 @@ def get_result(workspace, batch_id, key='reports_monthly', **params):
         params={'table_key': key, **params}, headers=workspace.headers())
 
 
+def test_classification_filters_apply_to_whole_dataset_before_pagination(workspace):
+    batch = workspace.seed(datasets={'cash_treatment': [
+        {'id': 'first', 'category': '配件', 'date': '2026-06-01', 'needs_review': True},
+        {'id': 'second', 'category': '房租', 'date': '2026-07-01', 'needs_review': True},
+        {'id': 'third', 'category': '配件', 'date': '2026-07-01', 'needs_review': False},
+        {'id': 'fourth', 'category': '配件', 'date': '2026-07-01', 'needs_review': True}]})
+    response = get_result(workspace, batch, 'foundation_02', category='配件', review_only=True,
+                          from_month='2026-07', to_month='2026-07', limit=1)
+    assert response.status_code == 200
+    assert response.json()['total'] == 1
+    assert response.json()['rows'][0]['id'] == 'fourth'
+
+
 def test_period_reads_explain_missing_controls_without_creating_closed_month(workspace):
     batch_id=workspace.seed()
     response=workspace.client.get(f'{PREFIX}/periods/2026-06',params={'batch_id':batch_id},headers=workspace.headers())

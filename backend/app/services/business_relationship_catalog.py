@@ -598,6 +598,7 @@ NODES[-2]['sources'] += [source('main.py','app.include_router(unified_finance_ap
 NODES += [
     node('finance.unified_inventory','库存原件与精确领用成本','finance','期初数量价值/批次分位/退回/晚到实价','services/unified_finance_inventory.py','def calculate_inventory','缺期初不拿现价倒造；同范围实账只替换一次，晚到成本保留调整。'),
     node('finance.unified_settlement_evidence','已有费用与付款去重','finance','原账单/供应商结算批次/分次付款/税费期间/已确认归主单','services/unified_finance_settlement_evidence.py','def settlement_cash_evidence','现金付款不再作为付款月新费用；逐单未分配不伪造已付，保留原预估及未核差额。'),
+    node('finance.unified_classification','分类规则与逐笔支出去向','finance','分类/核销/费用预留/非费用本金/待对应金额','services/unified_finance_classification.py','def outflow_audit','同一分类注册表控制支出路由和独立飞书规则表；按账户月份检查支出覆盖，未知分类与重复覆盖不能静默通过。'),
     node('finance.unified_inventory_bridge','库存公式接入订单成本','finance','原领用ID/明确覆盖组件/库存公式结果','services/unified_finance_inventory_bridge.py','def bind_inventory_actuals','精确凭据覆盖后才替换预估；原有人工实账只核对不重加。'),
     node('finance.unified_period','原件月核对与正式关账','finance','账户月控制合计/原报/重述/版本','services/unified_finance_period_control.py','def record_account_controls','原件逐笔和控制总额全部核实才关账；重述保留原报告且不改旧账。'),
     node('finance.unified_cases','异常逐项处理进度','finance','原问题锚点/重查/处理结果/关联凭据','services/unified_finance_cases.py','','源记录消失不自动结案；只按本问题和直接关联事实重新核对。'),
@@ -605,6 +606,9 @@ NODES += [
     node('finance.unified_checkpoint','分表耐久检查点','sync','逐表所有权/pending/原子清单','services/unified_finance_checkpoint.py','','写前意图必须落盘；崩溃后先按原记录回读，不重复创建。'),
 ]
 EDGES += [
+    edge('finance.unified_classification','finance.unified_source','统一分类驱动费用处理','沿用原ERP分类及精确核销证据','分类不是已核销，不更改旧流水；本金和费用分开','services/unified_finance_source.py','def normalize_flow_expenses'),
+    edge('finance.unified_classification','finance.unified_engine','逐账户逐月支出完整性检查','每笔支出金额拆为关联费用/核销/预留/非费用/待核','超额覆盖保留差异并阻止核平，检查不新增利润费用','services/unified_finance_engine.py','def finish',kind='protect'),
+    edge('finance.unified_classification','finance.unified_directory','规则与流水去向投影到原有独立表','foundation_24与foundation_02共用本批结果','不新建重复账套，原批次保留','services/unified_finance_directory.py','def foundation_rows'),
     edge('finance.unified_settlement_evidence','finance.unified_source','已有费用核销与真实账单替换预估','精确流水引用或同付款方同账期分次合计与既有结算额相等','不靠金额接近猜订单；未配部分保留，旧业务表不写入','services/unified_finance_source.py','def record_settlement_clearing'),
     edge('finance.unified_settlement_evidence','finance.unified_engine','已付但逐单分配待核','现金已记录且未新增同额费用','未付合计与预计资金暂不出最终数；不能把已付钱再扣一次','services/unified_finance_engine.py','def calculate',kind='protect'),
     edge('finance.unified_source','finance.unified_inventory','真实库存与采购原件','仓库/物料/规格/单位明确','支付不等于领用；不得凭SKU近似字符串认定库存批次','services/unified_finance_inventory.py'),

@@ -82,7 +82,8 @@ def dataset_for(key):
 @router.get('/batches/{batch_id}/results')
 def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'^\d{4}-\d{2}$'),
         to_month:str|None=Query(None,pattern=r'^\d{4}-\d{2}$'),offset:int=Query(0,ge=0),
-        limit:int=Query(100,ge=1,le=500),year:int|None=Query(None,ge=2000,le=9999),db:Session=Depends(get_db)):
+        limit:int=Query(100,ge=1,le=500),year:int|None=Query(None,ge=2000,le=9999),
+        category:str|None=Query(None,max_length=100),review_only:bool=False,db:Session=Depends(get_db)):
     try:
         for month in (from_month,to_month):
             if month:
@@ -125,6 +126,10 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
         if monthly and not month.startswith(str(selected_year)+'-'):
             continue
         if from_month and month and month<from_month or to_month and month and month>to_month:
+            continue
+        if category is not None and row.get('category') != category:
+            continue
+        if review_only and row.get('needs_review') is not True:
             continue
         filters=spec.get('row_filters',{})
         if any(row.get(k) not in v if isinstance(v,list) else row.get(k)!=v for k,v in filters.items()):
