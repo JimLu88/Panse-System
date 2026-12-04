@@ -4,7 +4,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { CheckCircleOutlined, DownloadOutlined, FileSearchOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  FinanceCatalogTable, FinanceNoteInput, FinanceResults, FinanceRow, editFinanceNoteDraft, financeStatusFingerprint, financeBatchReviewState, financeResultReviewState, firstFinanceAmount, formatFinanceCents, getUnifiedFinanceBatches, getUnifiedFinanceCatalog,
+  FinanceCatalogTable, FinanceNoteInput, FinanceResults, FinanceRow, editFinanceNoteDraft, financeStatusFingerprint, financeBatchReviewState, financeResultReviewState, firstFinanceAmount, financeAccountAmount, financeAccountLabel, financeCashFormulaText, formatFinanceCents, getUnifiedFinanceBatches, getUnifiedFinanceCatalog,
   getUnifiedFinanceArchive, getUnifiedFinanceResults, getUnifiedFinanceStatus, restoreFinanceNoteDrafts, safeFinanceLink, saveUnifiedFinanceNote,
   FinanceAccountControl, FinancePeriodAction, changeFinancePeriod, createFinancePeriodRequestId, getFinanceAccountControls,
   getFinancePeriod, getFinancePeriodReport, getFinancePeriodStatus,
@@ -49,6 +49,7 @@ const FIELD_LABELS: Record<string, string> = {
   month: '归属月份', date: '日期', as_of: '来源截至', source_date: '来源日期', account: '账户', account_id: '账户标识',
   id: '记录标识', row_id: '记录标识', order_id: '订单', order_no: '订单号', item: '内容', name: '项目', category: '分类',
   status: '处理状态', source: '来源', source_id: '凭证来源', basis: '金额依据', note: '你的备注',
+  cash_scope: '资金范围', formula: '计算方式', kind: '账户类型', stale: '来源日期待更新',
   revenue_cents: '收入', gross_cents: '实付', refund_cents: '退款', actual_cents: '已确认费用', reserve_cents: '保留预估',
   cost_cents: '成本', amount_cents: '金额', balance_cents: '余额', profit_cents: '利润', net_profit_cents: '净利润',
   paid_cents: '已付', outstanding_cents: '仍欠', order_cost_cents: '订单成本', period_cost_cents: '期间费用',
@@ -69,6 +70,15 @@ function display(value: unknown): string {
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
+function displayField(key: string, value: unknown): string {
+  if (typeof value === 'string') {
+    if (key === 'status') return STATE_LABELS[value] || value;
+    if (key === 'category' || key === 'kind') return CATEGORY_LABELS[value] || value;
+    if (key === 'formula') return financeCashFormulaText(value);
+    if (key === 'cash_scope' && value === 'all_supplied_facts_through_as_of') return '截至来源日期的全部已提供资料';
+  }
+  return display(value);
+}
 function first(row: FinanceRow, ...keys: string[]): unknown {
   for (const key of keys) if (row[key] !== undefined && row[key] !== null) return row[key];
   return undefined;
@@ -88,9 +98,10 @@ function StatusTag({ state }: { state?: string }) {
 }
 function Details({ row }: { row: FinanceRow }) {
   return <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 3 }} bordered items={Object.entries(row)
-    .filter(([key]) => key !== 'note')
+    .filter(([key, value]) => key !== 'note' && key !== 'row_version'
+      && !(key === 'remaining_cash_cents' && row.forecast_cents !== undefined && row.forecast_cents === value))
     .map(([key, value]) => ({ key, label: FIELD_LABELS[key] || key,
-      children: key.endsWith('_cents') ? formatFinanceCents(value) : <span className="uf-detail-value">{display(value)}</span> }))} />;
+      children: key.endsWith('_cents') ? formatFinanceCents(value) : <span className="uf-detail-value">{displayField(key, value)}</span> }))} />;
 }
 
 function NoteCell({ row, batchId, tableKey, writable }: { row: FinanceRow; batchId: string; tableKey: string; writable: boolean }) {
@@ -233,11 +244,14 @@ function DetailResults({ batchId, table, version, active, accounts = false }: {
   if (result.isError) return <Alert type="error" showIcon message={resultError(result.error)} action={<Button onClick={() => result.refetch()}>重试</Button>} />;
   const data = result.data;
   const columns: ColumnsType<FinanceRow> = accounts ? [
-    { title: '账户 / 项目', render: (_, row) => display(first(row, 'name', 'account', 'account_id', 'item', 'category', 'id')), width: 180 },
-    { title: '金额', align: 'right', render: (_, row) => formatFinanceCents(firstFinanceAmount(row, 'balance_cents', 'amount_cents', 'reserve_cents', 'cost_cents')), width: 150 },
+    { title: '账户 / 项目', render: (_, row) => financeAccountLabel(row), width: 180 },
+    { title: '金额', align: 'right', render: (_, row) => formatFinanceCents(financeAccountAmount(row)), width: 150 },
     { title: '来源截至', render: (_, row) => <Text type={first(row, 'as_of', 'source_date', 'date') ? undefined : 'warning'}>{display(first(row, 'as_of', 'source_date', 'date')) === '—' ? '日期未登记' : display(first(row, 'as_of', 'source_date', 'date'))}</Text>, width: 170 },
-    { title: '金额依据', render: (_, row) => CATEGORY_LABELS[String(row.kind)] || display(first(row, 'basis', 'source', 'source_kind', 'status')), width: 180 },
-    { title: '处理结果', render: (_, row) => row.stale === true ? '来源早于本批截止日' : display(first(row, 'message', 'reason', 'explanation')) },
+    { title: '金额依据', render: (_, row) => CATEGORY_LABELS[String(row.kind)] || (typeof row.formula === 'string'
+      ? financeCashFormulaText(row.formula) : display(first(row, 'basis', 'source', 'source_kind') ?? STATE_LABELS[String(row.status)] ?? row.status)), width: 240 },
+    { title: '处理结果', render: (_, row) => row.stale === true
+      ? (first(row, 'as_of', 'source_date', 'date') ? '来源早于本批截止日' : '来源日期未登记')
+      : display(first(row, 'message', 'reason', 'explanation') ?? STATE_LABELS[String(row.status)] ?? row.status) },
     { title: '你的备注', width: 220, render: (_, row) => <NoteCell row={row} batchId={batchId} tableKey={table.table_key} writable={table.allowed_note && !table.read_only} /> },
   ] : [
     { title: '日期', width: 110, render: (_, row) => display(first(row, 'date', 'month', 'as_of', 'source_date')) },

@@ -251,6 +251,26 @@ export function firstFinanceAmount(row: FinanceRow, ...keys: string[]): unknown 
   return undefined;
 }
 
+/** Display the stored forecast, never calculate it again in the browser. */
+export function financeAccountAmount(row: FinanceRow): unknown {
+  return firstFinanceAmount(row, 'forecast_cents', 'remaining_cash_cents', 'balance_cents',
+    'amount_cents', 'reserve_cents', 'cost_cents');
+}
+
+export function financeAccountLabel(row: FinanceRow): string {
+  for (const key of ['name', 'account', 'item']) {
+    if (row[key] !== undefined && row[key] !== null && row[key] !== '') return String(row[key]);
+  }
+  if (typeof row.account_id === 'string') return row.account_id.replace(/^account:/, '');
+  if (row.id === 'forecast-total') return '预计剩余现金';
+  return String(row.category ?? row.id ?? '—');
+}
+
+export function financeCashFormulaText(value: string): string {
+  return value === 'available_cents+receivable_cents-outstanding_cents-refund_due_cents'
+    ? '可用现金 ＋ 待收净额 − 仍欠费用 − 待退款 ＝ 预计剩余现金' : value;
+}
+
 export function formatFinanceCents(value: unknown): string {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) return '待核金额';
   const negative = value < 0;

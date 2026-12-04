@@ -20,6 +20,7 @@ return moduleResult.exports;
 }
 const { firstFinanceAmount, formatFinanceCents, safeFinanceLink, financeStatusFingerprint, editFinanceNoteDraft, restoreFinanceNoteDrafts } = loadModule();
 const { financeBatchReviewState, financeResultReviewState } = loadModule();
+const { financeAccountAmount } = loadModule();
 let passed = 0;
 function test(name, fn) { fn(); passed += 1; console.log(`PASS ${name}`); }
 
@@ -48,6 +49,18 @@ test('result pages show checked calculations while preserving disconnected sourc
 
 test('unknown total never falls back to a partial reserve', () => {
   assert.equal(formatFinanceCents(firstFinanceAmount({ amount_cents: null, reserve_cents: 400 }, 'amount_cents', 'reserve_cents')), '待核金额');
+});
+test('cash forecast displays its stored result instead of an absent account balance', () => {
+  assert.equal(formatFinanceCents(financeAccountAmount({id:'forecast-total',forecast_cents:123456})), '¥1,234.56');
+  assert.equal(formatFinanceCents(financeAccountAmount({remaining_cash_cents:-123456})), '−¥1,234.56');
+});
+test('zero or unknown cash forecast cannot inherit a different partial amount', () => {
+  assert.equal(formatFinanceCents(financeAccountAmount({forecast_cents:0,balance_cents:9000})), '¥0.00');
+  assert.equal(formatFinanceCents(financeAccountAmount({forecast_cents:null,remaining_cash_cents:9000})), '待核金额');
+  assert.equal(formatFinanceCents(financeAccountAmount({balance_cents:null,amount_cents:9000})), '待核金额');
+});
+test('normal account balance and its cent precision are preserved', () => {
+  assert.equal(formatFinanceCents(financeAccountAmount({balance_cents:499768})), '¥4,997.68');
 });
 test('missing alias may use the available authoritative amount', () => {
   assert.equal(formatFinanceCents(firstFinanceAmount({ cost_cents: 1200 }, 'amount_cents', 'cost_cents')), '¥12.00');
