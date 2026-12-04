@@ -30,7 +30,7 @@ from app.services.unified_finance_pricing import (
 )
 
 SCHEMA_VERSION = "unified-finance-source.v1"
-FORMULA_VERSION = "unified-finance-v1"
+from app.services.unified_finance_calculation_center import VERSION as FORMULA_VERSION
 SOURCE_TABLES = (
     "orders", "order_details", "order_accessory_items", "order_settlements",
     "alipay_flows", "after_sales", "after_sales_payment_links", "part_purchases",
@@ -497,7 +497,7 @@ class _Normalizer:
         # estimates on the top-up must not recreate a second piece of furniture.
         parent_match = re.search(r"(?:成本(?:归|计入)|全部成本账单归入)(?:新|重拍)?(?:主订单|主单)\s*(\d{12,30})", note)
         if parent_match and any(token in note for token in (
-                "无独立成本", "无独立商品成本", "实际履约成本为0", "全部履约成本归", "全部成本账单归入")):
+                "无独立成本", "无独立商品成本", "实际履约成本为0", "全部履约成本归", "全部成本账单归入", "用户裁定")):
             parent_id = parent_match.group(1)
             if parent_id in self.orders and parent_id != oid and not any(
                     (self.amount(o, field, oid) or 0) > 0 for _, _, field in COMPONENTS):
@@ -618,8 +618,10 @@ class _Normalizer:
             evidence = {"source": "factory_orders" if category == "wood" else "orders.parts_override",
                         "source_ids": [str(b.get("id")) for b in bills] if category == "wood" else [oid]}
             if category in {"packing", "logistics", "install"}:
-                from app.services.unified_finance_settlement_evidence import verified_service_actual
+                from app.services.unified_finance_settlement_evidence import verified_service_actual, confirmed_service_payment
                 service_evidence = verified_service_actual(self.service_bill_index, oid, category, actual)
+                if not service_evidence:
+                    service_evidence = confirmed_service_payment(self.tables, o, category, actual, self.as_of)
                 if service_evidence:
                     confirmed, evidence = True, service_evidence
             # Unverified actual_parts is known to contain mixed allocations. Do
@@ -815,6 +817,23 @@ class _Normalizer:
             if latest["as_of"] < self.as_of:
                 self.gap("stale_account_balance", f"账户余额截止{latest['as_of']}，需补至共同截止日",
                          key=latest["id"])
+        # Preserve undated originals as historical assets instead of silently
+        # dropping the bank. They remain unavailable for an exact cash total.
+        undated = defaultdict(list)
+        for row in self.n['balance_sources']:
+            if not row['as_of'] and row['account_id'].removeprefix('account:') not in balances:
+                undated[row['account_id']].append(row)
+        for identity, rows in undated.items():
+            latest = max(rows, key=lambda r:(r['period'], int(r['source_id'].split(':')[-1])))
+            self.n['accounts'].append({**latest,'id':identity,'available_cents':None})
+        # A deposit is a restricted asset, never a fee or spendable balance.
+        # Record timestamps do not establish an actual balance cutoff date.
+        for row in self.tables.get('shop_deposits', []):
+            identity = f"deposit:{row.get('id')}"
+            amount = self.amount(row, 'amount', identity)
+            self.n['accounts'].append({'id':identity,'name':f"{row.get('platform') or ''} {row.get('shop_name') or ''}保证金",
+                'kind':'restricted','as_of':None,'balance_cents':amount,'available_cents':None,
+                'source_id':f"shop_deposits:{row.get('id')}", 'shop_name':row.get('shop_name')})
         seen = set()
         for row in self.tables.get("alipay_flows", []):
             day = iso_day(self.cash_timestamp(row))
@@ -946,9 +965,9 @@ class _Normalizer:
         """Known payment of an already estimated cost is not a second expense.
 
         Explicit fixed-payroll/rent settlements cannot create a second expense.
-        Other unallocated payments carry their own provisional management
-        reserve until exact coverage is known, and are marked paid by the same
-        cash event, so future cash never deducts that payment again.
+        Unallocated payments stay in a separate clearing table. They are not
+        proof of an extra expense and cannot replace an arbitrary order cost.
+        Original order estimates remain; exposure is reported separately.
         """
         self.n["period_expense_candidates"].append({"id": key, "month": month,
             "category": category, "amount_cents": amount, "source_id": source,
@@ -956,20 +975,9 @@ class _Normalizer:
             "deduplication_confirmed": False, "treatment": "existing_cost_reserve_pending_allocation"})
         if event:
             self.claimed_expense_flows.add(event["id"])
-        known_fixed = any(category in str(f.get("category")) and f.get("active_from_month", f["start_month"]) <= month <= f.get("active_until_month", f["end_month"])
-            for f in self.n["fixed_expenses"]) if category in {"人工费用", "房租"} else False
-        if not known_fixed:
-            cid = f"unallocated-cost:{key}"
-            self.component(None, month, "待核归属预留", amount, reserve=amount, key=cid,
-                source_basis={"source_id": source, "original_category": category,
-                    "management_reserve": True, "possible_overlap": True,
-                    "payment_cash_id": event["id"] if event else None})
-            if event:
-                self.allocate_payment(event, cid, amount, cid)
-        self.gap("expense_allocation_required", "已扣费用与已有同类预留待逐笔核销，不叠加已知重复的工资/房租/订单费用",
-                 key=key, reserve=amount,
-                 component=None if known_fixed else cid,
-                 action="定位费用所属订单或工资/租赁/税款账期；付款只核销同项，未覆盖差额保留管理预留")
+        self.gap("expense_allocation_required", "付款或账单待对应已有费用；原预估保留，本项不重复增加利润成本",
+                 key=event['id'] if event else key, reserve=None, month=month, blocking=True,
+                 action="在待核销款项表关联原订单或费用；确属额外费用时按凭据新增，不能按同类总额猜配")
 
     def normalize_purchases(self):
         groups = defaultdict(list)
@@ -1046,7 +1054,7 @@ class _Normalizer:
             else:
                 # Preserve the unknown remainder once. The entire transfer is
                 # still present in cash; do not pretend its batch is fully paid.
-                self.period_reserve(f"settlement-remainder:{event_id}", event["date"][:7],
+                self.overlap_candidate(f"settlement-remainder:{event_id}", event["date"][:7],
                     "待核归属预留", -event["amount_cents"] - covered, event["source_id"], event)
                 self.claimed_expense_flows.add(event_id)
             self.gap("settlement_order_allocation_pending",
@@ -1183,6 +1191,17 @@ class _Normalizer:
                     -event["amount_cents"], event["source_id"], event)
 
     def normalize_payment_evidence(self):
+        # A saved explicit final-cost confirmation can be backed by an exact
+        # payment even when the carrier did not issue a separate service bill.
+        for component in self.n['components']:
+            for actual in component.get('actuals', []):
+                evidence = actual.get('evidence') or {}
+                if evidence.get('source') != 'saved_user_confirmation_and_exact_payment':
+                    continue
+                event = self.cash_by_id.get(evidence.get('cash_event_id'))
+                if event and event['id'] not in self.claimed_expense_flows:
+                    self.allocate_payment(event, component['id'], actual['amount_cents'], component['id'])
+                    self.claimed_expense_flows.add(event['id'])
         # A recorded settlement is a candidate until it names a real outgoing
         # flow and the exact batch's obligations add to the same amount.
         for payment in self.tables.get("factory_settlement_payments", []):

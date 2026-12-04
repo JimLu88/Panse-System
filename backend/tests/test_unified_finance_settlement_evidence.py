@@ -73,7 +73,7 @@ def test_factory_partial_payment_of_prior_month_is_not_a_july_expense():
 def test_reversed_factory_record_cannot_clear_payment():
     raw = source(alipay_flows=[flow()], factory_orders=[{'id': 1, 'settlement_payment_id': 9, 'payment_status': 'paid'}],
         factory_settlement_payments=[{'id': 9, 'paid_amount': '200', 'alipay_flow_no': 'TX1', 'reversed_at': '2026-07-03'}])
-    assert any(c['category'] == '待核归属预留' for c in build_snapshot(source=raw)['normalized']['components'])
+    assert sum(c['amount_cents'] for c in build_snapshot(source=raw)['normalized']['period_expense_candidates'] if not c.get('deduplication_confirmed')) > 0
 
 
 def test_multiple_explicit_batch_transfers_clear_once():
@@ -120,8 +120,8 @@ def test_cancelled_order_incurred_cost_is_not_erased():
 @pytest.mark.parametrize('kind', ['aftersales', 'parts'])
 def test_classified_but_unallocated_expense_is_not_silently_dropped(kind):
     n = build_snapshot(source=source(alipay_flows=[flow(amount='-50', reconciliation_type=kind)]))['normalized']
-    assert sum(c['estimate_cents'] for c in n['components']) == 5000
-    assert sum(a['amount_cents'] for a in n['allocations']) == 5000
+    assert not n['components'] and not n['allocations']
+    assert sum(c['amount_cents'] for c in n['period_expense_candidates'] if not c.get('deduplication_confirmed')) == 5000
     assert any(g['code'] == 'expense_allocation_required' for g in n['gaps'])
 
 
@@ -135,7 +135,7 @@ def test_exact_platform_aftersales_already_in_order_refund_not_deducted_twice():
     assert any(c['id'].startswith('refund-clearing:') for c in n['period_expense_candidates'])
     raw['tables']['orders'][0]['refund_amount'] = '40'
     n = build_snapshot(source=raw)['normalized']
-    assert sum(c['estimate_cents'] for c in n['components'] if c['category'] == '待核归属预留') == 5000
+    assert sum(c['amount_cents'] for c in n['period_expense_candidates'] if not c.get('deduplication_confirmed')) == 5000
 
 
 def test_partial_confirmed_aftersales_preserves_only_unallocated_remainder():
@@ -145,8 +145,8 @@ def test_partial_confirmed_aftersales_preserves_only_unallocated_remainder():
             'allocated_amount': '30', 'status': 'confirmed', 'category': 'misc_after_sales',
             'accounting_target': 'aftersales'}])
     n = build_snapshot(source=raw)['normalized']
-    assert sum(c['estimate_cents'] for c in n['components'] if c['category'] == '待核归属预留') == 2000
-    assert sum(a['amount_cents'] for a in n['allocations']) == 5000
+    assert sum(c['amount_cents'] for c in n['period_expense_candidates'] if not c.get('deduplication_confirmed')) == 2000
+    assert sum(a['amount_cents'] for a in n['allocations']) == 3000
     raw['tables']['alipay_flows'][0]['amount'] = '-30'
     n = build_snapshot(source=raw)['normalized']
     assert not any(c['category'] == '待核归属预留' for c in n['components'])
@@ -199,8 +199,8 @@ def test_sales_tax_payment_only_consumes_existing_same_period_provision():
         flow(id=2, transaction_no='TX2', amount='-10', reconciliation_type='tax', remark='6月开票税费')])
     n = build_snapshot(source=raw)['normalized']
     # Original tax provision 20 is retained; only the 5 excess can be extra.
-    reserves = [c for c in n['components'] if c['category'] == '待核归属预留']
-    assert sum(c['estimate_cents'] for c in reserves) == 500
+    pending = [c for c in n['period_expense_candidates'] if not c.get('deduplication_confirmed')]
+    assert sum(c['amount_cents'] for c in pending) == 500
     tax = next(c for c in n['components'] if c['category'] == 'tax')
     assert tax['estimate_cents'] == 2000 and not tax['actuals']
 
@@ -208,7 +208,7 @@ def test_sales_tax_payment_only_consumes_existing_same_period_provision():
 def test_other_tax_cannot_consume_sales_tax_provision():
     raw = source(orders=[order()], alipay_flows=[flow(amount='-15', reconciliation_type='tax', remark='第二季度无票税额滞纳金')])
     n = build_snapshot(source=raw)['normalized']
-    assert any(c['category'] == '待核归属预留' and c['estimate_cents'] == 1500 for c in n['components'])
+    assert any(c['amount_cents'] == 1500 and not c.get('deduplication_confirmed') for c in n['period_expense_candidates'])
 
 
 def test_refund_reduces_estimate_but_does_not_erase_real_platform_fee():

@@ -43,11 +43,13 @@ def test_coverage_exception_closes_automatically_after_same_cash_gets_evidence()
 def test_reserve_is_counted_once_and_remains_distinct_from_verified_cost(code):
     result = calculate(build_snapshot(source=source(alipay_flows=[flow(reconciliation_type=code)])))
     row = result['datasets']['cash_treatment'][0]
-    assert row['reserved_cents'] == 15000
-    assert row['pending_cents'] == row['excess_cents'] == 0
+    assert row['reserved_cents'] == (15000 if code == 'ai_software' else 0)
+    assert row['pending_cents'] == (0 if code == 'ai_software' else 15000)
+    assert row['excess_cents'] == 0
     assert row['needs_review']
     check = next(c for c in result['datasets']['checks'] if c['id'].startswith('outflow-coverage:'))
-    assert check['passed'] and check['coverage_equation_balanced']
+    assert check['passed'] == (code == 'ai_software')
+    assert check['coverage_equation_balanced']
 
 
 @pytest.mark.parametrize('code', ['internal_transfer', 'deposit', 'platform_deposit'])
@@ -135,7 +137,7 @@ def test_prefixed_identity_cannot_guess_payment_or_split(change):
         after_sales=[{'id': 1, 'platform_order_no': 'T200P' + oid, 'direct_compensation': '30.38', 'alipay_flow_no': 'TX1', **change}])
     n = build_snapshot(source=raw)['normalized']
     assert not any(c['category'] == 'aftersales' for c in n['components'])
-    assert any(c['category'] == '待核归属预留' for c in n['components'])
+    assert any(c['amount_cents'] == 3038 and not c.get('deduplication_confirmed') for c in n['period_expense_candidates'])
 
 
 def test_prefixed_record_must_not_reclassify_customer_refund_as_aftersales_cost():

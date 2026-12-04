@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Col, Descriptions, Drawer, Empty, Input, Select, Space, Spin, Table, Tabs, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Empty, Input, Select, Space, Spin, Table, Tabs, Tag, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { CheckCircleOutlined, DownloadOutlined, FileSearchOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -251,6 +251,22 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
     { title: '怎样计算', dataIndex: 'treatment' },
     { title: '本批流水笔数', render: (_, row) => display(row.record_count ?? 0), width: 120 },
     { title: '规则版本', dataIndex: 'version', width: 230 },
+  ] : table.table_key === 'calculation_10' ? [
+    { title: '月份', dataIndex: 'month', width: 110 },
+    { title: '分类', dataIndex: 'category', width: 120 },
+    ...[['原预估','estimate_cents'],['替换预估','replaced_estimate_cents'],['实际费用','actual_cents'],['应扣费用','cost_cents'],['待核销款项','pending_cents']].map(([title,key]) =>
+      ({ title, width: 135, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
+    { title: '计算方式', dataIndex: 'formula', width: 330 },
+  ] : table.table_key === 'foundation_25' ? [
+    { title: '付款 / 账单月份', dataIndex: 'month', width: 140 },
+    { title: '内容', dataIndex: 'name', width: 240 },
+    { title: '分类', dataIndex: 'category', width: 120 },
+    { title: '待核销金额', align: 'right', width: 140, render: (_, row) => formatFinanceCents(row.pending_cents) },
+    { title: '处理结果', dataIndex: 'treatment', width: 300 },
+  ] : table.table_key === 'control_07' ? [
+    { title: '项目', dataIndex: 'name', width: 160 },
+    { title: '计算公式', dataIndex: 'formula', width: 400 },
+    { title: '处理规则', dataIndex: 'treatment', width: 380 },
   ] : accounts ? [
     { title: '账户 / 项目', render: (_, row) => financeAccountLabel(row), width: 180 },
     { title: '金额', align: 'right', render: (_, row) => formatFinanceCents(financeAccountAmount(row)), width: 150 },
@@ -393,6 +409,7 @@ export default function UnifiedFinancePage() {
   const initialDraft = Object.values(initialDrafts)[0];
   const [activeTab, setActiveTab] = useState(initialDraft ? initialDraft.table_key === 'expenses' ? 'expenses' : 'catalog' : 'monthly');
   const [classificationCategory, setClassificationCategory] = useState<string>();
+  const [classificationView, setClassificationView] = useState('monthly');
   const [classificationMonth, setClassificationMonth] = useState('');
   const [classificationReviewOnly, setClassificationReviewOnly] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState<string | undefined>(initialDraft?.batch_id);
@@ -600,14 +617,26 @@ export default function UnifiedFinancePage() {
       </Space> : noBatch },
       { key: 'classification', label: '分类与支出核对', children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         <Text>分类规则统一控制计算。每笔支出显示费用、核销、预留或资金往来的去向；待核金额单独列出。</Text>
-        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_24')} onCategorySelect={setClassificationCategory} />
+        <Tabs activeKey={classificationView} onChange={setClassificationView} items={[
+        { key:'monthly', label:'每月分类费用', children:<Space direction="vertical" className="uf-full-width" size="middle">
+        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'monthly'} table={catalog.data?.support_tables.find(t => t.table_key === 'calculation_10')} />
+        <Text>应扣费用＝原预估－已替换预估＋实际费用。待核销款项单列，不能再加一遍成本。</Text>
+        <Collapse items={[{key: 'formulas', label: '查看统一计算规则', children:
+          <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'monthly'} table={catalog.data?.support_tables.find(t => t.table_key === 'control_07')} />
+        }]} />
+        </Space> },
+        { key:'pending', label:'待核销款项', children:
+          <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'pending'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_25')} /> },
+        { key:'flows', label:'分类与逐笔流水', children:<Space direction="vertical" className="uf-full-width" size="middle">
+        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'flows'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_24')} onCategorySelect={setClassificationCategory} />
         <Space wrap><Text>下方明细：{classificationCategory || '全部分类'}</Text>
           {classificationCategory && <Button onClick={() => setClassificationCategory(undefined)}>查看全部分类</Button>}
           <Input type="month" aria-label="核对月份" value={classificationMonth} onChange={e => setClassificationMonth(e.target.value)} style={{ width: 170 }} />
           <Select aria-label="核对范围" value={classificationReviewOnly} onChange={setClassificationReviewOnly} style={{ width: 160 }} options={[{ value: false, label: '全部流水' }, { value: true, label: '仅待核明细' }]} />
         </Space>
-        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_02')}
+        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'flows'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_02')}
           category={classificationCategory} month={classificationMonth} reviewOnly={classificationReviewOnly} />
+        </Space> }]} />
       </Space> : noBatch },
       { key: 'checks', label: <span><CheckCircleOutlined /> 复核与版本</span>, children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         <Descriptions size="small" bordered column={2} items={[

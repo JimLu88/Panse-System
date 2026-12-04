@@ -5053,6 +5053,33 @@
       "dataset": "exception_cases",
       "read_only": true,
       "allowed_note": false
+    },
+    {
+      "table_key": "foundation_25",
+      "name": "待核销款项明细",
+      "catalog_group": "foundation",
+      "base_key": "finance_calculation",
+      "dataset": "pending_clearings",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_10",
+      "name": "每月分类费用公式",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "category_months",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "control_07",
+      "name": "统一财务公式与规则",
+      "catalog_group": "control",
+      "base_key": "finance_calculation",
+      "dataset": "calculation_policies",
+      "read_only": true,
+      "allowed_note": false
     }
   ],
   "base_limits": [
@@ -5070,7 +5097,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 6,
-      "planned_total": 40
+      "planned_total": 43
     },
     {
       "base_key": "business_sources",

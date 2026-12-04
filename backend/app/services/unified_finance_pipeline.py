@@ -93,6 +93,7 @@ def canonical_snapshot(raw: dict, note_revision: int) -> dict:
 
 
 IMPLEMENTATION_FILES = (
+    "unified_finance_calculation_center.py", "unified_finance_classification.py",
     "unified_finance_settlement_evidence.py", "order_cost_service.py",
     "unified_finance_engine.py", "unified_finance_source.py", "unified_finance_pricing.py",
     "unified_finance_price_formulas.py", "unified_finance_formulas.py", "unified_finance_formula_extensions.py",
