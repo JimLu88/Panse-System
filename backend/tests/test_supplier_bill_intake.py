@@ -411,6 +411,7 @@ def test_manual_payment_api_runs_automatic_check_first(client,db_session):
 
 def test_status_is_not_a_writable_field(client):
     b=client.post('/api/supplier-bills').json()
+    assert b['unpaid_amount'] is None
     r=client.put(f'/api/supplier-bills/{b["id"]}',json={'expected_revision':b['revision'],
                  'data':dict(b['data'],status='预处理已核')})
     assert r.status_code==422

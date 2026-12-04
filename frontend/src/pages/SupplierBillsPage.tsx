@@ -7,7 +7,7 @@ const root = '/api/supplier-bills';
 const { Title, Text, Paragraph } = Typography;
 type Bill = { id: string; revision: number; data: any; attachments: any[]; payments: any[]; questions: {field: string; message: string}[];
   status: string; posting_status: string; payment_months: string[]; paid_amount: string; history?: any[]; match_message?: string; possible_refunds?: any[];
-  completion_valid?: boolean; next_step?: string; unpaid_amount?: string };
+  completion_valid?: boolean; next_step?: string; unpaid_amount?: string | null };
 
 export default function SupplierBillsPage() {
   const [params, setParams] = useSearchParams();
@@ -130,7 +130,7 @@ export default function SupplierBillsPage() {
         <Button disabled={busy || dirty} onClick={() => run(async () => accept((await api.get(`${root}/${bill.id}`)).data))}>刷新档案</Button>
         <Button type="primary" disabled={busy || dirty || bill.completion_valid} onClick={() => act('complete')}>完成预处理</Button>
       </Space>
-      <Text type="secondary">{bill.next_step}。未对应付款余额：¥{bill.unpaid_amount}（如未付款，按实际说明保留）。</Text>
+      <Text type="secondary">{bill.next_step}。未对应付款余额：{bill.unpaid_amount == null ? '待确认' : `¥${bill.unpaid_amount}`}（如未付款，按实际说明保留）。</Text>
       {bill.questions.length > 0 && <Alert type="warning" message="需要补充（红底位置）" description={<ul style={{margin: 0, paddingLeft: 20}}>{bill.questions.map((q, i) => <li key={i}>{q.message}</li>)}</ul>}/ >}
       <Card title="1. 账单原件" style={fieldStyle('attachments')} extra={<Upload accept=".jpg,.jpeg,.png,.webp,.bmp,.pdf" showUploadList={false} disabled={busy || dirty}
         beforeUpload={file => { run(async () => {

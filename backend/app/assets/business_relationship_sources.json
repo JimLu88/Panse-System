@@ -199,7 +199,7 @@
     "backend/app/api/temporary_campaigns.py": "44c2735463b36caa91ea0252944a00ec9a034aa0c9339806abc4915efb8fea4d",
     "backend/app/services/recognized_expense_service.py": "b1bb5c3208edecda2555ae5e871ecaa963322d86077dfb34304f5e213ff824ae",
     "backend/app/models/supplier_bill.py": "d37d075388aa840b314aebfcb378826a3602f79b7a7e704358eba4594191ee78",
-    "backend/app/services/supplier_bill_intake.py": "1b7f27cddc8788bc5b045209b59ed29b6ce9a29418e5f8351f3967a89cf8744d",
+    "backend/app/services/supplier_bill_intake.py": "f9c83c8f5b9f47bc827e1374a8d6b4013327ba92c3934c27a21daf70836a1a10",
     "backend/app/services/supplier_bill_ocr.py": "3d84e8d8de436cff5a0b01f522b6dcd8336bf56a6b978eba102191e0fa8bd28b",
     "backend/app/api/supplier_bills.py": "4a5aacb4e37d15eff44b35f1242c94ceaa99509dc018d3ebf6bd0eb9c374c076"
   },

@@ -416,7 +416,7 @@ def detail(db, bill, include_history=False):
                         SupplierBillEvent.action == 'completed', SupplierBillEvent.revision == bill.revision))
     completed = bool(not questions and receipt and receipt.payload.get('signature') == signature)
     result.update(workflow_version=WORKFLOW_VERSION, completion_valid=completed, evidence_signature=signature,
-                  unpaid_amount=str(max(Decimal(0), (total or Decimal(0)) - valid_paid)),
+                  unpaid_amount=str(max(Decimal(0), total - valid_paid)) if total is not None else None,
                   next_step=questions[0]['message'] if questions else ('已完成预处理' if completed else '点击“完成预处理”，由后台核验并存档'))
     if completed:
         result['status'] = '预处理已核'
