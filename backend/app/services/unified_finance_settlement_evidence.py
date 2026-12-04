@@ -17,6 +17,36 @@ def cents(value):
         return None
 
 
+def refund_covered_aftersales(tables, cash_events):
+    """Only exact platform refund identities balanced to the saved order refund.
+
+    A supplier repair/material payment is never assumed to be a customer refund.
+    """
+    events = {e['source_id']: e for e in cash_events}
+    groups = defaultdict(list)
+    for row in tables.get('alipay_flows', []):
+        event = events.get(f'alipay_flows:{row["id"]}')
+        if not event or event['amount_cents'] >= 0 or event.get('account_id') != 'account:企业号':
+            continue
+        recon = row.get('reconciliation_type')
+        remark = str(row.get('remark') or '')
+        identities = set(re.findall(r'T200P(\d{12,30})(?!\d)', remark))
+        if recon == 'aftersales' and '售后支付-' in remark and len(identities) == 1:
+            oid = next(iter(identities))
+            if row.get('platform_order_no') not in (None, '', oid):
+                continue
+            groups[oid].append((event, True))
+        elif recon == 'refund' and row.get('platform_order_no'):
+            groups[str(row['platform_order_no'])].append((event, False))
+    result = set()
+    for order in tables.get('orders', []):
+        rows = groups.get(str(order.get('order_no')), [])
+        amount = cents(order.get('refund_amount'))
+        if rows and amount is not None and amount > 0 and amount == -sum(e['amount_cents'] for e, _ in rows):
+            result.update(e['id'] for e, is_aftersales in rows if is_aftersales)
+    return result
+
+
 def service_bills(tables, cutoff):
     """Only original detail with an exact order identity; totals never qualify."""
     result = defaultdict(list)

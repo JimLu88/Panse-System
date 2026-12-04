@@ -1125,16 +1125,28 @@ class _Normalizer:
     def normalize_flow_expenses(self):
         # Explicit flow classifications are projected into their existing ERP
         # categories. Pending personal-card purchases remain a named reserve.
+        from app.services.unified_finance_settlement_evidence import refund_covered_aftersales
+        refund_covered = refund_covered_aftersales(self.tables, self.n['cash_events'])
         independent = {"ai_software": "AI与软件", "sample_development": "样品开发",
                        "pending_review": "待核杂费", "other": "待核杂费"}
         overlapping = {"salary": "人工费用", "rent": "房租", "tax": "税费",
                        "logistics": "物流", "install": "安装", "packing_payment": "打包",
-                       "packing": "打包", "factory_payment": "木作", "boguan_payment": "配件"}
+                       "packing": "打包", "factory_payment": "木作", "boguan_payment": "配件",
+                       "aftersales": "售后", "parts": "配件"}
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
             if not event or event["amount_cents"] >= 0 or event["id"] in self.claimed_expense_flows:
                 continue
             recon = row.get("reconciliation_type")
+            if event['id'] in refund_covered:
+                self.claimed_expense_flows.add(event['id'])
+                self.n['period_expense_candidates'].append({
+                    'id': f'refund-clearing:{event["id"]}', 'month': event['date'][:7],
+                    'category': '已计订单退款', 'amount_cents': -event['amount_cents'],
+                    'cash_event_id': event['id'], 'source_id': event['source_id'],
+                    'deduplication_confirmed': True,
+                    'treatment': 'exact_platform_refund_cash_equals_saved_order_refund'})
+                continue
             if recon in independent:
                 key = f"cash-expense:{row.get('id')}"
                 self.period_reserve(key, event["date"][:7], independent[recon], -event["amount_cents"], event["source_id"], event)
@@ -1195,6 +1207,7 @@ class _Normalizer:
                          key=str(link.get("id")), reserve=amount)
                 continue
             grouped[cid].append((link, event, amount))
+        allocated_events = {}
         for cid, links in grouped.items():
             component = self.components_by_id[cid]
             # These are genuine expense events but not proof every service on
@@ -1208,6 +1221,14 @@ class _Normalizer:
             for link, event, amount in links:
                 self.allocate_payment(event, cid, amount, f"aftersales-link:{link['id']}")
                 self.claimed_expense_flows.add(event["id"])
+                allocated_events[event['id']] = event
+        for event_id, event in allocated_events.items():
+            allocated = sum(a['amount_cents'] for a in self.n['allocations']
+                if a['payment_id'] == f'payment:{event_id}')
+            remainder = -event['amount_cents'] - allocated
+            if remainder > 0:
+                self.overlap_candidate(f'aftersales-remainder:{event_id}', event['date'][:7],
+                    '售后', remainder, event['source_id'], event)
 
     def normalize_receivables(self):
         statements = defaultdict(list)

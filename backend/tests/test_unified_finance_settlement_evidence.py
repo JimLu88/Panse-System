@@ -117,6 +117,41 @@ def test_cancelled_order_incurred_cost_is_not_erased():
     assert any(g['code'] == 'inactive_order_incurred_cost' for g in n['gaps'])
 
 
+@pytest.mark.parametrize('kind', ['aftersales', 'parts'])
+def test_classified_but_unallocated_expense_is_not_silently_dropped(kind):
+    n = build_snapshot(source=source(alipay_flows=[flow(amount='-50', reconciliation_type=kind)]))['normalized']
+    assert sum(c['estimate_cents'] for c in n['components']) == 5000
+    assert sum(a['amount_cents'] for a in n['allocations']) == 5000
+    assert any(g['code'] == 'expense_allocation_required' for g in n['gaps'])
+
+
+def test_exact_platform_aftersales_already_in_order_refund_not_deducted_twice():
+    oid = '123456789012'
+    raw = source(orders=[order(order_no=oid, refund_amount='50')],
+        alipay_flows=[flow(amount='-50', account='企业号', reconciliation_type='aftersales',
+            remark=f'售后支付-ORIGINAL-T200P{oid}')])
+    n = build_snapshot(source=raw)['normalized']
+    assert not any(c['category'] == '待核归属预留' for c in n['components'])
+    assert any(c['id'].startswith('refund-clearing:') for c in n['period_expense_candidates'])
+    raw['tables']['orders'][0]['refund_amount'] = '40'
+    n = build_snapshot(source=raw)['normalized']
+    assert sum(c['estimate_cents'] for c in n['components'] if c['category'] == '待核归属预留') == 5000
+
+
+def test_partial_confirmed_aftersales_preserves_only_unallocated_remainder():
+    raw = source(orders=[order()], alipay_flows=[flow(amount='-50', reconciliation_type='aftersales')],
+        after_sales=[{'id': 8, 'platform_order_no': 'O1', 'direct_compensation': '30'}],
+        after_sales_payment_links=[{'id': 1, 'order_id': 1, 'alipay_flow_id': 1, 'after_sales_id': 8,
+            'allocated_amount': '30', 'status': 'confirmed', 'category': 'misc_after_sales',
+            'accounting_target': 'aftersales'}])
+    n = build_snapshot(source=raw)['normalized']
+    assert sum(c['estimate_cents'] for c in n['components'] if c['category'] == '待核归属预留') == 2000
+    assert sum(a['amount_cents'] for a in n['allocations']) == 5000
+    raw['tables']['alipay_flows'][0]['amount'] = '-30'
+    n = build_snapshot(source=raw)['normalized']
+    assert not any(c['category'] == '待核归属预留' for c in n['components'])
+
+
 def test_confirmed_topup_does_not_regenerate_furniture_estimate():
     raw = source(orders=[order(order_no='123456789012'), order(id=2, order_no='223456789012',
         remark='用户确认补差价无独立成本，成本归主订单 123456789012；平台扣点及税费不变')])
