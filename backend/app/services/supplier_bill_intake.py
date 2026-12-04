@@ -112,7 +112,7 @@ def possible_refunds(db, flows):
         words = f'{row.transaction_type or ""} {row.remark or ""} {row.reconciliation_type or ""}'.lower()
         if row.transaction_no in numbers or row.platform_order_no in orders or '退款' in words or 'refund' in words:
             result.append(flow_snapshot(row))
-    return result
+    return sorted(result, key=lambda row: row['id'])
 
 
 def snapshot_hash(snapshot):
@@ -161,7 +161,7 @@ def reference_map(db, flows):
             refs[flow.id].append({'table': '原关联订单', 'id': flow.related_order_no})
         if flow.reconciliation_status == 'matched':
             refs[flow.id].append({'table': '原流水已核销', 'id': str(flow.id)})
-    return refs
+    return {flow_id: sorted(rows, key=lambda row: (row['table'], row['id'])) for flow_id, rows in refs.items()}
 
 
 def old_references(db, flow):
@@ -258,7 +258,35 @@ def save_payments(db, bill, allocations, actor, basis):
     change(db, bill, actor, 'payment_links', {'before': old_values, 'after': new_values})
 
 
+WORKFLOW_VERSION = 'supplier-bill-v2-20261204'
+
+
+def duplicate_bill(db, bill):
+    """A different scan must not create another archive for the same numbered bill."""
+    normalize = lambda value: str(value or '').strip().lower()
+    name, number = normalize(bill.data.get('supplier_name')), normalize(bill.data.get('bill_no'))
+    if not name or not number:
+        return None
+    same_supplier = func.lower(func.trim(SupplierBill.data['supplier_name'].as_string())) == name
+    if bill.data.get('supplier_id'):
+        same_supplier = or_(same_supplier, SupplierBill.data['supplier_id'].as_integer() == bill.data['supplier_id'])
+    return db.scalar(select(SupplierBill.id).where(SupplierBill.id != bill.id, same_supplier,
+                     func.lower(func.trim(SupplierBill.data['bill_no'].as_string())) == number).limit(1))
+
+
+def assert_unique_bill(db, bill):
+    duplicate = duplicate_bill(db, bill)
+    if duplicate:
+        raise HTTPException(409, {'message': '同一供应商的这张编号账单已有档案，请继续原档案', 'bill_id': duplicate})
+
+
 def auto_match(db, bill, actor):
+    result = _auto_match(db, bill, actor)
+    change(db, bill, actor, 'auto_checked', {'result': result, 'context': bill_context(bill), 'rules': WORKFLOW_VERSION})
+    return result
+
+
+def _auto_match(db, bill, actor):
     """Only a unique complete combination of unused exact-identity payments is automatic."""
     lock(db)
     existing = db.scalars(select(SupplierBillPayment).where(SupplierBillPayment.bill_id == bill.id)).all()
@@ -312,9 +340,9 @@ def detail(db, bill, include_history=False):
     questions = []
     def ask(field, message):
         questions.append({'field': field, 'message': message})
-    if not data.get('supplier_name'):
+    if not str(data.get('supplier_name') or '').strip():
         ask('supplier_name', '这批账单是哪家供应商的？')
-    if not data.get('expense_from') or not data.get('expense_to') or not data.get('period_basis'):
+    if not data.get('expense_from') or not data.get('expense_to') or not str(data.get('period_basis') or '').strip():
         ask('expense_from', '这些费用发生在哪个月（或哪几个月）？请确认账期，不能用付款月份代替。')
     total = money(data.get('total_amount'))
     if total is None or total <= 0:
@@ -340,18 +368,25 @@ def detail(db, bill, include_history=False):
     freight = money(data.get('freight')) or Decimal(0)
     if complete and lines and total is not None and line_total + freight != total:
         ask('total_amount', f'明细加运费 {line_total + freight} 元，与账单合计 {total} 元不一致。')
+    if duplicate_bill(db, bill):
+        ask('bill_no', '同一供应商和账单编号已有档案，请继续原档案。')
+    evidence = db.scalars(select(SupplierBillEvent).where(SupplierBillEvent.bill_id == bill.id,
+                         SupplierBillEvent.action.in_(['ocr_applied', 'original_reviewed']))).all()
+    processed = {(e.payload.get('attachment_id'), e.payload.get('source_hash'), e.payload.get('recognition_hash')) for e in evidence}
     attachments = []
     for a in db.scalars(select(SupplierBillAttachment).where(SupplierBillAttachment.bill_id == bill.id).order_by(SupplierBillAttachment.position)):
         pf = db.get(PurchaseFile, a.source_file_id)
         attachments.append(dict(id=a.id, source_file_id=a.source_file_id, name=pf.original_name,
                                 mime=pf.mime_type, sha256=a.sha256, ocr_state=a.ocr_state, ocr_result=a.ocr_result))
-        if a.ocr_state in ('pending', 'failed'):
-            ask('attachments', f'原件“{pf.original_name}”尚未识别成功，可重试或让同事 Codex 读图后回填。')
+        handled = (a.id, a.sha256, snapshot_hash(a.ocr_result)) in processed
+        attachments[-1]['processed'] = handled and a.ocr_state != 'running'
+        if not attachments[-1]['processed']:
+            ask('attachments', f'原件“{pf.original_name}”尚未完成处理：先识别并加入明细；不能识别时逐张读图回填并记录依据。')
     if not attachments:
         ask('attachments', '请上传这批账单原件（支持多张），或关联已存原图。')
     payments = []
     valid_paid = Decimal(0)
-    for p in db.scalars(select(SupplierBillPayment).where(SupplierBillPayment.bill_id == bill.id)):
+    for p in db.scalars(select(SupplierBillPayment).where(SupplierBillPayment.bill_id == bill.id).order_by(SupplierBillPayment.flow_id)):
         flow = db.get(AlipayFlow, p.flow_id)
         valid = bool(flow and eligible(flow) and dict(flow_snapshot(flow), bill_context=bill_context(bill)) == p.snapshot
                      and allocated(db, p.flow_id) <= -flow.amount)
@@ -364,7 +399,7 @@ def detail(db, bill, include_history=False):
     refunds = unresolved_refunds(db, bill, [db.get(AlipayFlow, p['flow_id']) for p in payments if db.get(AlipayFlow, p['flow_id'])])
     if refunds:
         ask('payments', '发现可能相关的退回款，请核实退回款属于哪批账单；不能把退款前付款认作已全部结清。')
-    if total is not None and valid_paid < total and not data.get('unpaid_reason'):
+    if total is not None and valid_paid < total and not str(data.get('unpaid_reason') or '').strip():
         ask('payments', f'尚有 {total - valid_paid} 元没有对应到付款，请确认流水或说明尚未付款。')
     if total is not None and valid_paid > total:
         ask('payments', '对应付款大于账单金额，请重新核对。')
@@ -372,11 +407,50 @@ def detail(db, bill, include_history=False):
         ask('reviewed', '请对照原图确认识别明细；只补看不清的内容。')
     result = dict(id=bill.id, revision=bill.revision, data=data, attachments=attachments, payments=payments,
                   paid_amount=str(valid_paid), payment_months=sorted({p['snapshot']['payment_month'] for p in payments if p['valid']}),
-                  questions=questions, possible_refunds=refunds, status='待补资料' if questions else '预处理已核',
+                  questions=questions, possible_refunds=refunds, status='待补资料' if questions else '待完成确认',
                   posting_status='仅存档和核对；没有新增成本', created_by=bill.created_by,
                   created_at=bill.created_at.isoformat() if bill.created_at else None)
+    signature = snapshot_hash({'rules': WORKFLOW_VERSION, 'data': data, 'attachments': attachments,
+                               'payments': payments, 'refunds': refunds})
+    receipt = db.scalar(select(SupplierBillEvent).where(SupplierBillEvent.bill_id == bill.id,
+                        SupplierBillEvent.action == 'completed', SupplierBillEvent.revision == bill.revision))
+    completed = bool(not questions and receipt and receipt.payload.get('signature') == signature)
+    result.update(workflow_version=WORKFLOW_VERSION, completion_valid=completed, evidence_signature=signature,
+                  unpaid_amount=str(max(Decimal(0), (total or Decimal(0)) - valid_paid)),
+                  next_step=questions[0]['message'] if questions else ('已完成预处理' if completed else '点击“完成预处理”，由后台核验并存档'))
+    if completed:
+        result['status'] = '预处理已核'
     if include_history:
         result['history'] = [dict(revision=e.revision, actor=e.actor, action=e.action, payload=e.payload,
                                   at=e.created_at.isoformat()) for e in db.scalars(select(SupplierBillEvent).where(
                                       SupplierBillEvent.bill_id == bill.id).order_by(SupplierBillEvent.revision, SupplierBillEvent.created_at, SupplierBillEvent.id))]
     return result
+
+
+def complete(db, bill, actor):
+    """Only this transition can complete a batch; caller-provided status is never trusted."""
+    from app.services import purchase_storage
+    lock(db)
+    # Check actual stored bytes, including idempotent retries of completion.
+    for a in db.scalars(select(SupplierBillAttachment).where(SupplierBillAttachment.bill_id == bill.id)):
+        pf = db.get(PurchaseFile, a.source_file_id)
+        try:
+            raw = purchase_storage.read(pf.file_path)
+        except (OSError, AttributeError):
+            raise HTTPException(409, '原件无法读取，请修复原件存储后再完成')
+        if hashlib.sha256(raw).hexdigest() != a.sha256:
+            raise HTTPException(409, '原件内容变化，不能完成预处理')
+    view = detail(db, bill)
+    if view['completion_valid']:
+        return view
+    auto_match(db, bill, actor)  # API callers cannot skip the automatic check.
+    view = detail(db, bill)
+    if view['questions']:
+        # Preserve automatic results and concrete questions; never mark an incomplete batch complete.
+        return view
+    change(db, bill, actor, 'completed', {'rules': WORKFLOW_VERSION, 'signature': view['evidence_signature'],
+           'expense_from': bill.data['expense_from'], 'expense_to': bill.data['expense_to'],
+           'payment_months': view['payment_months'], 'paid_amount': view['paid_amount'],
+           'unpaid_amount': view['unpaid_amount'], 'unpaid_reason': bill.data.get('unpaid_reason'),
+           'posting': '仅预处理，不新增费用'})
+    return detail(db, bill, True)

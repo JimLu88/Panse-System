@@ -193,7 +193,7 @@ def edge(a, b, action, condition, check, path, anchor='', kind='data', evidence=
 EDGES = [
     edge('finance.supplier_bill_archive','finance.supplier_bill_ocr','原件先存档后识别','原件哈希一致且同一识别任务','识别失败不丢原件；重试不覆盖较新结果','api/supplier_bills.py','def finish_recognition'),
     edge('finance.supplier_bill_ocr','finance.supplier_bill_match','识别明细及人工确认','账期不从付款日推断','看不清保留空；各页总额不相加；修改保留历史','api/supplier_bills.py','def apply_recognition'),
-    edge('finance.supplier_bill_match','finance.supplier_bill_api','同事核对待补问题','权限与乐观版本一致','只有不明确的问题提问；分次与合并付款按分配金额核对','services/supplier_bill_intake.py','def detail'),
+    edge('finance.supplier_bill_match','finance.supplier_bill_api','后台完成预处理','权限与版本一致；逐张原件有处理依据；金额、账期、付款问题已处理','完成前后台自动核对、校验原件字节；规则版本与证据签名存档，资料或流水变化后完成凭证失效；无新增成本','services/supplier_bill_intake.py','def complete'),
     edge('finance.supplier_bill_archive','finance.profit','预处理不直接计入利润','本模块无正式费用过账入口','不创建PartPurchase或DailyOperation，不修改AlipayFlow和原订单成本；后续费用替换须另行核对','services/supplier_bill_intake.py','def save_payments',kind='protect'),
     edge('price.current','campaign.temporary','冻结当次ERP目标','精确商品SKU与本场日期','除0.90向上取整到分；不写长期价格、成本','services/temporary_campaign_service.py','def prepare'),
     edge('campaign.temporary_api','campaign.temporary','留版重算和执行回执','管理员保存且旧版本一致','成功才按实际时间生效；到期按当前正常ERP目标生成；保留历史','services/temporary_campaign_service.py','def discount_at'),

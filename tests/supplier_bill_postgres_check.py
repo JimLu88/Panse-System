@@ -53,6 +53,21 @@ def edit(index):
         except HTTPException as e:db.rollback();return e.status_code
 with ThreadPoolExecutor(2) as pool:edits=list(pool.map(edit,[0,1]))
 assert sorted(map(str,edits))==['409','accepted'],edits
-out={'database':'disposable local PostgreSQL','cross_bill_allocation':claims,'same_bill_edit':edits,'passed':True}
-Path('D:/AI/畔色ERP系统/outputs/supplier-bill-intake-20261204/postgres-concurrency.json').write_text(json.dumps(out,indent=2),encoding='utf-8')
+with Session() as db:
+    a=svc.create(db,'test');b=svc.create(db,'test');db.commit();duplicate_ids=[a.id,b.id]
+barrier=Barrier(2)
+def same_number(index):
+    with Session() as db:
+        barrier.wait(timeout=10)
+        try:
+            bill=svc.get_bill(db,duplicate_ids[index],1)
+            bill.data=dict(bill.data,supplier_name='编号查重供应商',bill_no='SAME-001')
+            svc.assert_unique_bill(db,bill);svc.change(db,bill,'test','edited',{})
+            db.commit();return 'accepted'
+        except HTTPException as e:db.rollback();return e.status_code
+with ThreadPoolExecutor(2) as pool:duplicates=list(pool.map(same_number,[0,1]))
+assert sorted(map(str,duplicates))==['409','accepted'],duplicates
+out={'database':'disposable local PostgreSQL','cross_bill_allocation':claims,'same_bill_edit':edits,
+     'concurrent_duplicate_number':duplicates,'passed':True}
+Path('D:/AI/畔色ERP系统/outputs/supplier-bill-workflow-20261204/postgres-concurrency.json').write_text(json.dumps(out,indent=2),encoding='utf-8')
 print(json.dumps(out))

@@ -6,7 +6,8 @@ import { api } from '../api/base';
 const root = '/api/supplier-bills';
 const { Title, Text, Paragraph } = Typography;
 type Bill = { id: string; revision: number; data: any; attachments: any[]; payments: any[]; questions: {field: string; message: string}[];
-  status: string; posting_status: string; payment_months: string[]; paid_amount: string; history?: any[]; match_message?: string; possible_refunds?: any[] };
+  status: string; posting_status: string; payment_months: string[]; paid_amount: string; history?: any[]; match_message?: string; possible_refunds?: any[];
+  completion_valid?: boolean; next_step?: string; unpaid_amount?: string };
 
 export default function SupplierBillsPage() {
   const [params, setParams] = useSearchParams();
@@ -28,11 +29,13 @@ export default function SupplierBillsPage() {
   const [oldSource, setOldSource] = useState<number | null>(null);
   const [refundReview, setRefundReview] = useState<any>();
   const [refundBasis, setRefundBasis] = useState('');
+  const [originalReview, setOriginalReview] = useState<any>();
+  const [originalBasis, setOriginalBasis] = useState('');
 
   const error = (e: any) => {
     const detail = e?.response?.data?.detail;
     if (detail?.bill_id) {
-      Modal.info({ title: '这张原件已经存过了', content: detail.message, okText: '查看原档案',
+      Modal.info({ title: '已有对应档案', content: detail.message, okText: '查看原档案',
         onOk: () => { setDirty(false); setParams({ bill: detail.bill_id }); } });
     } else message.error(typeof detail === 'string' ? detail : (Array.isArray(detail) ? detail.map(v => v.msg).join('；') : '操作未完成，请刷新查看保存结果后再试'));
   };
@@ -116,16 +119,18 @@ export default function SupplierBillsPage() {
         {title: '账单金额', render: (_, r) => r.data.total_amount ?? '待识别'},
         {title: '付款月份', render: (_, r) => r.payment_months.join('、') || '待核'},
         {title: '已对应付款', dataIndex: 'paid_amount'},
-        {title: '进度', render: (_, r) => <Tag color={r.questions.length ? 'orange' : 'green'}>{r.status}{r.questions.length ? ` · ${r.questions.length} 项待补` : ''}</Tag>},
+        {title: '进度', render: (_, r) => <Tag color={r.completion_valid ? 'green' : 'orange'}>{r.status}{r.questions.length ? ` · ${r.questions.length} 项待补` : ''}</Tag>},
       ]}/>
       <Space style={{marginTop: 16}}><Button disabled={!page} onClick={() => setPage(page - 1)}>上一页</Button><Text>第 {page + 1} 页</Text><Button disabled={!more} onClick={() => setPage(page + 1)}>下一页</Button></Space>
     </Card> : <>
       <Space wrap>
         <Button onClick={() => open()}>返回档案列表</Button>
-        <Tag color={bill.questions.length ? 'orange' : 'green'}>{bill.status}</Tag>
+        <Tag color={bill.completion_valid ? 'green' : 'orange'}>{bill.status}</Tag>
         <Text>已对应付款 ¥{bill.paid_amount}　付款月份：{bill.payment_months.join('、') || '待核'}</Text>
         <Button disabled={busy || dirty} onClick={() => run(async () => accept((await api.get(`${root}/${bill.id}`)).data))}>刷新档案</Button>
+        <Button type="primary" disabled={busy || dirty || bill.completion_valid} onClick={() => act('complete')}>完成预处理</Button>
       </Space>
+      <Text type="secondary">{bill.next_step}。未对应付款余额：¥{bill.unpaid_amount}（如未付款，按实际说明保留）。</Text>
       {bill.questions.length > 0 && <Alert type="warning" message="需要补充（红底位置）" description={<ul style={{margin: 0, paddingLeft: 20}}>{bill.questions.map((q, i) => <li key={i}>{q.message}</li>)}</ul>}/ >}
       <Card title="1. 账单原件" style={fieldStyle('attachments')} extra={<Upload accept=".jpg,.jpeg,.png,.webp,.bmp,.pdf" showUploadList={false} disabled={busy || dirty}
         beforeUpload={file => { run(async () => {
@@ -141,6 +146,7 @@ export default function SupplierBillsPage() {
               <Button onClick={() => run(async () => { const r = await api.get(`${root}/${bill.id}/attachments/${a.id}/file`, {responseType:'blob'}); setPreview({url: URL.createObjectURL(r.data), mime: a.mime, name: a.name}); })}>查看原件</Button>
               <Button disabled={busy || dirty} onClick={() => run(() => recognize(bill, a.id))}>{a.ocr_state === 'running' ? '检查 / 重试识别' : '识别'}</Button>
               {a.ocr_result?.proposal && <Button disabled={busy || dirty} onClick={() => act(`attachments/${a.id}/apply-recognition`)}>将本页明细加入下表</Button>}
+              {!a.processed && <Button disabled={busy || dirty || a.ocr_state === 'running'} onClick={() => {setOriginalReview(a);setOriginalBasis('');}}>已读图回填，记录依据</Button>}
             </Space>
             {a.ocr_result?.proposal?.printed_period && <Paragraph type="secondary">原件日期原文：{a.ocr_result.proposal.printed_period}（请确认下面的费用月份）</Paragraph>}
             {a.ocr_result?.error && <Paragraph type="danger">{a.ocr_result.error}</Paragraph>}
@@ -155,7 +161,7 @@ export default function SupplierBillsPage() {
           <Space align="start" wrap>
             <Form.Item name="supplier_id" label="已有供应商"><Select allowClear style={{width: 210}} options={suppliers.map(s => ({value:s.id,label:s.name}))} onChange={id => {if(id) form.setFieldValue('supplier_name', suppliers.find(s => s.id === id)?.name);}}/></Form.Item>
             <Form.Item name="supplier_name" label="供应商名称" style={fieldStyle('supplier_name')}><Input style={{width: 210}}/></Form.Item>
-            <Form.Item name="bill_no" label="供应商账单编号（有则填）"><Input/></Form.Item>
+            <Form.Item name="bill_no" label="供应商账单编号（有则填）" style={fieldStyle('bill_no')}><Input/></Form.Item>
             <Form.Item name="expense_from" label="费用从哪月发生" style={fieldStyle('expense_from')}><Input type="month"/></Form.Item>
             <Form.Item name="expense_to" label="费用到哪月" style={fieldStyle('expense_from')}><Input type="month"/></Form.Item>
           </Space>
@@ -201,11 +207,20 @@ export default function SupplierBillsPage() {
       </Card>
       <Collapse items={[{key:'history',label:'查看识别原文和修改历史',children:<>
         {bill.attachments.map(a => a.ocr_result?.raw && <Paragraph key={a.id}><Text strong>{a.name}</Text><pre style={{whiteSpace:'pre-wrap'}}>{a.ocr_result.raw}</pre></Paragraph>)}
-        {(bill.history || []).map((e,i)=><div key={i}><Text>{e.at}　{e.actor}　版本 {e.revision}　{({created:'新建',edited:'修改明细',attachment:'存档原件',ocr_started:'开始识别',ocr_finished:'识别完成',ocr_applied:'加入明细',payment_links:'付款对应',auto_match:'自动核对'} as Record<string,string>)[e.action] || e.action}</Text><details><summary>查看本次保存内容</summary><pre style={{whiteSpace:'pre-wrap'}}>{JSON.stringify(e.payload,null,2)}</pre></details></div>)}
+        {(bill.history || []).map((e,i)=><div key={i}><Text>{e.at}　{e.actor}　版本 {e.revision}　{({created:'新建',edited:'修改明细',attachment:'存档原件',ocr_started:'开始识别',ocr_finished:'识别完成',ocr_applied:'加入明细',payment_links:'付款对应',auto_match:'自动核对',auto_checked:'后台自动核对',original_reviewed:'逐张原件核实',completed:'完成预处理'} as Record<string,string>)[e.action] || e.action}</Text><details><summary>查看本次保存内容</summary><pre style={{whiteSpace:'pre-wrap'}}>{JSON.stringify(e.payload,null,2)}</pre></details></div>)}
       </>}]} />
     </>}
     <Modal open={!!preview} title={preview?.name} width="85vw" footer={null} onCancel={()=>setPreview(undefined)} destroyOnClose>
       {preview?.mime === 'application/pdf' ? <iframe title="账单原件" src={preview.url} style={{width:'100%',height:'72vh'}}/> : preview && <img alt="账单原件" src={preview.url} style={{maxWidth:'100%',maxHeight:'75vh',objectFit:'contain'}}/>}
+    </Modal>
+    <Modal open={!!originalReview} title={`核实原件：${originalReview?.name || ''}`} onCancel={() => setOriginalReview(undefined)}
+      okText="记录原件核对依据" confirmLoading={busy} onOk={() => run(async () => {
+        if (originalBasis.trim().length < 4) { message.warning('请写明本张原件对应哪些明细，以及核对结果'); return; }
+        accept((await api.post(`${root}/${bill!.id}/attachments/${originalReview.id}/review`, {expected_revision: bill!.revision, basis: originalBasis})).data);
+        setOriginalReview(undefined); await loadList();
+      })}>
+      <Paragraph>用于识别失败或由同事 Codex 读图回填的原件。请先保存明细，再写明本张对应的内容；不会新增费用。</Paragraph>
+      <Input.TextArea value={originalBasis} onChange={e => setOriginalBasis(e.target.value)} placeholder="例如：本张玻璃2件共100元，已填入第1行，与原图一致"/>
     </Modal>
     <Modal open={!!contract} title="复制给同事的新账单对话" onCancel={()=>setContract('')} footer={<Button onClick={()=>setContract('')}>关闭</Button>} width={760}>
       <Paragraph copyable style={{whiteSpace:'pre-wrap'}}>{contract}</Paragraph>

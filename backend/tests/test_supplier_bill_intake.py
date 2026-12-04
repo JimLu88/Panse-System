@@ -295,3 +295,122 @@ def test_colleague_contract_does_not_depend_on_unexposed_docs(client):
     assert '/docs' not in value['instructions']
     assert value['api']['data_schema']['properties']['expense_from']
     assert 'returns 202' in value['api']['recognize']
+    assert value['workflow_version'] == svc.WORKFLOW_VERSION
+    assert 'completion_valid=true' in value['api']['complete']
+
+
+def prepared(client, db, *, attach=True, unpaid=False):
+    b = client.post('/api/supplier-bills').json()
+    if attach:
+        b = upload(client, b['id']).json()
+    if not unpaid:
+        flow(db); db.commit()
+    data = dict(b['data'], supplier_name='玻璃厂', bill_no='A-1', expense_from='2026-08', expense_to='2026-08',
+                period_basis='同事确认8月用料', total_amount='100.00',
+                lines=[{'item_name':'玻璃', 'qty':'2', 'unit_price':'50', 'amount':'100'}], reviewed=True,
+                unpaid_reason='同事确认尚未付款' if unpaid else '')
+    r = client.put(f'/api/supplier-bills/{b["id"]}', json={'expected_revision':b['revision'], 'data':data})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def manual_original(client, b):
+    r = client.post(f'/api/supplier-bills/{b["id"]}/attachments/{b["attachments"][0]["id"]}/review',
+                    json={'expected_revision':b['revision'], 'basis':'已逐张读图：玻璃2件共100元，对应第1行'})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def finish(client, b):
+    return client.post(f'/api/supplier-bills/{b["id"]}/complete', json={'expected_revision':b['revision']})
+
+
+@pytest.mark.parametrize('attach', [False, True])
+def test_reviewed_checkbox_cannot_bypass_original_processing(client, db_session, attach):
+    b = prepared(client, db_session, attach=attach)
+    if attach:
+        assert b['attachments'][0]['ocr_state'] == 'pending'
+    result = finish(client,b).json()
+    assert not result['completion_valid']
+    assert any(q['field']=='attachments' for q in result['questions'])
+    assert not db_session.scalar(select(SupplierBillEvent.id).where(SupplierBillEvent.action=='completed'))
+
+
+def test_complete_receipt_is_idempotent_and_bound_to_current_data(client, db_session):
+    b = manual_original(client, prepared(client,db_session))
+    assert not b['completion_valid'] and not b['questions']
+    b = finish(client,b).json()
+    assert b['completion_valid'] and b['status']=='预处理已核'
+    assert b['payment_months']==['2026-10'] and b['data']['expense_from']=='2026-08'
+    receipt = [e for e in b['history'] if e['action']=='completed'][-1]
+    assert receipt['payload']['rules']==svc.WORKFLOW_VERSION and receipt['actor']=='colleague'
+    repeat = finish(client,b).json()
+    assert repeat['revision']==b['revision']
+    b = client.put(f'/api/supplier-bills/{b["id"]}', json={'expected_revision':b['revision'],
+                   'data':dict(b['data'],note='补充核对说明')}).json()
+    assert not b['completion_valid']
+    b = finish(client,b).json(); assert b['completion_valid']
+    f = db_session.scalar(select(AlipayFlow)); f.amount=Decimal('-99'); db_session.commit()
+    b = client.get(f'/api/supplier-bills/{b["id"]}').json()
+    assert not b['completion_valid'] and b['paid_amount']=='0'
+    assert not finish(client,b).json()['completion_valid']
+    assert db_session.scalar(select(func.count()).select_from(PartPurchase))==0
+
+
+@pytest.mark.parametrize('bad', ['period', 'math', 'uncertainty', 'unpaid', 'running', 'reviewed'])
+def test_direct_api_cannot_complete_unresolved_batch(client, db_session, bad):
+    b = manual_original(client, prepared(client,db_session,unpaid=True))
+    data=dict(b['data'])
+    if bad=='period': data['period_basis']=' '
+    if bad=='math': data['lines'][0]['amount']='99'
+    if bad=='uncertainty': data['lines'][0]['uncertainty']='规格看不清'
+    if bad=='unpaid': data['unpaid_reason']=' '
+    if bad=='reviewed': data['reviewed']=False
+    b=client.put(f'/api/supplier-bills/{b["id"]}',json={'expected_revision':b['revision'],'data':data}).json()
+    if bad=='running':
+        a=db_session.get(SupplierBillAttachment,b['attachments'][0]['id']); a.ocr_state='running';db_session.commit()
+    result=finish(client,b).json()
+    assert not result['completion_valid'] and result['questions']
+
+
+def test_unpaid_amount_and_automatic_check_are_archived(client,db_session):
+    b=manual_original(client,prepared(client,db_session,unpaid=True))
+    b=finish(client,b).json()
+    assert b['completion_valid'] and b['unpaid_amount']=='100.00' and not b['payments']
+    receipt=[e for e in b['history'] if e['action']=='completed'][-1]
+    assert receipt['payload']['unpaid_amount']=='100.00'
+    assert b['history'][-2]['action']=='auto_checked'
+
+
+def test_duplicate_number_cannot_bypass_file_hash_with_new_scan(client,db_session):
+    first=prepared(client,db_session)
+    second=client.post('/api/supplier-bills').json()
+    second=upload(client,second['id'],second['revision'],'blue').json()
+    r=client.put(f'/api/supplier-bills/{second["id"]}',json={'expected_revision':second['revision'],'data':first['data']})
+    assert r.status_code==409 and r.json()['detail']['bill_id']==first['id']
+    assert client.get(f'/api/supplier-bills/{second["id"]}').json()['data']['bill_no']==''
+
+
+def test_complete_checks_actual_original_bytes(client,db_session,monkeypatch):
+    b=manual_original(client,prepared(client,db_session))
+    b=finish(client,b).json(); assert b['completion_valid']
+    monkeypatch.setattr(api.purchase_storage,'read',lambda path:b'changed original')
+    r=finish(client,b)
+    assert r.status_code==409 and '原件内容变化' in r.text
+
+
+def test_manual_payment_api_runs_automatic_check_first(client,db_session):
+    b=prepared(client,db_session)
+    f=db_session.scalar(select(AlipayFlow))
+    r=client.put(f'/api/supplier-bills/{b["id"]}/payments',json={'expected_revision':b['revision'],
+                   'allocations':[{'flow_id':f.id,'amount':'100'}],'basis':'确认是本批玻璃付款'})
+    assert r.status_code==200,r.text
+    history=r.json()['history']
+    assert history[-2]['action']=='auto_checked' and history[-1]['action']=='payment_links'
+
+
+def test_status_is_not_a_writable_field(client):
+    b=client.post('/api/supplier-bills').json()
+    r=client.put(f'/api/supplier-bills/{b["id"]}',json={'expected_revision':b['revision'],
+                 'data':dict(b['data'],status='预处理已核')})
+    assert r.status_code==422

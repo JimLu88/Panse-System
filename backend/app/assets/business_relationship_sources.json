@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "6d52a40b81f86d485ab48ec2ec5819ef3f9d14215823b71058c453d58df1568c",
+    "backend/app/services/business_relationship_catalog.py": "63b1de192dc0acf865d635c56bd6abd5abbd05be9614253c21c38613d675d1d8",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -199,9 +199,9 @@
     "backend/app/api/temporary_campaigns.py": "44c2735463b36caa91ea0252944a00ec9a034aa0c9339806abc4915efb8fea4d",
     "backend/app/services/recognized_expense_service.py": "b1bb5c3208edecda2555ae5e871ecaa963322d86077dfb34304f5e213ff824ae",
     "backend/app/models/supplier_bill.py": "d37d075388aa840b314aebfcb378826a3602f79b7a7e704358eba4594191ee78",
-    "backend/app/services/supplier_bill_intake.py": "1f9101d303bbbc89059f9fe118ffeabafc859fefcd3b33732bd78574cbdfd884",
+    "backend/app/services/supplier_bill_intake.py": "1b7f27cddc8788bc5b045209b59ed29b6ce9a29418e5f8351f3967a89cf8744d",
     "backend/app/services/supplier_bill_ocr.py": "3d84e8d8de436cff5a0b01f522b6dcd8336bf56a6b978eba102191e0fa8bd28b",
-    "backend/app/api/supplier_bills.py": "cd3b07a8a72153448526a04a18744932cd8de15a3de30c38683e90b678dc512b"
+    "backend/app/api/supplier_bills.py": "4a5aacb4e37d15eff44b35f1242c94ceaa99509dc018d3ebf6bd0eb9c374c076"
   },
   "scoped_review_20261116": {
     "paths": [
@@ -225,5 +225,15 @@
       "backend/app/api/supplier_bills.py"
     ],
     "unrelated_fingerprints_preserved": true
+  },
+  "supplier_bill_workflow_review": {
+    "at": "2026-12-04T05:27:47.987921+00:00",
+    "paths": [
+      "backend/app/api/supplier_bills.py",
+      "backend/app/services/supplier_bill_intake.py",
+      "backend/app/services/business_relationship_catalog.py"
+    ],
+    "unrelated_fingerprints_preserved": true,
+    "workflow_version": "supplier-bill-v2-20261204"
   }
 }
