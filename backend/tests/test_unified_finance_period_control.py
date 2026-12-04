@@ -66,6 +66,17 @@ def test_archive_hash_and_evidence_tamper_are_rejected():
     assert 'statement_evidence_changed' in check([d])['issues']
 
 
+@pytest.mark.parametrize('label,key',[
+    ('已收入:10.00元','income_cents'),('已支出:3.00元','expense_cents'),('共2笔','row_count')])
+def test_missing_control_is_not_a_second_conflicting_amount_alarm(label,key):
+    d=document(raw_statement().replace(label.encode(),b''))
+    assert 'missing_or_invalid_control:'+key in d['issues']
+    assert 'original_control_mismatch:'+key not in d['issues']
+    assert key not in d['controls']
+    assert d['measured']==dict(row_count=2,income_cents=1000,expense_cents=300)
+    assert not d['ok'] and not check([d])['ok']
+
+
 def test_missing_extra_changed_duplicate_and_undated_cash_are_not_zero():
     assert not check(rows=cash_rows()[:1])['ok']
     rows=cash_rows();rows[0]['amount']='9.00';assert not check(rows=rows)['ok']

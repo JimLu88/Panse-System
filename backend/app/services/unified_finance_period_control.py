@@ -183,7 +183,9 @@ No control is inferred from transaction rows. Missing controls are reported.
     measured = {'row_count': len(rows), 'income_cents': sum(max(r['amount_cents'], 0) for r in rows),
         'expense_cents': sum(max(-r['amount_cents'], 0) for r in rows)}
     for key, value in measured.items():
-        if controls.get(key) != value:
+        # A missing original total is already reported as missing. It is not
+        # evidence of a conflicting amount and must not create a second alarm.
+        if key in controls and controls[key] != value:
             issues.append('original_control_mismatch:' + key)
     if all(k in controls for k in ('opening_cents', 'income_cents', 'expense_cents', 'closing_cents')):
         if controls['opening_cents'] + controls['income_cents'] - controls['expense_cents'] != controls['closing_cents']:

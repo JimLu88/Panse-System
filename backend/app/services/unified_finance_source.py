@@ -1417,6 +1417,66 @@ class _Normalizer:
                     "reason": "exact_order_settlement_net; mirrored_alipay_not_counted_twice" if rows else
                         "exact_cash_identity; fee_classification_requires_statement"}})
 
+    def deduplicate_platform_fee_aftersales(self):
+        """Keep an erroneous automatic after-sales mirror visible at zero cost.
+
+        Only a fee already consumed from the exact original settlement qualifies;
+        human compensation and unrelated service costs remain unchanged.
+        """
+        from app.services.unified_finance_classification import exact_settlement_mirrors
+        consumed = {}
+        for component in self.n['components']:
+            if component['category'] != 'platform':
+                continue
+            for actual in component['actuals']:
+                evidence = actual.get('evidence') or {}
+                if evidence.get('basis') != 'explicit_software_service_fee; activity_estimate_not_released':
+                    continue
+                for ref in evidence.get('source_ids', []):
+                    consumed[ref] = component['order_id']
+        mirrors = exact_settlement_mirrors(self.tables, consumed)
+        flows = defaultdict(list)
+        for flow in self.tables.get('alipay_flows', []):
+            flows[str(flow.get('transaction_no') or '')].append(flow)
+        linked = {r.get('after_sales_id') for r in self.tables.get('after_sales_payment_links', [])}
+        for row in self.tables.get('after_sales', []):
+            if row.get('status') != 'auto' or row.get('payment_link_managed') or row.get('id') in linked:
+                continue
+            oid = str(row.get('platform_order_no') or '')
+            key = f'aftersales:{row.get("id")}:direct_compensation'
+            reason = str(row.get('reason') or '')
+            amount = self.amount(row, 'direct_compensation', key)
+            # Alipay reuses one transaction number for payment, fee and refund.
+            # Select the unique consumed fee fact, never the number alone.
+            matches = [flow for flow in flows.get(str(row.get('alipay_flow_no') or ''), [])
+                if flow.get('reconciliation_type') == 'platform_fee'
+                and flow.get('platform_order_no') == oid
+                and str(flow.get('remark') or '') == reason
+                and mirrors.get(f'alipay:{flow["id"]}', {}).get('amount_cents') == amount
+                and mirrors.get(f'alipay:{flow["id"]}', {}).get('order_id') == oid]
+            if len(matches) != 1:
+                continue
+            flow = matches[0]
+            mirror = mirrors.get(f'alipay:{flow["id"]}')
+            component = self.components_by_id.get(key)
+            if (not mirror or not component or mirror['order_id'] != oid
+                    or flow.get('reconciliation_type') != 'platform_fee'
+                    or flow.get('platform_order_no') != oid
+                    or '基础软件服务费' not in reason or reason != str(flow.get('remark') or '')
+                    or self.amount(row, 'direct_compensation', key) != mirror['amount_cents']):
+                continue
+            component.update(estimate_cents=0, conservative_cents=0,
+                actuals=[{'id':key+':deduplicated', 'start':0, 'quantity':1,
+                    'amount_cents':0, 'final':True, 'evidence':{
+                        'basis':'exact_platform_fee_mirror_not_aftersales',
+                        'source_ids':[f'after_sales:{row["id"]}', f'alipay_flows:{flow["id"]}', mirror['source_id']],
+                        'covered_component_id':f'order:{oid}:platform',
+                        'original_amount_cents':mirror['amount_cents']}}])
+            component['source_basis'].update(deduplication_confirmed=True,
+                original_amount_cents=mirror['amount_cents'],
+                covered_component_id=f'order:{oid}:platform',
+                treatment='同一基础软件服务费已计入平台费用，自动生成的售后副本不再扣费')
+
     def run(self):
         self.normalize_orders()
         self.normalize_fixed()
@@ -1426,6 +1486,7 @@ class _Normalizer:
         self.normalize_payment_evidence()
         self.normalize_flow_expenses()
         self.normalize_receivables()
+        self.deduplicate_platform_fee_aftersales()
         self.add_source_coverage()
         from app.services.unified_finance_classification import rule_rows
         self.n['classification_rules'] = rule_rows(self.n['cash_events'])

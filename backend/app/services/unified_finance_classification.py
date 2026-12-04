@@ -70,10 +70,6 @@ def settlement_cash_links(snapshot, result):
     No date/amount nearest matching: both the original business-key hash and
     every signed amount/order/time must agree with a consumed settlement row.
     """
-    tables = snapshot.get('tables', {})
-    statements = defaultdict(list)
-    for row in tables.get('order_settlements', []):
-        statements[row.get('pay_no')].append(row)
     used = {}
     verified_receipts = {r['id']: r for r in result.get('datasets', {}).get('receivables', [])
         if type(r.get('received_cents')) is int}
@@ -81,6 +77,18 @@ def settlement_cash_links(snapshot, result):
         if receipt['id'] in verified_receipts:
             for ref in receipt.get('evidence', {}).get('source_ids', []):
                 used[ref] = receipt['order_id']
+    return exact_settlement_mirrors(snapshot.get('tables', {}), used)
+
+
+def exact_settlement_mirrors(tables, consumed_sources):
+    """Match the original import identity, signed amount, order and timestamp.
+
+    The caller must identify the settlement rows actually consumed by its
+    calculation. A coincidentally equal amount is never a mirror identity.
+    """
+    statements = defaultdict(list)
+    for row in tables.get('order_settlements', []):
+        statements[row.get('pay_no')].append(row)
     links = {}
     for flow in tables.get('alipay_flows', []):
         if not flow.get('transaction_no'):
@@ -93,7 +101,7 @@ def settlement_cash_links(snapshot, result):
         try:
             amount = money_cents(flow.get('amount'))
             if (amount is None or amount >= 0 or money_cents(row.get('expense')) != -amount
-                    or money_cents(row.get('income')) != 0 or used.get(ref) != row.get('order_no')
+                    or money_cents(row.get('income')) != 0 or consumed_sources.get(ref) != row.get('order_no')
                     or flow.get('related_order_no') != 'T200P' + str(row.get('order_no'))
                     or str(flow.get('transaction_time')) != str(row.get('settle_time'))):
                 continue
