@@ -74,6 +74,7 @@ echo "[4/7] 传镜像 (docker save | gzip | ssh -> gunzip | docker load)"
 docker save "$IMAGE" | gzip | "${SSH[@]}" "gunzip | $NAS_DOCKER load"
 
 echo "[5/7] 重建 web 容器 (红线: 必须 -f docker-compose.lan.yml 防撞 443)"
+panse_assert_finance_release_guard
 "${SSH[@]}" "cd $NAS_DIR && $NAS_COMPOSE -p panse-system -f docker-compose.lan.yml up -d web"
 
 echo "[6/7] 验证健康"

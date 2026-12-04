@@ -186,6 +186,39 @@ def test_verified_new_link_still_deducts_monthly_cash_and_exports_warning(db_ses
     assert row['standard_consume']==100 and row['sporadic_excluded']==0
 
 
+@pytest.mark.parametrize('disposition,kind', [('returned','refund'),('scrapped','scrap_loss'),('repaired','repair_fee')])
+def test_supplier_return_invalidates_cost_monthly_cover_and_sales_cache(db_session,disposition,kind):
+    from app.models.inventory import PartReturn
+    from app.services.sales_rollup_service import _source_fingerprints
+    db=db_session;orders,items,p=setup(db);o=orders[0]
+    o.ship_date=date(2026,12,4);o.status='shipped';db.commit()
+    checklist.update_item(db,items[0].id,part_purchase_id=p.id)
+    before=_source_fingerprints(db,[o.order_date])
+    assert finance.physical_cost(o,db)==980
+    db.add(PartReturn(material_code=p.material_code,related_purchase_no=p.purchase_no,
+        qty=1,disposition=disposition,amount_kind=kind,amount=D(40)))
+    db.commit()
+    evidence=svc.order_cost_evidence(db,o)
+    assert evidence['status']=='pending_review'
+    assert '退货、报废或维修' in evidence['entries'][0]['reason']
+    assert finance.physical_cost(o,db)==1000
+    row=next(r for r in recon.bulk_material_recon(db)['materials'] if r['key']=='五金')['periods'][0]
+    assert row['standard_consume']==100 and row['sporadic_excluded']==0
+    assert _source_fingerprints(db,[o.order_date])!=before
+    assert o.actual_cost is None and o.actual_parts is None
+
+
+@pytest.mark.parametrize('purchase_no,material_code,blocked', [('OTHER','AC-L',False),('P1','OTHER',False),('P1','',True)])
+def test_supplier_return_requires_original_purchase_and_exact_or_missing_material(db_session,purchase_no,material_code,blocked):
+    from app.models.inventory import PartReturn
+    db=db_session;orders,items,p=setup(db)
+    checklist.update_item(db,items[0].id,part_purchase_id=p.id)
+    db.add(PartReturn(material_code=material_code,related_purchase_no=purchase_no,
+        qty=1,disposition='returned',amount_kind='refund'))
+    db.commit()
+    assert svc.order_cost_evidence(db,orders[0])['status']==('pending_review' if blocked else 'verified')
+
+
 @pytest.mark.parametrize('name,field', [('珐琅板背板','back_panel'),('洞石岩板背板','back_panel'),
     ('洞石饰面板背板','back_panel'),('铝合金轨道','aluminum_rail'),('餐边柜连接片','connector')])
 def test_confirmed_component_names_have_precise_cost_basis(db_session,name,field):

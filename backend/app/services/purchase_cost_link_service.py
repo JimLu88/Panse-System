@@ -8,6 +8,7 @@ from decimal import Decimal, ROUND_FLOOR
 from sqlalchemy import select
 from app.models.order import Order, OrderDetail, OrderAccessoryItem, PartPurchase
 from app.models.finance import AlipayFlow
+from app.models.inventory import PartReturn
 from app.models.pricing import PricingSku
 from app.models.pricing_ext import PricingSkuCosts
 from app.models.material import Material
@@ -173,6 +174,10 @@ def bind(db, *, order_id, purchase_id, item=None, qty=None, actor='operator', ke
 
 def _purchase_evidence(db,p):
     """Each invoice line uses amount, never the repeated invoice total."""
+    if p.purchase_no:
+        returns = db.scalars(select(PartReturn).where(PartReturn.related_purchase_no == p.purchase_no))
+        if any(not p.material_code or not row.material_code or row.material_code == p.material_code for row in returns):
+            return '原采购存在退货、报废或维修记录，须核对实际保留范围',None
     if p.amount is None or D(p.amount)<=0:
         return '采购明细金额缺失',None
     if p.payment_status!='paid' or not (p.alipay_flow_no or '').strip():

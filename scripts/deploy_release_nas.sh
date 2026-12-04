@@ -27,8 +27,8 @@ git diff --quiet && git diff --cached --quiet || {
 }
 
 echo "=== Panse ERP unified release @ ${head_full:0:7} ==="
-BUILD=1 bash scripts/deploy_api_nas.sh
-bash scripts/deploy_web_nas.sh
+BUILD=1 panse_run_with_finance_guard scripts/deploy_api_nas.sh
+panse_run_with_finance_guard scripts/deploy_web_nas.sh
 EXPECTED_COMMIT="$head_full" bash scripts/verify_release_nas.sh
 bash scripts/deploy_finance_backup_nas.sh
 echo "DONE: API + Web 已从同一提交 ${head_full:0:7} 发布并验收"
