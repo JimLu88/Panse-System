@@ -6,6 +6,7 @@ than manufacture an expense in the payment month.
 """
 import re
 from collections import defaultdict
+from datetime import datetime, timezone, timedelta
 
 from app.services.unified_finance_pricing import money_cents, iso_day
 
@@ -15,6 +16,64 @@ def cents(value):
         return money_cents(value)
     except (ValueError, TypeError):
         return None
+
+
+def fully_refunded_pending_purchases(tables, cash_events):
+    """Exact composite refund IDs can clear a fully returned provisional spend.
+
+    No names, nearby amounts, partial credits or existing order costs qualify.
+    All raw candidates must be unique and agree with the captured cash facts.
+    """
+    flows=tables.get('alipay_flows', [])
+    events={e['source_id']:e for e in cash_events}
+    by_number=defaultdict(list)
+    refunds_by_original=defaultdict(list)
+    for row in flows:
+        number=str(row.get('transaction_no') or '')
+        by_number[number].append(row)
+        if '_' in number and f'alipay_flows:{row.get("id")}' in events:
+            refunds_by_original[number.split('_',1)[0]].append(row)
+    result={}
+    def stamp(value):
+        parsed=datetime.fromisoformat(str(value).replace('Z','+00:00'))
+        return parsed.replace(tzinfo=timezone(timedelta(hours=8))) if parsed.tzinfo is None else parsed
+    for original in flows:
+        number=str(original.get('transaction_no') or '')
+        event=events.get(f'alipay_flows:{original.get("id")}')
+        if (not event or event['amount_cents']>=0 or event.get('account_id')!='account:主力号'
+                or original.get('reconciliation_type') not in ('pending_review','other')
+                or not re.fullmatch(r'\d{12,40}',number) or len(by_number[number])!=1
+                or not original.get('related_order_no') or not original.get('counterparty')):
+            continue
+        candidates=refunds_by_original[number]
+        if not candidates:continue
+        refunds=[]
+        for refund in candidates:
+            credit=events[f'alipay_flows:{refund["id"]}']
+            try:
+                valid=(len(by_number[str(refund['transaction_no'])])==1
+                    and refund.get('reconciliation_type')=='refund_in'
+                    and str(refund.get('remark') or '').startswith('退款-')
+                    and refund.get('related_order_no')==original['related_order_no']
+                    and refund.get('counterparty')==original['counterparty']
+                    and credit['account_id']==event['account_id'] and credit['amount_cents']>0
+                    and cents(refund.get('amount'))==credit['amount_cents']
+                    and stamp(refund.get('transaction_time'))>=stamp(original.get('transaction_time')))
+            except (ValueError,TypeError):valid=False
+            if not valid:break
+            refunds.append(credit)
+        if len(refunds)!=len(candidates) or sum(r['amount_cents'] for r in refunds)!=-event['amount_cents']:
+            continue
+        if cents(original.get('amount'))!=event['amount_cents']:continue
+        result[event['id']]={'source':'exact_full_refund_of_pending_purchase',
+            'payment_source_id':event['source_id'],'payment_cash_event_id':event['id'],
+            'original_amount_cents':-event['amount_cents'],
+            'refund_amounts_cents':[r['amount_cents'] for r in refunds],
+            'refund_cash_event_ids':[r['id'] for r in refunds],
+            'refund_source_ids':[r['source_id'] for r in refunds],
+            'original_transaction_no':number,'net_cost_cents':0,
+            'formula':'原付款金额 - SUM(同原交易已到账退款) = 0'}
+    return result
 
 
 def refund_covered_aftersales(tables, cash_events):

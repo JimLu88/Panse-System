@@ -17,6 +17,9 @@ CATEGORY_ALIASES = {
     'unallocated_product_cost': '订单成本待拆分', 'transferred_product_cost': '成本归主单',
 }
 POLICY_ROWS = [
+    {'id':'full_purchase_refund','name':'待核支出全额退款',
+     'formula':'同笔净费用 = 原付款 - SUM(原交易已到账退款) = 0',
+     'treatment':'仅原流水号、商户单号、账户、对方、时间、全额金额均对应的待核支出自动冲回；部分退款及已有订单费用不套用。原流水保留，跨月冲回原支出，不另记收入。'},
     {'id':'cost','name':'同单同项费用','formula':'应扣费用 = 原预估 - 已替换预估 + 实际费用',
      'treatment':'实账已结清覆盖范围才全部替换；未结清部分保留原预估，额外费用凭据独立登记。'},
     {'id':'clearing','name':'付款核销','formula':'待核销金额 = 原付款金额 - 已确认分配金额',

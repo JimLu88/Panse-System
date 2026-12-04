@@ -120,6 +120,10 @@ def outflow_audit(normalized, result, *, settlement_links=None):
     components = {r['id']: r for r in result['datasets'].get('components', [])}
     source_components = {r['id']: r for r in normalized.get('components', [])}
     payments = {r['id']: r for r in normalized.get('payments', [])}
+    verified_payments = {r['id'] for r in result['datasets'].get('payments', [])
+        if type(r.get('refunded_cents')) is int and r['refunded_cents'] > 0}
+    refund_uses = {ref:payment.get('cash_event_id') for key,payment in payments.items()
+        if key in verified_payments for ref in payment.get('refund_cash_event_ids', [])}
     allocations, clearings, candidates = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in normalized.get('allocations', []):
         payment = payments.get(row.get('payment_id'), {})
@@ -141,7 +145,8 @@ def outflow_audit(normalized, result, *, settlement_links=None):
             rule = rule_for(event.get('source_category'))
             rows.append({**deepcopy(event), 'name': event.get('name') or event['id'], 'category': rule['category'],
                 'direction': '收入', 'rule_version': VERSION,
-                'treatment': '收入流水原件；收入确认见原订单，分类不代表已核销'})
+                'treatment': ('已关联原付款退款核销；冲回原支出，不另记营业收入'
+                    if event['id'] in refund_uses else '收入流水原件；收入确认见原订单，分类不代表已核销')})
             continue
         identity = event['id']; amount = -event['amount_cents']
         rule = rule_for(event.get('source_category'))
