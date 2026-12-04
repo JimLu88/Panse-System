@@ -26,6 +26,19 @@ def test_unknown_new_category_cannot_silently_disappear_or_publish():
     assert raw == saved
 
 
+def test_coverage_exception_closes_automatically_after_same_cash_gets_evidence():
+    from app.services.unified_finance_cases import plan_cases
+    raw = source(alipay_flows=[flow(reconciliation_type='future_new_type')])
+    before = build_snapshot(source=raw); result = calculate(before)
+    first = plan_cases({}, before, result, batch_id=1, observed_at='2026-07-31T12:00:00+08:00')
+    case = next(r for r in first['cases'].values() if r['code'] == 'cash_outflow_coverage_unresolved')
+    assert case['source_id'] == 'alipay:1'
+    raw['tables']['alipay_flows'][0]['reconciliation_type'] = 'ai_software'
+    after = build_snapshot(source=raw)
+    second = plan_cases(first, after, calculate(after), batch_id=2, observed_at='2026-07-31T13:00:00+08:00')
+    assert second['cases'][case['id']]['state'] == 'resolved'
+
+
 @pytest.mark.parametrize('code', ['ai_software', 'parts', 'aftersales', 'packing_payment'])
 def test_reserve_is_counted_once_and_remains_distinct_from_verified_cost(code):
     result = calculate(build_snapshot(source=source(alipay_flows=[flow(reconciliation_type=code)])))

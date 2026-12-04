@@ -885,11 +885,14 @@ class _Calculation:
             datasets['cash_treatment'] = audit
             datasets['classification_rules'] = copy.deepcopy(self.normalized['classification_rules'])
             self.checks.extend(checks)
-            for check in checks:
-                if not check['passed']:
-                    self.error('cash_outflow_coverage_unresolved', check['id'], check['message'],
-                        month=check['month'], pending_cents=check['pending_cents'],
-                        excess_cents=check['excess_cents'],
+            for row in audit:
+                if row.get('issues'):
+                    # The exception must retain the real source identity so a
+                    # later exact match can close it through the existing case
+                    # lifecycle. A synthetic month-total ID cannot do that.
+                    self.error('cash_outflow_coverage_unresolved', row['id'], '；'.join(row['issues']),
+                        month=row['date'][:7], pending_cents=row['pending_cents'],
+                        excess_cents=row['excess_cents'],
                         action='打开分类与支出核对，按同一流水补齐原订单、费用或资金往来依据；不能再新增一笔相同费用')
         result = {key: copy.deepcopy(self.snapshot.get(key))
                   for key in ("batch_id", "as_of", "source_version", "formula_version")}
