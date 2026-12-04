@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "7820dd9f88fad351c956e24283e12d24d26f5f2700e2246902bebd9437524451",
+    "backend/app/services/business_relationship_catalog.py": "6d52a40b81f86d485ab48ec2ec5819ef3f9d14215823b71058c453d58df1568c",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -158,7 +158,7 @@
     "backend/app/api/cs_integration.py": "03331f9253a9dac0cd7f1ec1331b1a5c6f0f9cf30b51f8cb3db385378b034ba4",
     "backend/app/models/gallery_annotation.py": "19817af814fff2399476a9c8c744518e9516316b9de986a393c675f65cd12242",
     "backend/app/services/gallery_curation.py": "3006de9b1070563a59b7308e9c80e6d78fa9a64c13106a7f9761618a842397e1",
-    "backend/app/main.py": "8a7d11e60c9e65f3fdf2a8c7a6d18231e6d862d4970ab9d0d88e3a80f8efb475",
+    "backend/app/main.py": "03f463ea546e12e77b78b234e840fec2e7cfce4f2bf45a2ed11d1b579eb19007",
     "backend/app/services/unified_finance_database.py": "43cdefbc738cbabf0f38208ec3b538b58263c34f751a23791084041c2e78baf8",
     "backend/app/services/unified_finance_engine.py": "cfd5e9231a353f4481c51c6a26f8c4433b99b8286f93568785bd64905c90149f",
     "backend/app/services/unified_finance_rolling.py": "8fd0f298e294a94fa7c50f3fb7d9bc2280a661bf96802c2c94d891928e47c54d",
@@ -174,7 +174,7 @@
     "backend/app/services/unified_finance_source.py": "668d951bb08cd080c43028577f0141ba57e50cc4226ec07550f13a0da6f365c3",
     "backend/app/models/unified_finance.py": "1bfc48cdcb3fe0cf1abcf7115140c994b1dfe81917205b3228de8ad47d3ad672",
     "backend/app/services/unified_finance_projection.py": "a5a0231c2d3600e7a29cee06af868e75444174125fc4a72b31b226315dc663cf",
-    "backend/app/page_permissions.py": "05bcb832bb0346c0b079ed5acf3ece40310b6ea26bf66f7fc5d2c301334d6f10",
+    "backend/app/page_permissions.py": "01944025362613d15139eb34b8f97fd4760c6b2ba3323d09d3b87352420a0098",
     "backend/app/services/unified_finance_pipeline.py": "a9e96b7c6b864bdcb83941ecf5b44b2eb71b8690fc8a4ff4ec814d9ee1ced3b3",
     "backend/app/services/unified_finance_runtime.py": "e5f3c6d4af0f9236aaaeb722455e3cba75ebf3969b1f1c4a3656ee80d159689f",
     "backend/app/services/unified_finance_price_formulas.py": "43cd1ed87fa29c60e3bacce4020db11830db4193600f9c671901efebbf358b53",
@@ -197,7 +197,11 @@
     "backend/app/services/temporary_campaign_service.py": "170de5e167f783d377870da71a8147a5aa433f73288aea52ff6b42919cb1b3c0",
     "backend/app/services/dated_coupon_cost.py": "d41d06697b03ad66fbb37a2e322722e61ec5c2d7c61bd934722d0eed1e585aeb",
     "backend/app/api/temporary_campaigns.py": "44c2735463b36caa91ea0252944a00ec9a034aa0c9339806abc4915efb8fea4d",
-    "backend/app/services/recognized_expense_service.py": "b1bb5c3208edecda2555ae5e871ecaa963322d86077dfb34304f5e213ff824ae"
+    "backend/app/services/recognized_expense_service.py": "b1bb5c3208edecda2555ae5e871ecaa963322d86077dfb34304f5e213ff824ae",
+    "backend/app/models/supplier_bill.py": "d37d075388aa840b314aebfcb378826a3602f79b7a7e704358eba4594191ee78",
+    "backend/app/services/supplier_bill_intake.py": "1f9101d303bbbc89059f9fe118ffeabafc859fefcd3b33732bd78574cbdfd884",
+    "backend/app/services/supplier_bill_ocr.py": "3d84e8d8de436cff5a0b01f522b6dcd8336bf56a6b978eba102191e0fa8bd28b",
+    "backend/app/api/supplier_bills.py": "4b3d29f378fbf657787aefb3801f7f8a579109206581bc6691a54055a4f97a07"
   },
   "scoped_review_20261116": {
     "paths": [
@@ -208,5 +212,18 @@
     ],
     "reason": "same pending order after selected shop login and child delivery routing",
     "external_business_verified": false
+  },
+  "supplier_bill_scoped_review": {
+    "at": "2026-12-04T04:50:41.607463+00:00",
+    "paths": [
+      "backend/app/main.py",
+      "backend/app/page_permissions.py",
+      "backend/app/services/business_relationship_catalog.py",
+      "backend/app/models/supplier_bill.py",
+      "backend/app/services/supplier_bill_intake.py",
+      "backend/app/services/supplier_bill_ocr.py",
+      "backend/app/api/supplier_bills.py"
+    ],
+    "unrelated_fingerprints_preserved": true
   }
 }

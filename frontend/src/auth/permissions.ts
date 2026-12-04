@@ -70,6 +70,7 @@ export const PERM_TREE: PermGroup[] = [
     { key: 'factory-settlement', label: '工厂月结销账' },
   ] },
   { key: 'g-finance', label: '财务', children: [
+    { key: 'supplier-bills', label: '供应商账单预处理' },
     { key: 'assets-cashflow', label: '资产 & 流水' },
     { key: 'alipay', label: '支付宝流水' },
     { key: 'account-balances', label: '账户余额' },
@@ -96,6 +97,7 @@ export const ALL_PERM_KEYS: string[] = PERM_TREE.flatMap((g) => g.children.map((
 
 // 路径 → permKey 精确表 (含已删页面的重定向源, 避免跳转瞬间闪「程序错误」)。
 const EXACT_PATH_PERM: Record<string, string> = {
+  '/supplier-bills': 'supplier-bills',
   '/dashboard': 'dashboard', '/sales-ranking': 'dashboard', '/forecast': 'dashboard', '/exceptions': 'dashboard',
   '/reports': 'reports',
   '/products': 'products',

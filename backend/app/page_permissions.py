@@ -47,7 +47,7 @@ PERM_KEYS: frozenset[str] = frozenset({
     "factory-orders", "factory-statement", "factory-settlement",
     # 财务
     "assets-cashflow", "alipay", "account-balances", "staff-salary",
-    "per-order-reconcile", "recon-center",
+    "per-order-reconcile", "recon-center", "supplier-bills",
     # 顶层
     "ops-checklist",
     # 工具 (review-program = 外链评价程序, 无内部路由, 仅菜单可见性用)
@@ -58,6 +58,7 @@ PERM_KEYS: frozenset[str] = frozenset({
 # ---- API 路径前缀 → 页面 permKey (None = 永远放行) ----
 # 顺序无所谓: 匹配时按前缀长度降序 (最具体优先), 见 _SORTED_RULES。
 _API_PERM_RULES: dict[str, Optional[str]] = {
+    "/api/supplier-bills": "supplier-bills",
     # --- 永远放行 (登录/探针/AI/告警/搜索/图片/导出按钮) ---
     "/api/auth": None,
     "/api/health": None,

@@ -27,6 +27,10 @@ def node(id, label, domain, field, path, anchor='', note=''):
 
 
 NODES = [
+    node('finance.supplier_bill_archive','供应商账单原件与预处理档案','finance','SupplierBill / Attachment / Payment / Event','models/supplier_bill.py','class SupplierBill','独立主库档案；原件hash去重、原始识别和人工版本保留。不是采购或日常费用来源。'),
+    node('finance.supplier_bill_match','供应商账期与付款预处理','finance','费用月份 / 实际支付月 / 流水ID / 分配金额','services/supplier_bill_intake.py','def auto_match','跨月保留；精确身份和唯一金额组合才自动关联；付款行锁事务防跨档案超额占用，旧采购和订单关联只读。'),
+    node('finance.supplier_bill_api','同事账单预处理入口','governance','supplier-bills页面权限 / expected_revision','api/supplier_bills.py','router =','管理员或获页面权限的操作员；原件先提交、OCR独立存档；不覆盖并发人工修订，不进入原有利润。'),
+    node('finance.supplier_bill_ocr','原件纯识别','finance','原始响应 / 建议明细 / 看不清字段','services/supplier_bill_ocr.py','def recognize_original','不猜数量、金额与日期；不调用采购自动入账；失败保留原件和可取得的识别原文。'),
     node('campaign.temporary','按日期临时活动调价','campaign','TemporaryCampaignVersion / TemporaryCampaignExecution','services/temporary_campaign_service.py','def prepare','追加独立版本；原ERP价格和订单不写回；实际报名价、官方规则、精确SKU与下架状态校验；缺证据保留问题。'),
     node('campaign.temporary_api','临时调价管理入口','campaign','versions / executions / discount-at','api/temporary_campaigns.py','router =','读取沿用pricing权限；财务和写入限admin；只记录和生成，不执行淘宝操作。'),
     node('finance.dated_coupon','日期限定消费券承担','finance','coupon_policy / fee_coverage / OrderSettlement','services/dated_coupon_cost.py','def breakdown','原订单日期选政策；结算单一来源不叠加镜像；实际扣回减返还；未核齐保留预估，核齐凭据绑定账单指纹。'),
@@ -187,6 +191,10 @@ def edge(a, b, action, condition, check, path, anchor='', kind='data', evidence=
 
 
 EDGES = [
+    edge('finance.supplier_bill_archive','finance.supplier_bill_ocr','原件先存档后识别','原件哈希一致且同一识别任务','识别失败不丢原件；重试不覆盖较新结果','api/supplier_bills.py','def finish_recognition'),
+    edge('finance.supplier_bill_ocr','finance.supplier_bill_match','识别明细及人工确认','账期不从付款日推断','看不清保留空；各页总额不相加；修改保留历史','api/supplier_bills.py','def apply_recognition'),
+    edge('finance.supplier_bill_match','finance.supplier_bill_api','同事核对待补问题','权限与乐观版本一致','只有不明确的问题提问；分次与合并付款按分配金额核对','services/supplier_bill_intake.py','def detail'),
+    edge('finance.supplier_bill_archive','finance.profit','预处理不直接计入利润','本模块无正式费用过账入口','不创建PartPurchase或DailyOperation，不修改AlipayFlow和原订单成本；后续费用替换须另行核对','services/supplier_bill_intake.py','def save_payments',kind='protect'),
     edge('price.current','campaign.temporary','冻结当次ERP目标','精确商品SKU与本场日期','除0.90向上取整到分；不写长期价格、成本','services/temporary_campaign_service.py','def prepare'),
     edge('campaign.temporary_api','campaign.temporary','留版重算和执行回执','管理员保存且旧版本一致','成功才按实际时间生效；到期按当前正常ERP目标生成；保留历史','services/temporary_campaign_service.py','def discount_at'),
     edge('finance.agg_settlement','finance.dated_coupon','真实费用及退款关联原单','有原订单号与流水号','不把未到账货款当费用；不按8%丢弃实费；变更后核齐失效','services/dated_coupon_cost.py','def load_evidence'),
@@ -467,6 +475,7 @@ EDGES += [
 ]
 
 FLOWS = [
+    {'id':'supplier_bill_intake','name':'供应商账单预处理','steps':['finance.supplier_bill_archive','finance.supplier_bill_ocr','finance.supplier_bill_match','finance.supplier_bill_api']},
     {'id':'historical-orders','name':'每日历史补查 → 主子单状态 → 对账、销售汇总、工厂表、紧急表',
      'steps':['automation.agent','order.history_daily','order.history_facts','order.child','order.history_links','finance.cache','sync.factory','feishu.urgent_daily','automation.alert']},
     {'id':'customer-feedback','name':'店铺口碑：每周两次 → 中差评/问大家 → 去重判读 → 飞书提醒',

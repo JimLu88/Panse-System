@@ -182,3 +182,4 @@ __all__ = [
     "ProcurementMessage",
 ]
 from app.models.temporary_campaign import TemporaryCampaignVersion, TemporaryCampaignExecution
+from app.models.supplier_bill import SupplierBill, SupplierBillAttachment, SupplierBillPayment, SupplierBillEvent

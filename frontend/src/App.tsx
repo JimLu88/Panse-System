@@ -60,6 +60,7 @@ const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const OpsChecklistPage = lazy(() => import('./pages/OpsChecklistPage'));
 const SalesRankingPage = lazy(() => import('./pages/SalesRankingPage'));
 const PurchasesPage = lazy(() => import('./pages/PurchasesPage'));
+const SupplierBillsPage = lazy(() => import('./pages/SupplierBillsPage'));
 const MonthlySettlementCenterPage = lazy(() => import('./pages/MonthlySettlementCenterPage'));
 const FactoryOrdersPage = lazy(() => import('./pages/FactoryOrdersPage'));
 const FactoryStatementPage = lazy(() => import('./pages/FactoryStatementPage'));
@@ -113,7 +114,7 @@ const PATH_TO_GROUP: Record<string, string> = {
   marketing: 'g-marketing',
   suppliers: 'g-supply', 'supplier-scores': 'g-supply', purchases: 'g-supply', materials: 'g-supply',
   'cash-flow': 'g-finance', alipay: 'g-finance', 'account-balances': 'g-finance', 'unified-finance': 'g-finance',
-  'staff-salary': 'g-finance',
+  'staff-salary': 'g-finance', 'supplier-bills': 'g-finance',
   'per-order-reconcile': 'g-finance',
   reconciliation: 'g-finance', 'refill-records': 'g-finance', 'recon-diagnostics': 'g-finance', 'prepay-ledger': 'g-finance',
   'factory-recon': 'g-finance', 'shop-deposits': 'g-finance', 'promotion-flows': 'g-finance',
@@ -254,6 +255,7 @@ export default function App() {
       label: '财务',
       children: [
         ...(user?.role === 'admin' ? [{ key: 'unified-finance', label: <Link to="/unified-finance">统一财务核对（并行）</Link> }] : []),
+        { key: 'supplier-bills', label: <Link to="/supplier-bills">供应商账单预处理</Link> },
         { key: 'assets-cashflow', label: <Link to="/assets-cashflow">资产 &amp; 流水</Link> },
         { key: 'alipay', label: <Link to="/alipay">支付宝流水</Link> },
         { key: 'account-balances', label: <Link to="/account-balances">账户余额</Link> },
@@ -485,6 +487,7 @@ export default function App() {
             <Route path="/per-order-reconcile" element={<PerOrderReconcilePage />} />
             <Route path="/suppliers" element={<SuppliersPage />} />
             <Route path="/purchases" element={<PurchasesPage />} />
+            <Route path="/supplier-bills" element={<SupplierBillsPage />} />
             <Route path="/monthly-settlement" element={<MonthlySettlementCenterPage />} />
             <Route path="/factory-orders" element={<FactoryOrdersPage />} />
             <Route path="/factory-statement" element={<FactoryStatementPage />} />
