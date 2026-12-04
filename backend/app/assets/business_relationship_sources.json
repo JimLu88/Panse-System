@@ -186,7 +186,7 @@
     "backend/app/services/unified_finance_pricing.py": "d99939ab52cee51637f411f91dd8e4efd380e9c6cf71e631482eac5312083e59",
     "backend/app/services/unified_finance_inventory.py": "1be1cd68be690e8561ce8c2244ffae6e7be13b322c9d78c73265f88e0b85c937",
     "backend/app/services/unified_finance_period_control.py": "c45b914941add390fde28519a89c0a0d7ecd42120a9f3ff2e511d132fa2ab62e",
-    "backend/app/services/unified_finance_cases.py": "9bd7bbaaaf9813842f1cac6bdd8927d9716dd387ee72985db3da2ce475306736",
+    "backend/app/services/unified_finance_cases.py": "d5f9479bd055b635a5fcb4310c773f2dbadfc0fd0591b7550c14251b7d993a0f",
     "backend/app/services/unified_finance_hash.py": "28a74149adc1cfd16ebd2d665d34e1bf197623e5c0d945cd02e7d0b8d42fe346",
     "backend/app/services/unified_finance_checkpoint.py": "54b92744597b919831e47e06835c865f3a0b537916c0662a66bdb915550fe8b9",
     "backend/app/services/unified_finance_inventory_bridge.py": "dbefb6c9474e673772cfd69169f29033b6eb2b8620955fbb75fafbfe2ebab118",

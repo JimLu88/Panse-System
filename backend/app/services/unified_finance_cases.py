@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -27,6 +28,45 @@ def case_key(row):
 
 def _scope(snapshot):
     return store.digest({k:snapshot.get(k) for k in ('scope','financial_history_start_year')})
+
+
+def _case_source(source):
+    # This producer uses its stable gap ID as the exception source. Resolve
+    # only its exact known shape, not arbitrary colon-separated user strings.
+    match=re.fullmatch(r'expense_category_unverified:(cash-expense:\d+)',source)
+    return match.group(1) if match else source
+
+
+def _full_refund_resolved(case,snapshot,result):
+    if case.get('code')!='expense_category_unverified':return False
+    key=_case_source(case['source_id'])
+    norm=snapshot.get('normalized',{})
+    component=next((c for c in norm.get('components',[]) if c['id']==key),None)
+    if not component:return False
+    proof=component.get('source_basis',{}).get('full_refund') or {}
+    if proof.get('source')!='exact_full_refund_of_pending_purchase':return False
+    amount=proof.get('original_amount_cents')
+    if type(amount) is not int or amount<=0:return False
+    original=proof.get('payment_cash_event_id')
+    refs=proof.get('refund_cash_event_ids',[])
+    if not refs or len(refs)!=len(set(refs)) or original in refs:return False
+    events={e['id']:e for e in norm.get('cash_events',[])}
+    cash=events.get(original,{})
+    credits=[events.get(ref,{}) for ref in refs]
+    raw_sources=_present_sources({'tables':snapshot.get('tables',{})})
+    if (cash.get('amount_cents')!=-amount or cash.get('source_id')!=proof.get('payment_source_id')
+            or proof.get('payment_source_id') not in raw_sources
+            or any(c.get('source_id') not in raw_sources for c in credits)
+            or any(type(c.get('amount_cents')) is not int or c['amount_cents']<=0
+                   or c.get('account_id')!=cash.get('account_id') for c in credits)
+            or sum(c['amount_cents'] for c in credits)!=amount):return False
+    payments={p['id']:p for p in result.get('datasets',{}).get('payments',[])}
+    payment=payments.get('payment:'+str(original),{})
+    saved=next((p for p in norm.get('payments',[]) if p.get('cash_event_id')==original),{})
+    if (saved.get('refund_cash_event_ids')!=refs or payment.get('paid_cents')!=amount
+            or payment.get('refunded_cents')!=amount or payment.get('available_cents')!=0):return False
+    actual=next((c for c in result.get('datasets',{}).get('components',[]) if c['id']==key),{})
+    return actual.get('cost_cents')==0 and actual.get('all_confirmed') is True
 
 
 def _present_sources(snapshot):
@@ -55,7 +95,7 @@ def next_review(observed_at):
 
 
 def linked_reserve(source_id,snapshot,result):
-    identities={source_id}
+    identities={source_id,_case_source(source_id)}
     for component in snapshot.get('normalized',{}).get('components',[]):
         if source_id in {str(component.get(k,'')) for k in ('id','source_id')}:
             identities.add(str(component.get('id')))
@@ -70,7 +110,7 @@ def linked_reserve(source_id,snapshot,result):
 
 def source_proofs(snapshot,sources):
     """Bind each case to its own facts and directly linked evidence, not other orders."""
-    aliases={key:{key} for key in sources};proofs={key:[] for key in sources}
+    aliases={key:{key,_case_source(key)} for key in sources};proofs={key:[] for key in sources}
     def financial(row):
         return {k:v for k,v in row.items() if k not in ('created_at','updated_at','observed_at')}
     for table,rows in snapshot.get('tables',{}).items():
@@ -106,6 +146,8 @@ def plan_cases(previous, snapshot, result, *, batch_id, observed_at):
 
     Disappearance alone cannot close a case: its original source must still be
     present, the scope must match, and no exception for that source may remain.
+    Exact full-refund payment proof can resolve its own provisional-expense
+    case across a later cutoff or rule revision; it is positive new evidence.
     This records a passed rule check, not an invented proof of payment.
     """
     if type(batch_id) is not int or batch_id<1:raise ValueError('invalid_case_batch')
@@ -120,6 +162,7 @@ def plan_cases(previous, snapshot, result, *, batch_id, observed_at):
         groups.setdefault(identity,[]).append(error)
         by_source.add(str(error['source_id']))
     cases=copy.deepcopy(previous.get('cases',{}))
+    current_source_identities={_case_source(s) for s in by_source}
     current_scope=_scope(snapshot);present=_present_sources(snapshot)
     basis_hashes=source_proofs(snapshot,by_source|{r['source_id'] for r in cases.values()})
     rule_version=snapshot.get('implementation_hash') or snapshot.get('formula_version') or 'unspecified'
@@ -147,11 +190,20 @@ def plan_cases(previous, snapshot, result, *, batch_id, observed_at):
         if identity in groups or row.get('state')=='resolved':continue
         source=row['source_id']
         basis_hash=basis_hashes[source]
-        if row.get('scope_hash')!=current_scope:
+        confirmed_refund=(_case_source(source) in present
+            and _case_source(source) not in current_source_identities
+            and _full_refund_resolved(row,snapshot,result))
+        if confirmed_refund:
+            # Positive exact payment/refund proof survives a later cutoff or
+            # implementation revision; mere disappearance still never does.
+            state='resolved';reason='原支出已由同笔全额退款核销，待核预留已冲回，无需再补用途备注'
+            row['action']='已自动核销；保留原付款、退款及同笔匹配依据供查阅'
+            row['retained_amount']=linked_reserve(source,snapshot,result)
+        elif row.get('scope_hash')!=current_scope:
             state='scope_changed';reason='核对范围变化，不能仅因本批未出现而关闭'
-        elif source not in present:
+        elif _case_source(source) not in present:
             state='source_missing';reason='原始记录没有出现在本批；保留核查原记录去向'
-        elif source in by_source:
+        elif _case_source(source) in current_source_identities:
             state='open';reason='同一原始记录仍有其他问题，继续核查'
         elif row.get('rule_version')!=rule_version:
             state='rule_changed';reason='核对规则已改变；仅未再报错不能证明原账已核清，保留原问题'

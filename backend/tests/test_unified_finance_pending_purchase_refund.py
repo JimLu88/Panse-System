@@ -84,3 +84,38 @@ def test_two_partial_refunds_require_exact_total_and_distinct_identities():
 def test_existing_explicit_business_cost_category_is_outside_pending_refund_rule():
     values=rows();values[0]['reconciliation_type']='ai_software'
     assert run(values)[2]['cost_cents']==10000
+
+
+def test_real_case_lifecycle_closes_after_verified_refund_and_reopens_on_reversal():
+    from app.services.unified_finance_cases import plan_cases
+    old,old_result,_=run(rows()[:1],cutoff='2026-07-31')
+    new,new_result,_=run()
+    old['implementation_hash']='old-rule';new['implementation_hash']='new-rule'
+    before=plan_cases({},old,old_result,batch_id=1,observed_at='2026-08-31T12:00:00+08:00')
+    case=next(c for c in before['cases'].values() if c['code']=='expense_category_unverified')
+    assert case['retained_amount']['cost_cents']==10000
+    after=plan_cases(before,new,new_result,batch_id=2,observed_at='2026-08-31T12:10:00+08:00')
+    assert after['cases'][case['id']]['state']=='resolved'
+    assert after['cases'][case['id']]['retained_amount']['cost_cents']==0
+    assert '无需再补' in after['cases'][case['id']]['resolution']
+    reversed_snapshot,reversed_result,_=run(rows()[:1])
+    again=plan_cases(after,reversed_snapshot,reversed_result,batch_id=3,observed_at='2026-08-31T12:20:00+08:00')
+    assert again['cases'][case['id']]['state']=='reopened'
+
+
+@pytest.mark.parametrize('mutation',['missing_raw','missing_refund_raw','no_payment','partial_payment','zero_without_proof','other_exception'])
+def test_case_cannot_close_from_zero_or_missing_error_alone(mutation):
+    from app.services.unified_finance_cases import plan_cases
+    old,old_result,_=run(rows()[:1]);new,new_result,_=run()
+    old['implementation_hash']='old-rule';new['implementation_hash']='new-rule'
+    before=plan_cases({},old,old_result,batch_id=1,observed_at='2026-08-31T12:00:00+08:00')
+    case=next(c for c in before['cases'].values() if c['code']=='expense_category_unverified')
+    if mutation=='missing_raw':new['tables']['alipay_flows']=[]
+    elif mutation=='missing_refund_raw':new['tables']['alipay_flows']=new['tables']['alipay_flows'][:1]
+    elif mutation=='no_payment':new_result['datasets']['payments']=[]
+    elif mutation=='partial_payment':new_result['datasets']['payments'][0]['refunded_cents']=9900
+    elif mutation=='zero_without_proof':new['normalized']['components'][0]['source_basis'].pop('full_refund')
+    else:new_result['datasets']['exceptions'].append({'id':'conflict','code':'invalid_component',
+        'source_id':'cash-expense:1','message':'conflicting evidence'})
+    after=plan_cases(before,new,new_result,batch_id=2,observed_at='2026-08-31T12:10:00+08:00')
+    assert after['cases'][case['id']]['state']!='resolved'
