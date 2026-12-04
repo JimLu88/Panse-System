@@ -130,6 +130,25 @@ def test_confirmed_topup_does_not_regenerate_furniture_estimate():
     assert any(c['category'] == 'wood' for c in n['components'])
 
 
+@pytest.mark.parametrize('target', ['主单', '新主单', '重拍主单', '重拍主订单'])
+def test_full_refund_cost_transferred_to_repurchase_preserves_fee(target):
+    raw = source(orders=[order(order_no='123456789012'), order(id=2, order_no='223456789012',
+        refund_amount='1000', actual_packing='0', actual_logistics='0', actual_install='0',
+        remark=f'用户要求原退单223456789012全部成本账单归入{target}123456789012。原始交易及退款保留。')],
+        order_settlements=[{'id': 1, 'order_no': '223456789012', 'pay_no': 'FEE1',
+            'settle_time': '2026-07-02T10:00:00+08:00', 'income': '0', 'expense': '6',
+            'description': '支付手续费', 'entry_type': '扣费'}])
+    result = calculate(build_snapshot(source=raw))
+    child = next(o for o in result['datasets']['orders'] if o['id'] == '223456789012')
+    assert child['revenue_cents'] == 0 and child['cost_cents'] == 600
+    assert any(c['category'] == 'transferred_product_cost' and c['order_id'] == child['id']
+               for c in result['datasets']['components'])
+    raw['tables']['orders'][1]['actual_logistics'] = '20'
+    n = build_snapshot(source=raw)['normalized']
+    assert any(g['code'] == 'primary_cost_transfer_conflict' for g in n['gaps'])
+    assert not any(c['category'] == 'transferred_product_cost' for c in n['components'])
+
+
 def test_explicit_socket_cost_does_not_receive_cabinet_estimates():
     raw = source(orders=[order(theoretical_cost='77', actual_parts='69', actual_logistics='8',
         actual_cost='0', actual_packing='0', actual_install='0',

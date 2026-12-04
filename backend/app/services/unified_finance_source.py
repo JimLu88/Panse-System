@@ -495,7 +495,7 @@ class _Normalizer:
         note = " ".join(str(o.get(k) or "") for k in ("remark", "seller_memo"))
         # Preserve already confirmed main/top-up ownership. Old generic SKU
         # estimates on the top-up must not recreate a second piece of furniture.
-        parent_match = re.search(r"(?:成本(?:归|计入)|全部成本账单归入)(?:新)?(?:主订单|主单)\s*(\d{12,30})", note)
+        parent_match = re.search(r"(?:成本(?:归|计入)|全部成本账单归入)(?:新|重拍)?(?:主订单|主单)\s*(\d{12,30})", note)
         if parent_match and any(token in note for token in (
                 "无独立成本", "无独立商品成本", "实际履约成本为0", "全部履约成本归", "全部成本账单归入")):
             parent_id = parent_match.group(1)
