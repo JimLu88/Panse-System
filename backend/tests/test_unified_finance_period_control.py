@@ -75,6 +75,22 @@ def test_missing_extra_changed_duplicate_and_undated_cash_are_not_zero():
     assert not check([])['ok']
 
 
+def test_absent_original_is_not_reported_as_zero_or_mismatched_statement():
+    result = check([])
+    assert result['issues'] == ['full_month_original_statement_missing']
+    assert not result['ok'] and not result['movements_verified']
+    assert result['missing_rows'] is None and result['extra_rows'] is None
+    assert result['erp_controls'] == dict(row_count=2, income_cents=1000, expense_cents=300)
+    assert result['source_controls'] == {}
+    # An authentic zero-row statement is different: these ERP entries conflict.
+    empty = raw_statement().replace(b'10001,2026-01-02 12:00:00,' + '交易分账,10.00,收入\n'.encode(), b'')
+    empty = empty.replace(b'10002,2026-01-03 12:00:00,' + '在线支付,3.00,支出\n'.encode(), b'')
+    empty = empty.replace('共2笔'.encode(), '共0笔'.encode()).replace(b'10.00', b'0.00').replace(b'3.00', b'0.00').replace(b'107.00', b'100.00')
+    actual_zero = check([document(empty)])
+    assert actual_zero['extra_rows'] == 2
+    assert 'erp_control_mismatch:row_count' in actual_zero['issues']
+
+
 def test_reexport_dedup_and_conflicting_original_are_detected():
     assert check([document(),document()])['ok']
     body=raw_statement().replace(b'10001',b'99999')

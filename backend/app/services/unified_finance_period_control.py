@@ -274,19 +274,23 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
     # closing controls. Do not falsely reject ERP's additional balance evidence.
     use_balance = bool(source_rows) and all(r[4] is not None for r in source_rows)
     keys = lambda rows: Counter(tuple(r if use_balance else r[:4]) for r in rows)
-    missing, extra = keys(source_rows) - keys(observed), keys(observed) - keys(source_rows)
+    # No accepted original is an unavailable comparison, not a zero statement.
+    # Keep ERP amounts visible without labelling every real row an extra entry.
+    missing, extra = (keys(source_rows) - keys(observed), keys(observed) - keys(source_rows)) if source is not None else (Counter(), Counter())
     if missing: issues.append('original_rows_missing_or_changed_in_erp')
     if extra: issues.append('erp_rows_absent_from_original')
     totals = {'row_count': len(observed), 'income_cents': sum(max(r[3],0) for r in observed),
         'expense_cents': sum(max(-r[3],0) for r in observed)}
     c = source['controls'] if source else {}
     for key, value in totals.items():
-        if c.get(key) != value: issues.append('erp_control_mismatch:' + key)
+        if key in c and c[key] is not None and c[key] != value:
+            issues.append('erp_control_mismatch:' + key)
     result = {'account': account, 'month': month, 'as_of':target.isoformat(),
         'full_month':target==datetime.combine(last,time(23,59,59),TZ),
         'ok': not issues, 'issues': sorted(set(issues)),
         'documents': sorted(set(d['sha256'] for d in accepted)), 'source_controls': c,
-        'erp_controls': totals, 'missing_rows': sum(missing.values()), 'extra_rows': sum(extra.values()),
+        'erp_controls': totals, 'missing_rows': sum(missing.values()) if source is not None else None,
+        'extra_rows': sum(extra.values()) if source is not None else None,
         'cash_digest': cash_digest(projections), 'cash_ids': sorted(seen_ids)}
     result['movements_verified'] = bool(accepted) and not missing and not extra and all(
         c.get(k)==v for k,v in totals.items()) and not any(
