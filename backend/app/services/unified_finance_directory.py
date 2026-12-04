@@ -15,8 +15,8 @@ from app.services.unified_finance_catalog import get_catalog
 from app.services.unified_finance_schema import physical_specs
 
 
-FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 10)} | {
-    'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13', 'foundation_14', 'foundation_20', 'foundation_21'}
+FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 11)} | {
+    'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13', 'foundation_14', 'foundation_20', 'foundation_21', 'foundation_25'}
 DIRECTORY_FIELDS = [
     {'field_name': '内容/订单', 'type': 1}, {'field_name': '分类', 'type': 1},
     {'field_name': '表格链接', 'type': 15}, {'field_name': '记录数', 'type': 2},
@@ -133,6 +133,8 @@ def display_plan(spec, field_names):
     desired = (['内容/订单', '分类', '表格链接', '记录数', '处理结果', '日期'] if directory else
                ['月份', '收入', '订单成本', '期间费用', '房租', '利润'] if monthly else
                ['内容/订单', '日期', '金额', '分类', '处理结果'])
+    if spec.get('key',spec.get('table_key'))=='control_07':
+        desired=['内容/订单','分类','计算方式','处理结果']
     editable = bool(spec.get('allowed_note') and not spec.get('read_only'))
     if editable:
         desired.append('你的备注')
@@ -285,6 +287,10 @@ normalizer. Publication is supplied evidence, never inferred from can_publish.
     if 'control_06' in specs:
         # Lifecycle is finalized after financial freshness verification.
         output['control_06']=[]
+    if 'control_07' in specs:
+        output['control_07'] = [{**_fields(row,'control_07',batch_id),
+            '计算方式':row['formula']} for row in result.get('datasets',{}).get('calculation_policies',[])] or [
+                _status_row('control_07',specs['control_07']['name'],'此历史批次没有公式清单，不用新规则冒充旧公式。',batch_id)]
     expected = set(specs) - FORMULA_OWNED
     if set(output) != expected or set(output) & FORMULA_OWNED:
         raise ValueError('foundation_ownership_or_coverage_mismatch')

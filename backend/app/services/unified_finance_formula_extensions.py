@@ -25,6 +25,8 @@ KNOWN_FLAGS = {
                        "核算退回分": "预算已知", "预算资产分": "预算已知",
                        "预算费用分": "预算已知", "未来现金分": "预算已知"},
 }
+from app.services import unified_finance_calculation_center as center
+KNOWN_FLAGS.update(center.KNOWN_FLAGS)
 
 INPUT_FIELDS = {
     "foundation_14": [field("预算编号"), field("事件类型"), field("事件金额分", 2)],
@@ -59,6 +61,7 @@ def install_extension_inputs(calc):
         calc.prepare_fields(key)
     from app.services.unified_finance_price_formulas import install_price_formulas
     install_price_formulas(calc)
+    center.install_inputs(calc)
     calc._extensions_inputs_ready = True
 
 
@@ -120,6 +123,7 @@ def install_extensions(calc):
     refund_due = summary("待退合计分", "核算待退分", "应收")
     future = calc.formula(key, "净后续流水分", f"{due_in}-{due_out}-{refund_due}")
     calc.formula(key, "剩余流水分", f"{cash}+{future}")
+    center.install_formulas(calc)
 
 
 def _base(calc, identity, **values):
@@ -209,6 +213,12 @@ def build_extension_rows(calc, result, snapshot):
     from app.services.unified_finance_inventory import build_inventory_rows
     for key, inventory_rows in build_inventory_rows(calc, result, snapshot).items():
         rows.setdefault(key, []).extend(inventory_rows)
+    for key, values in center.build_rows(calc, result).items():
+        # Merge additions before the adapter's immutable write, not a second row.
+        existing = {r['记录编号']:r for r in rows.get(key, [])}
+        for value in values:
+            existing.setdefault(value['记录编号'], {}).update(value)
+        rows[key] = list(existing.values())
     return rows
 
 
@@ -247,4 +257,5 @@ def expected_extension_values(calc, result):
     for mapping in (expected_inventory_values(calc,result),expected_inventory_actuals(calc)):
         for key, values in mapping.items():
             expected.setdefault(key,{}).update(values)
+    expected.update(center.expected_values(calc,result))
     return expected

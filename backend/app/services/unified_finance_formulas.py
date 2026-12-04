@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import time
-from decimal import InvalidOperation
+from decimal import Decimal, InvalidOperation
 
 from app.services.unified_finance_feishu import field, scalar, number, digest
 from app.services.unified_finance_schema import SPECIAL
 
-FORMULA_VERSION='unified-finance-v1'
+from app.services.unified_finance_calculation_center import VERSION as FORMULA_VERSION
 UNKNOWN='待核金额'
 SUMMARY_BASIS_FIELDS={
     '原收入依据已知':'gross_cents','退款依据已知':'refund_cents','收入依据已知':'revenue_cents',
@@ -370,7 +370,9 @@ class FormulaCalculation:
                     for name,value in wanted.items():
                         got=scalar(actual.get(name))
                         try:
-                            got=None if got==UNKNOWN else number(got)
+                            from app.services.unified_finance_calculation_center import FIELD_SCALES
+                            scale=FIELD_SCALES.get(table,{}).get(name,1)
+                            got=None if got==UNKNOWN else number(Decimal(str(got))*scale) if scale!=1 else number(got)
                             flag=(known_flags or {}).get(table,{}).get(name) or MAIN_KNOWN_FLAGS.get(table,{}).get(name)
                             if flag and number(actual.get(flag))==0:
                                 got=None

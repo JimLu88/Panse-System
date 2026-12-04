@@ -25,7 +25,7 @@ from datetime import date
 from typing import Any
 
 
-FORMULA_VERSION = "unified-finance-v1"
+from app.services.unified_finance_calculation_center import VERSION as FORMULA_VERSION
 MAX_EXACT_INTEGER = (1 << 53) - 1
 DATASETS = ("orders", "refunds", "receivables", "components", "fixed_expenses", "accounts",
             "cash_events", "payments", "allocations", "budgets", "gaps")
@@ -317,11 +317,13 @@ class _Calculation:
         accounts = []
         for item in self.facts["accounts"]:
             output = {"id": item["id"], "kind": item.get("kind"), "as_of": item.get("as_of"),
+                      "name":item.get('name') or item['id'], "source_id":item.get('source_id'),
                       "balance_cents": None, "available_cents": None, "rollforward_cents": None,
                       "rollforward_difference_cents": None}
             try:
-                _day(item.get("as_of"))
-                if item["as_of"] > self.snapshot["as_of"]:
+                if item.get('as_of') is not None:
+                    _day(item['as_of'])
+                if item.get('as_of') is not None and item["as_of"] > self.snapshot["as_of"]:
                     raise ValueError("余额快照晚于试算截止日")
                 if item.get("kind") not in ("cash", "restricted", "investment"):
                     raise ValueError("账户资产种类未明确")
@@ -330,13 +332,17 @@ class _Calculation:
                 output["available_cents"] = None if available is None else integer(available)
                 output["stale"] = item["as_of"] != self.snapshot["as_of"]
                 output["availability_known"] = available is not None
+                if item.get('as_of') is None:
+                    output['available_cents'] = None
+                    output['availability_known'] = False
+                    self.error('balance_cutoff_unknown',item['id'],'原余额保留，截止日期未登记；不计为今日可用现金')
                 if output["stale"]:
                     self.error("stale_account_balance", item["id"], "账户余额日期早于截止日，不能当实时现钱",
                                action="取得截止日余额和期间流水")
                 if available is None:
                     self.error("unknown_available_cash", item["id"], "账户可用余额未确认",
                                action="核对账户可用、冻结和理财余额")
-                if "opening_cents" in item or "opening_date" in item:
+                if item.get('as_of') is not None and ("opening_cents" in item or "opening_date" in item):
                     opening = integer(item.get("opening_cents"))
                     opening_date = _day(item.get("opening_date"))
                     if opening_date > item["as_of"]:
@@ -831,7 +837,9 @@ class _Calculation:
         # incomplete, even if every surviving row has a numerical balance.
         if revenue_unknown_months:
             receivable = None
-        if cost_unknown_months or self.settlement_incomplete:
+        pending_settlement = any(not c.get('deduplication_confirmed') or c.get('order_allocation_confirmed') is False
+            for c in self.normalized.get('period_expense_candidates', []))
+        if cost_unknown_months or self.settlement_incomplete or pending_settlement:
             outstanding = None
         refund_due = self.total(row["refund_due_cents"] for row in receivables)
         # Undated cash cannot be assigned to a profit year or silently omitted
@@ -905,6 +913,8 @@ class _Calculation:
         result["datasets"] = {key: sorted(rows, key=lambda row: str(row.get("id", ""))) for key, rows in datasets.items()}
         result["formula_rows"] = sorted(self.formula_rows, key=lambda row: row["id"])
         result["formula_inputs"] = copy.deepcopy(self.facts)
+        from app.services.unified_finance_calculation_center import attach
+        attach(result, self.snapshot)
         result["result_hash"] = digest(result)
         return result
 

@@ -149,7 +149,9 @@ class MemoryRollingFeishu(RollingShadowFeishu):
                 table_id = self.state['tables'][physical]['table_id']
                 mapped = {}
                 for name, value in values.items():
-                    mapped[calc.actual_formula_name(logical, name)] = UNKNOWN if value is None else value
+                    from app.services.unified_finance_calculation_center import FIELD_SCALES
+                    scale = FIELD_SCALES.get(logical,{}).get(name,1)
+                    mapped[calc.actual_formula_name(logical, name)] = UNKNOWN if value is None else value / scale
                     flag = KNOWN_FLAGS.get(logical, {}).get(name) or MAIN_KNOWN_FLAGS.get(logical, {}).get(name)
                     if flag:
                         actual = calc.actual_formula_name(logical, flag)

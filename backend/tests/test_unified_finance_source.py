@@ -143,7 +143,8 @@ def test_source_is_immutable_and_all_published_cash_is_fen():
     assert raw == before
     assert snapshot["business_writes"] is False
     assert snapshot["normalized"]["cash_events"][0]["amount_cents"] == -10000
-    assert snapshot["formula_version"] == "unified-finance-v1"
+    from app.services.unified_finance_calculation_center import VERSION
+    assert snapshot["formula_version"] == VERSION
 
 
 def test_financial_fingerprint_ignores_task_status_but_binds_original_amounts():
@@ -232,7 +233,9 @@ def test_undated_balance_does_not_become_today_and_account_number_not_published(
     s = build_snapshot(source=make_source(account_balances=[{"id": 1, "account_name": "主力号",
         "closing_balance": "500", "period_year": 2026, "period_month": 12,
         "updated_at": "2026-12-02", "account_no": "SECRET-ACCOUNT"}]))
-    assert s["normalized"]["accounts"] == []
+    assert s['normalized']['accounts'][0]['balance_cents'] == 50000
+    assert s['normalized']['accounts'][0]['as_of'] is None
+    assert s['normalized']['accounts'][0]['available_cents'] is None
     assert s["normalized"]["balance_sources"][0]["as_of"] is None
     assert "SECRET-ACCOUNT" not in json.dumps(s)
 
@@ -337,12 +340,11 @@ def test_unknown_service_allocation_reserves_real_payment_without_deducting_cash
     from app.services.unified_finance_engine import calculate
     s = build_snapshot(source=make_source(alipay_flows=[flow(reconciliation_type="logistics")]))
     n = s["normalized"]
-    assert n["components"][0]["category"] == "待核归属预留"
-    assert n["components"][0]["estimate_cents"] == 10000
+    assert not n['components']
     r = calculate(s)
-    obligation = r["datasets"]["obligations"][0]
-    assert obligation["outstanding_cents"] == 0
-    assert obligation["paid_cents"] == 10000
+    assert not r['datasets']['obligations']
+    assert r['datasets']['pending_clearings'][0]['pending_cents'] == 10000
+    assert not r['can_publish']
 
 
 def test_salary_archive_does_not_invent_previous_years_unpaid_wages():

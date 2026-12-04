@@ -82,6 +82,44 @@ def verified_service_actual(index, oid, category, actual):
             'source_ids': [key for _, key in rows], 'coverage': 'stored_order_actual_equals_all_matched_bills'}
 
 
+def confirmed_service_payment(tables, order, category, actual, cutoff):
+    """Honor a saved explicit amount decision bound to one exact outgoing flow.
+
+    A matched payment alone is not proof of final service cost. Require the
+    original user confirmation, saved amount, order and transaction to agree.
+    """
+    patterns = {'logistics': r'(?:运费|物流费)', 'packing': r'打包费', 'install': r'安装费'}
+    if category not in patterns or type(actual) is not int or actual <= 0:
+        return None
+    note = str(order.get('remark') or '')
+    oid = str(order.get('order_no') or '')
+    confirmations = re.findall(r'用户确认[^\n]*', note)
+    matching = [line for line in confirmations
+        if not any(token in line for token in ('待核','未确认','取消','暂估','不对','错误','退款'))
+        and {cents(amount) for amount in re.findall(patterns[category] + r'\s*(\d+(?:\.\d+)?)\s*元', line)} == {actual}]
+    refs = {ref for line in matching for ref in re.findall(r'关联支付宝流水\s*(\d{12,40})(?!\d)', line)}
+    if len(refs) != 1:
+        return None
+    ref = next(iter(refs))
+    rows = [r for r in tables.get('alipay_flows', []) if str(r.get('transaction_no') or '') == ref]
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    day = iso_day(row.get('transaction_time'))
+    recon = {'logistics':'logistics', 'packing':'packing_payment', 'install':'install'}[category]
+    if (str(row.get('platform_order_no') or '') != oid or cents(row.get('amount')) != -actual
+            or row.get('reconciliation_status') != 'matched' or row.get('reconciliation_type') != recon
+            or not day or day > cutoff):
+        return None
+    if any(str(other.get('order_no') or '') != oid and ref in str(other.get('remark') or '')
+           for other in tables.get('orders', [])):
+        return None
+    return {'source':'saved_user_confirmation_and_exact_payment',
+            'source_ids':[f'orders:{order["id"]}', f'alipay_flows:{row["id"]}'],
+            'cash_event_id':f'alipay:{row["id"]}', 'transaction_no':ref,
+            'coverage':'confirmed_service_total_equals_saved_actual_and_unique_order_payment'}
+
+
 def tax_cash_evidence(tables, cash_events, components):
     """Sales-tax payments consume the same period's retained tax provision.
 

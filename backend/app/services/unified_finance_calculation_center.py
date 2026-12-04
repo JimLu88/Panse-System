@@ -1,0 +1,173 @@
+"""One visible cost ledger, clearing queue and formula register.
+
+Source adapters identify evidence; this module exposes the accounting contract.
+Feishu sums original operands. Python separately sums verified engine spans.
+Unallocated cash is never an invented extra expense or an invented settlement.
+"""
+from collections import defaultdict
+from copy import deepcopy
+import re
+from app.services.unified_finance_feishu import field
+
+VERSION = 'finance-tables-20261204-v2'
+CATEGORY_ALIASES = {
+    'wood': '木作', 'parts': '配件', 'packing': '打包', 'logistics': '物流',
+    'install': '安装', 'installation': '安装', 'platform': '平台费用',
+    'tax': '税费', 'aftersales': '售后', 'rent': '房租', 'salary': '人工费用',
+    'unallocated_product_cost': '订单成本待拆分', 'transferred_product_cost': '成本归主单',
+}
+POLICY_ROWS = [
+    {'id':'cost','name':'同单同项费用','formula':'应扣费用 = 原预估 - 已替换预估 + 实际费用',
+     'treatment':'实账已结清覆盖范围才全部替换；未结清部分保留原预估，额外费用凭据独立登记。'},
+    {'id':'clearing','name':'付款核销','formula':'待核销金额 = 原付款金额 - 已确认分配金额',
+     'treatment':'付款只核销同项，不再次扣利润；尚未对应的付款单独待核，不随意冲抵订单。'},
+    {'id':'profit','name':'月度及跨月利润','formula':'利润 = 原收入 - 退款 - SUM(订单费用) - SUM(期间费用)',
+     'treatment':'各月固定成本均计入；跨月取逐月合计，所有页面读取同一版本。'},
+    {'id':'cash','name':'剩余流水','formula':'预计剩余现金 = 截止日可用现金 + 待收款 - 待付款 - 待退款',
+     'treatment':'利润与现金分开；旧日期余额、保证金和理财单列。内部转账本金不计利润。'},
+    {'id':'budget','name':'预付红包预算','formula':'预算资产 = 充值 - 已使用 - 已退回',
+     'treatment':'预算本金不冒称实际费用；未核用途的保守预留单列，使用或退回覆盖同一预算。'},
+]
+
+def category(value):
+    return CATEGORY_ALIASES.get(value, value or '未分类')
+
+def _sum(values):
+    values = list(values)
+    return sum(values) if all(type(v) is int for v in values) else None
+
+def attach(result, snapshot):
+    """Derived audit tables, not new costs; original normalized facts unchanged."""
+    norm = snapshot.get('normalized', {})
+    norm = norm if isinstance(norm,dict) else {}
+    events = {e['id']: e for e in result.get('formula_inputs',{}).get('cash_events', [])}
+    pending = []
+    candidates = norm.get('period_expense_candidates', [])
+    if not isinstance(candidates, list):
+        raise ValueError('pending_clearing_rows_invalid')
+    seen = set()
+    for candidate in candidates:
+        if not isinstance(candidate, dict) or not isinstance(candidate.get('id'), str) or not candidate['id']:
+            raise ValueError('pending_clearing_identity_invalid')
+        if candidate['id'] in seen:
+            raise ValueError('pending_clearing_identity_duplicate:' + candidate['id'])
+        seen.add(candidate['id'])
+        if type(candidate.get('deduplication_confirmed', False)) is not bool:
+            raise ValueError('pending_clearing_confirmation_invalid:' + candidate['id'])
+        if candidate.get('deduplication_confirmed'):
+            continue
+        event = events.get(candidate.get('cash_event_id'), {})
+        amount = candidate.get('amount_cents')
+        if amount is not None and (type(amount) is not int or amount < 0):
+            raise ValueError('pending_clearing_amount_invalid:' + candidate['id'])
+        if not isinstance(candidate.get('month'), str) or not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', candidate['month']):
+            raise ValueError('pending_clearing_month_invalid:' + candidate['id'])
+        pending.append({**deepcopy(candidate), 'category':category(candidate.get('category')),
+            'name':event.get('name') or candidate['id'], 'date':event.get('date'),
+            'transaction_no':event.get('transaction_no'), 'paid_evidence':bool(event),
+            'pending_cents':amount, 'profit_added_cents':0, 'needs_review':True,
+            'treatment':'原预估继续扣；本付款/账单不再加成本，核实后只替换同单同项',
+            'rule_version':VERSION})
+    groups = defaultdict(list)
+    pending_groups = defaultdict(list)
+    for span in result['formula_rows']:
+        groups[(span['month'], category(span['category']))].append(span)
+    for row in pending:
+        pending_groups[(row['month'], row['category'])].append(row)
+    rows = []
+    for month, name in sorted(set(groups) | set(pending_groups)):
+        spans = groups[(month,name)]
+        estimate = _sum(s['estimate_cents'] for s in spans)
+        actual = _sum(s['actual_cents'] for s in spans)
+        cost = _sum(s['cost_cents'] for s in spans)
+        # A final actual can be known while its original estimate was unknown.
+        replaced = None if estimate is None or actual is None or cost is None else estimate+actual-cost
+        waiting = _sum(r['pending_cents'] for r in pending_groups[(month,name)])
+        rows.append({'id':month+':'+name, 'month':month, 'category':name, 'name':name,
+            'estimate_cents':estimate, 'actual_cents':actual, 'replaced_estimate_cents':replaced,
+            'cost_cents':cost, 'pending_cents':waiting,
+            'exposure_cents':None if cost is None or waiting is None else cost+waiting,
+            'needs_review':waiting is None or bool(waiting) or cost is None,
+            'formula':'应扣 = 原预估 - 已替换预估 + 实际；待核销金额单列，不重复扣利润',
+            'treatment':'待核销栏按付款/账单月份展示，不等于费用所属月份；风险上限包含所有待核款项，不是实账利润。'})
+    result['datasets']['pending_clearings'] = sorted(pending,key=lambda r:r['id'])
+    result['datasets']['category_months'] = rows
+    result['datasets']['calculation_policies'] = deepcopy(POLICY_ROWS)
+    # Pending cannot silently be called a finished reconciliation even if all
+    # arithmetic/formula checks match. It must remain in the lifecycle queue.
+
+KNOWN_FLAGS = {'calculation_10': {
+    '原预估分':'预估已知','实际费用分':'实际已知','替换预估分':'替换已知',
+    '应扣费用分':'费用已知','待核销分':'待核已知','风险上限分':'风险已知',
+}}
+DISPLAY_COLUMNS = {'原预估':'原预估分','实际费用':'实际费用分','替换预估':'替换预估分',
+    '应扣费用':'应扣费用分','待核销':'待核销分','风险上限':'风险上限分'}
+FIELD_SCALES = {'calculation_10':{name:100 for name in DISPLAY_COLUMNS},'foundation_25':{'待核金额':100}}
+KNOWN_FLAGS['calculation_10'].update({name:KNOWN_FLAGS['calculation_10'][source] for name,source in DISPLAY_COLUMNS.items()})
+KNOWN_FLAGS['foundation_25']={'待核金额':'金额已知'}
+
+def install_inputs(calc):
+    for key in ('foundation_25','calculation_10'):
+        calc.prepare_fields(key)
+    for name in ('分类组',):
+        calc.ensure_input_field('calculation_01',field(name))
+
+def install_formulas(calc):
+    key='calculation_01'; r=lambda n:calc.ref(key,n)
+    calc.formula(key,'已替换预估分',f'IF({r("预估已知")}=1,{r("预估分")}+{r("实际分")}-{r("核算分")},0)')
+    key='calculation_10'
+    matches=[('批次','批次'),('月份','月份'),('分类组','分类组')]
+    for name,source in (('原预估分','预估分'),('实际费用分','实际分'),
+                        ('替换预估分','已替换预估分'),('应扣费用分','核算分')):
+        calc.formula(key,name,calc.filtered('calculation_01',source,key,matches))
+    pending=calc.formula(key,'待核销分',calc.filtered('foundation_25','待核金额分',key,matches))
+    calc.formula(key,'风险上限分',f'{calc.ref(key,"应扣费用分")}+{pending}')
+    for name, source in DISPLAY_COLUMNS.items():
+        flag=KNOWN_FLAGS[key][name]
+        calc.formula(key,name,f'IF({calc.ref(key,flag)}=1,{calc.ref(key,source)}/100,"待核金额")')
+    calc.formula('foundation_25','待核金额',f'IF({calc.ref("foundation_25","金额已知")}=1,{calc.ref("foundation_25","待核金额分")}/100,"待核金额")')
+
+def build_rows(calc,result):
+    def base(row):
+        return calc.base_row(row)
+    spans=[{'记录编号':f'{calc.batch}:{s["id"]}','分类组':category(s['category'])} for s in result['formula_rows']]
+    pending=[]
+    for row in result['datasets'].get('pending_clearings',[]):
+        pending.append({**base(row),'内容/订单':row['name'],'分类组':row['category'],
+            '待核金额分':row['pending_cents'] if type(row['pending_cents']) is int else 0,
+            '金额已知':int(type(row['pending_cents']) is int),'原流水号':row.get('transaction_no') or '',
+            '处理结果':row['treatment'],'付款月份':row['month']})
+    summary=[]
+    fields={'预估已知':'estimate_cents','实际已知':'actual_cents','替换已知':'replaced_estimate_cents',
+            '费用已知':'cost_cents','待核已知':'pending_cents','风险已知':'exposure_cents'}
+    for row in result['datasets'].get('category_months',[]):
+        summary.append({**base(row),'分类组':row['category'],'计算方式':row['formula'],
+            **{name:int(type(row.get(source)) is int) for name,source in fields.items()}})
+    return {'calculation_01':spans,'foundation_25':pending,'calculation_10':summary}
+
+def expected_values(calc,result):
+    mapping={'原预估分':'estimate_cents','实际费用分':'actual_cents','替换预估分':'replaced_estimate_cents',
+        '应扣费用分':'cost_cents','待核销分':'pending_cents','风险上限分':'exposure_cents'}
+    mapping.update({name:mapping[source] for name,source in DISPLAY_COLUMNS.items()})
+    return {'calculation_10':{f'{calc.batch}:{r["id"]}':{name:r[source] for name,source in mapping.items()}
+            for r in result['datasets'].get('category_months',[])},
+            'foundation_25':{f'{calc.batch}:{r["id"]}':{'待核金额':r['pending_cents']}
+            for r in result['datasets'].get('pending_clearings',[])}}
+
+def formula_register(calc):
+    """Generated from installed expressions, never a parallel hand-written list."""
+    from app.services.unified_finance_catalog import get_catalog
+    labels={s['table_key']:s['name'] for s in get_catalog()['support_tables']}
+    field_labels={f['field_id']:re.sub(r'__g[0-9a-f]+$','',name)
+        for fields in calc.physical_fields.values() for name,f in fields.items()}
+    table_labels={v['table_id']:labels.get(key.split('__')[0],key) for key,v in calc.client.state['tables'].items()}
+    rows=[]
+    for identity, expression in sorted(calc.formulas.items()):
+        table,name=identity.split(':',1)
+        readable=re.sub(r'\$field\[([^]]+)\]',lambda m:'['+field_labels.get(m[1],m[1])+']',expression)
+        readable=re.sub(r'bitable::\$table\[([^]]+)\]',lambda m:'['+table_labels.get(m[1],m[1])+']',readable)
+        row={'id':identity,'name':re.sub(r'__g[0-9a-f]+$','',name),'category':labels.get(table.split('__')[0],table),
+             'formula':readable,'installed_expression':expression,
+             'treatment':'本批实际安装并逐字段回读的飞书公式','version':VERSION}
+        rows.append(row)
+    return rows
