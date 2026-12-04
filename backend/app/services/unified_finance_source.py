@@ -179,6 +179,8 @@ class _Normalizer:
         self.payment_ids = set()
         self.budget_cash_ids = set()
         self.components_by_id = {}
+        from app.services.unified_finance_settlement_evidence import service_bills
+        self.service_bill_index = service_bills(self.tables, self.as_of)
         self.factory = defaultdict(list)
         for row in self.tables.get("factory_orders", []):
             if not row.get("voided_at") and row.get("factory_cost_type") != "same_order_topup":
@@ -334,10 +336,34 @@ class _Normalizer:
     def normalize_orders(self):
         returned = {str(a.get("platform_order_no")) for a in self.tables.get("after_sales", [])
                     if a.get("second_inbound_confirmed") == "已确认"}
+        receipt_net = defaultdict(int)
+        for flow in self.tables.get("alipay_flows", []):
+            day = iso_day(self.cash_timestamp(flow))
+            if day and day <= self.as_of and flow.get("reconciliation_type") in {"customer_payment", "refund"}:
+                value = self.amount(flow, "amount", f"flow:{flow.get('id')}")
+                if value is not None:
+                    receipt_net[str(flow.get("platform_order_no") or "")] += value
         for o in self.tables.get("orders", []):
             oid = str(o.get("order_no") or o.get("id"))
             month = self.month(o.get("order_date"))
             if not month or o.get("is_refill"):
+                continue
+            if o.get("status") in {"pending_payment", "cancelled", "closed"}:
+                # Cancellation never makes the old quoted/paid column sales.
+                # Preserve recorded costs separately, without recreating the
+                # whole furniture estimate or silently deleting incurred loss.
+                for category, _, field in COMPONENTS:
+                    value = self.amount(o, field, oid)
+                    if value is not None and value > 0:
+                        cid = f"inactive-cost:{oid}:{category}"
+                        self.component(None, month, "取消订单待核费用", value, reserve=value, key=cid,
+                            source_basis={"source_id": f"orders:{o.get('id')}:{field}",
+                                          "original_order_id": oid, "original_category": category})
+                        self.gap("inactive_order_incurred_cost", "关闭或取消订单留存费用，保留金额核实成本去向，不计销售收入",
+                                 key=cid, component=cid, reserve=value, month=month, blocking=True)
+                if receipt_net[oid] > 0:
+                    self.gap("inactive_order_net_receipt", "关闭或取消订单仍有净收款，保留现金并核查退款/订单状态，不作销售收入",
+                             key=oid, month=month, blocking=True)
                 continue
             gross = self.amount(o, "paid_amount", oid)
             if gross is None:
@@ -389,7 +415,9 @@ class _Normalizer:
                 self.n["manual_decisions"].append({"order_id": oid,
                     "amounts_cents": override["amounts_cents"], "metadata": safe_meta,
                     "issues": override["issues"], "source_id": f"orders:{o.get('id')}:parts_override"})
-            if oid in returned and refund is not None and refund >= gross:
+            if self.manual_physical(o, oid, month, override):
+                pass
+            elif oid in returned and refund is not None and refund >= gross:
                 # Only confirmed physical return removes recovered goods. Service
                 # losses remain even when payment/refund makes revenue zero.
                 for category, estimate_field, actual_field in COMPONENTS[2:]:
@@ -399,7 +427,7 @@ class _Normalizer:
                                    source_basis={"returned_goods": True, "field": actual_field})
                 self.n["manual_decisions"].append({"order_id": oid, "decision": "confirmed_return_recovered_goods",
                                                    "source": "after_sales.second_inbound_confirmed"})
-            elif not self.manual_physical(o, oid, month, override):
+            else:
                 self.physical(o, oid, month, price)
             self.platform_and_tax(o, oid, month, gross)
 
@@ -465,12 +493,66 @@ class _Normalizer:
                 return True
             self.gap("invalid_confirmed_socket", "插座确认数据缺数量/单价或总额不相等", key=oid)
         note = " ".join(str(o.get(k) or "") for k in ("remark", "seller_memo"))
+        # Preserve already confirmed main/top-up ownership. Old generic SKU
+        # estimates on the top-up must not recreate a second piece of furniture.
+        parent_match = re.search(r"(?:成本(?:归|计入)|全部成本账单归入)(?:新)?(?:主订单|主单)\s*(\d{12,30})", note)
+        if parent_match and any(token in note for token in (
+                "无独立成本", "无独立商品成本", "实际履约成本为0", "全部履约成本归", "全部成本账单归入")):
+            parent_id = parent_match.group(1)
+            if parent_id in self.orders and parent_id != oid and not any(
+                    (self.amount(o, field, oid) or 0) > 0 for _, _, field in COMPONENTS):
+                self.component(oid, month, "transferred_product_cost", 0, actual=0,
+                    evidence={"source_id": f"orders:{o.get('id')}", "decision": "confirmed_cost_on_primary_order",
+                              "primary_order_id": parent_id})
+                self.n["manual_decisions"].append({"order_id": oid, "primary_order_id": parent_id,
+                    "decision": "confirmed_cost_on_primary_order", "source_id": f"orders:{o.get('id')}"})
+                return True
+            self.gap("primary_cost_transfer_conflict", "已有归主单说明与主单或实际费用不一致，保留费用待核", key=oid)
+        socket = re.search(r"用户确认.*?插座成本\s*(\d+(?:\.\d+)?)元.*?运费\s*(\d+(?:\.\d+)?)元.*?总成本\s*(\d+(?:\.\d+)?)元", note)
+        if socket:
+            parts, freight, total = [money_cents(socket.group(i)) for i in (1, 2, 3)]
+            if (parts + freight == total == self.amount(o, "theoretical_cost", oid)
+                    and parts == self.amount(o, "actual_parts", oid)
+                    and freight == self.amount(o, "actual_logistics", oid)
+                    and not any((self.amount(o, field, oid) or 0) > 0 for field in ("actual_cost", "actual_packing", "actual_install"))):
+                for category, value in (("parts", parts), ("logistics", freight)):
+                    self.component(oid, month, category, value, actual=value,
+                        evidence={"source_id": f"orders:{o.get('id')}", "decision": "confirmed_socket_cost_and_saved_fields"})
+                return True
         match = re.search(r"纯材料费用.*?成本设置为\s*(\d+(?:\.\d+)?)", note)
         saved = self.amount(o, "theoretical_cost", oid)
         if match and o.get("actual_cost") is None and saved == money_cents(match.group(1)):
             self.component(oid, month, "parts", saved, actual=saved,
                 evidence={"source": "orders.remark+theoretical_cost", "decision": "confirmed_material_amount"})
             return True
+        # A saved, itemized accessory-only fragment is not a full furniture SKU.
+        # Require the explicit parts breakdown to agree, not a cheap sale alone.
+        parts = self.amount(o, "actual_parts", oid)
+        wood_est = self.amount(o, "wood_cost_est", oid)
+        paid = self.amount(o, "paid_amount", oid)
+        if (saved == 0 and o.get("actual_cost") is None and parts is not None
+                and override["amounts_cents"] and not override["issues"]
+                and sum(override["amounts_cents"].values()) == parts
+                and wood_est is not None and paid is not None and 0 < paid < wood_est):
+            for category, field in (("parts", "actual_parts"), ("packing", "actual_packing"),
+                                    ("logistics", "actual_logistics"), ("install", "actual_install")):
+                value = self.amount(o, field, oid)
+                if value is not None:
+                    self.component(oid, month, category, value, actual=value,
+                        evidence={"source_id": f"orders:{o.get('id')}:{field}",
+                                  "decision": "itemized_accessory_fragment_no_furniture_cost"})
+            return True
+        if saved == 0 and not o.get("is_custom") and not any(
+                (self.amount(o, field, oid) or 0) > 0 for _, _, field in COMPONENTS):
+            from types import SimpleNamespace
+            from app.services.order_cost_service import zero_cost_reason
+            reason = zero_cost_reason(SimpleNamespace(is_refill=False, sku=o.get("sku"),
+                sku_code=o.get("sku_code"), product_name=o.get("product_name")))
+            if reason:
+                self.component(oid, month, "non_product_charge", 0, actual=0,
+                    evidence={"source_id": f"orders:{o.get('id')}",
+                              "decision": "existing_non_product_rule_and_saved_zero", "rule": reason})
+                return True
         return False
 
     def physical(self, o, oid, month, price):
@@ -535,6 +617,11 @@ class _Normalizer:
             confirmed = (category == "wood" and verified_wood) or (category == "parts" and confirmed_parts)
             evidence = {"source": "factory_orders" if category == "wood" else "orders.parts_override",
                         "source_ids": [str(b.get("id")) for b in bills] if category == "wood" else [oid]}
+            if category in {"packing", "logistics", "install"}:
+                from app.services.unified_finance_settlement_evidence import verified_service_actual
+                service_evidence = verified_service_actual(self.service_bill_index, oid, category, actual)
+                if service_evidence:
+                    confirmed, evidence = True, service_evidence
             # Unverified actual_parts is known to contain mixed allocations. Do
             # not promote it to actual or use it to inflate a known parts estimate.
             candidates = [v for v in (estimate, actual) if v is not None and v >= 0]
@@ -575,7 +662,9 @@ class _Normalizer:
                         rate += Decimal(str("0.02" if activity in (None, "") else activity))
                 if not rate.is_finite() or not 0 <= rate <= 1:
                     raise ValueError("invalid rate")
-                fee_base=max(0,gross-(self.amount(o,'refund_amount',oid) or 0)) if window and category=='platform' else gross
+                # Refunds reduce the estimated selling base. Any real fee kept
+                # by the platform remains separate statement evidence below.
+                fee_base=max(0,gross-(self.amount(o,'refund_amount',oid) or 0))
                 estimate = int((Decimal(fee_base) * rate).quantize(Decimal(1), rounding=ROUND_HALF_UP))
             except Exception:
                 estimate = None
@@ -937,7 +1026,35 @@ class _Normalizer:
                 self.gap("purchase_payment_unallocated", "采购付款状态未形成逐项核销余额，不能推断已付或仍欠总额",
                          key=hid, reserve=None)
 
+    def record_settlement_clearing(self, clearing):
+        for event_id, evidence in clearing.items():
+            event = self.cash_by_id[event_id]
+            if event_id in self.claimed_expense_flows:
+                continue
+            covered = sum(r["amount_cents"] for r in evidence)
+            self.n["period_expense_candidates"].append({
+                "id": f"settlement-clearing:{event_id}", "month": event["date"][:7],
+                "category": "已有费用付款核销", "amount_cents": covered,
+                "cash_event_id": event_id, "source_id": event["source_id"],
+                "deduplication_confirmed": True, "order_allocation_confirmed": False,
+                "treatment": "existing_accrual_settlement_not_new_expense", "evidence": evidence})
+            if covered == -event["amount_cents"]:
+                self.claimed_expense_flows.add(event_id)
+            else:
+                # Preserve the unknown remainder once. The entire transfer is
+                # still present in cash; do not pretend its batch is fully paid.
+                self.period_reserve(f"settlement-remainder:{event_id}", event["date"][:7],
+                    "待核归属预留", -event["amount_cents"] - covered, event["source_id"], event)
+                self.claimed_expense_flows.add(event_id)
+            self.gap("settlement_order_allocation_pending",
+                "付款已对应已有费用，不重复扣费用；逐单付款及抵扣分配待核",
+                key=event_id, blocking=False,
+                action="沿用原账单与付款编号核销；不得另加付款月份费用")
+
+
     def normalize_period_expenses(self):
+        from app.services.unified_finance_settlement_evidence import tax_cash_evidence
+        self.record_settlement_clearing(tax_cash_evidence(self.tables, self.n["cash_events"], self.n["components"]))
         # Promotion consumption is not the top-up that funded the platform.
         for row in self.tables.get("promotion_flows", []):
             month = self.month(row.get("transaction_date"))
@@ -1048,6 +1165,13 @@ class _Normalizer:
             for component_id, value, row in pieces:
                 self.allocate_payment(event, component_id, value, f"factory:{row.get('id')}:{payment['id']}")
             self.claimed_expense_flows.add(event["id"])
+
+        # A known supplier batch can contain several transfers or non-cash
+        # material credits. Failure of the exact *per-order* allocation above
+        # must not turn its payment into another P&L expense in the cash month.
+        from app.services.unified_finance_settlement_evidence import settlement_cash_evidence
+        clearing = settlement_cash_evidence(self.tables, self.n["cash_events"])
+        self.record_settlement_clearing(clearing)
 
         order_ids = {o.get("id"): oid for oid, o in self.active_orders.items()}
         fields = {"price_difference": "good_review_refund", "review_refund": "good_review_refund",
@@ -1247,6 +1371,7 @@ class _Normalizer:
             elif not day: reason='missing_order_date'
             elif day>self.as_of: reason='after_cutoff'
             elif row.get('is_refill'): reason='refill_separate_business_source'
+            elif row.get('status') in {'pending_payment','cancelled','closed'}: reason='inactive_not_a_sale'
             else:
                 try: amount=money_cents(row.get('paid_amount'))
                 except ValueError: amount=None

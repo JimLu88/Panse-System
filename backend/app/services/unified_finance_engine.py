@@ -688,6 +688,10 @@ class _Calculation:
             components[identity].update(actual_cents=None, reserve_cents=None, cost_cents=None, outstanding_cents=None)
         payments = self.settle(components, cash_events, claimed, receivables)
         for gap in self.facts["gaps"]:
+            if gap.get("code") == "settlement_order_allocation_pending":
+                # Cash was already paid but the exact liability/credit split
+                # is open. Do not present an unpaid total that deducts it again.
+                self.settlement_incomplete = True
             component_id = gap.get("component_id")
             reserve = gap.get("reserve_cents")
             try:

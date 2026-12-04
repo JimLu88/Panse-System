@@ -597,6 +597,7 @@ next(n for n in NODES if n['id']=='finance.unified_adapter')['sources'] += [sour
 NODES[-2]['sources'] += [source('main.py','app.include_router(unified_finance_api.router)'),source('page_permissions.py')]
 NODES += [
     node('finance.unified_inventory','库存原件与精确领用成本','finance','期初数量价值/批次分位/退回/晚到实价','services/unified_finance_inventory.py','def calculate_inventory','缺期初不拿现价倒造；同范围实账只替换一次，晚到成本保留调整。'),
+    node('finance.unified_settlement_evidence','已有费用与付款去重','finance','原账单/供应商结算批次/分次付款/税费期间/已确认归主单','services/unified_finance_settlement_evidence.py','def settlement_cash_evidence','现金付款不再作为付款月新费用；逐单未分配不伪造已付，保留原预估及未核差额。'),
     node('finance.unified_inventory_bridge','库存公式接入订单成本','finance','原领用ID/明确覆盖组件/库存公式结果','services/unified_finance_inventory_bridge.py','def bind_inventory_actuals','精确凭据覆盖后才替换预估；原有人工实账只核对不重加。'),
     node('finance.unified_period','原件月核对与正式关账','finance','账户月控制合计/原报/重述/版本','services/unified_finance_period_control.py','def record_account_controls','原件逐笔和控制总额全部核实才关账；重述保留原报告且不改旧账。'),
     node('finance.unified_cases','异常逐项处理进度','finance','原问题锚点/重查/处理结果/关联凭据','services/unified_finance_cases.py','','源记录消失不自动结案；只按本问题和直接关联事实重新核对。'),
@@ -604,6 +605,8 @@ NODES += [
     node('finance.unified_checkpoint','分表耐久检查点','sync','逐表所有权/pending/原子清单','services/unified_finance_checkpoint.py','','写前意图必须落盘；崩溃后先按原记录回读，不重复创建。'),
 ]
 EDGES += [
+    edge('finance.unified_settlement_evidence','finance.unified_source','已有费用核销与真实账单替换预估','精确流水引用或同付款方同账期分次合计与既有结算额相等','不靠金额接近猜订单；未配部分保留，旧业务表不写入','services/unified_finance_source.py','def record_settlement_clearing'),
+    edge('finance.unified_settlement_evidence','finance.unified_engine','已付但逐单分配待核','现金已记录且未新增同额费用','未付合计与预计资金暂不出最终数；不能把已付钱再扣一次','services/unified_finance_engine.py','def calculate',kind='protect'),
     edge('finance.unified_source','finance.unified_inventory','真实库存与采购原件','仓库/物料/规格/单位明确','支付不等于领用；不得凭SKU近似字符串认定库存批次','services/unified_finance_inventory.py'),
     edge('finance.unified_inventory','finance.unified_inventory_bridge','整数分分摊进入飞书公式','相同领用与组件覆盖有据','退回追原领用，缺剩余分位不按零覆盖','services/unified_finance_inventory_bridge.py'),
     edge('finance.unified_inventory_bridge','finance.unified_formula','实际成本进入统一利润','批次与依赖ID一致','尚未覆盖的预估继续保留','services/unified_finance_formulas.py'),

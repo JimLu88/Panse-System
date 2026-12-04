@@ -1,0 +1,221 @@
+"""Pure evidence indexes for accrual costs and their cash settlements.
+
+A supplier payment is not a second expense. Its batch identity can be proven
+before every order/credit allocation is known; keep that allocation open rather
+than manufacture an expense in the payment month.
+"""
+import re
+from collections import defaultdict
+
+from app.services.unified_finance_pricing import money_cents, iso_day
+
+
+def cents(value):
+    try:
+        return money_cents(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def service_bills(tables, cutoff):
+    """Only original detail with an exact order identity; totals never qualify."""
+    result = defaultdict(list)
+    for table, field, amount, category, day in (
+        ('packing_bills', 'matched_order_no', 'packing_fee', 'packing', 'row_date'),
+        ('logistics_bills', 'order_no', 'freight_amount', 'logistics', 'bill_date'),
+        ('wanshifu_orders', 'matched_order_no', 'net_amount', 'install', 'finished_time'),
+    ):
+        for row in tables.get(table, []):
+            oid = str(row.get(field) or '')
+            value = cents(row.get(amount))
+            observed = iso_day(row.get(day))
+            if not oid or value is None or value < 0 or row.get('excluded'):
+                continue
+            if observed and observed > cutoff:
+                continue
+            if table == 'logistics_bills' and row.get('row_type') not in (None, '', 'detail', 'line'):
+                continue
+            if table == 'wanshifu_orders' and row.get('status') not in ('交易成功', '已完成'):
+                continue
+            # A zero placeholder is not proof that a service was free.
+            if value == 0:
+                continue
+            result[(oid, category)].append((value, f'{table}:{row["id"]}'))
+    return result
+
+
+def verified_service_actual(index, oid, category, actual):
+    rows = index.get((oid, category), [])
+    if actual is None or not rows or sum(v for v, _ in rows) != actual:
+        return None
+    return {'source': 'matched_original_service_bills',
+            'source_ids': [key for _, key in rows], 'coverage': 'stored_order_actual_equals_all_matched_bills'}
+
+
+def tax_cash_evidence(tables, cash_events, components):
+    """Sales-tax payments consume the same period's retained tax provision.
+
+    This does not declare the tax bill final or replace any order cost. Other
+    taxes (stamp duty, penalties, etc.) cannot borrow a sales-tax provision.
+    """
+    flows = {f'alipay:{r["id"]}': r for r in tables.get('alipay_flows', [])}
+    pools = defaultdict(list)
+    remaining = {}
+    for c in components:
+        if c.get('category') == 'tax' and c.get('order_id'):
+            value = max(c.get('estimate_cents') or 0, c.get('conservative_cents') or 0)
+            pools[c['month']].append(c['id'])
+            remaining[c['id']] = value
+    result = {}
+    for event in sorted(cash_events, key=lambda e: (e.get('date', ''), e['id'])):
+        row = flows.get(event['id'], {})
+        text = str(row.get('remark') or '')
+        if (row.get('reconciliation_type') != 'tax' or event['amount_cents'] >= 0
+                or not any(w in text for w in ('开票税', '无票税'))
+                or any(w in text for w in ('印花', '罚', '滞纳', '所得税', '社保'))):
+            continue
+        year = int(event['date'][:4])
+        years = set(re.findall(r'(20\d{2})年', text))
+        if len(years) > 1:
+            continue
+        if years:
+            year = int(next(iter(years)))
+        quarters = re.findall(r'第?([一二三四1234])季度', text)
+        months = set(int(m) for m in re.findall(r'(?<!\d)(1[0-2]|[1-9])月', text))
+        if quarters:
+            q = set('一二三四'.find(x) + 1 if x in '一二三四' else int(x) for x in quarters)
+            if len(q) != 1 or months:
+                continue
+            start = (next(iter(q)) - 1) * 3 + 1
+            months = set(range(start, start + 3))
+        if not months or max(months) > int(event['date'][5:7]) and year == int(event['date'][:4]):
+            continue  # no guessed prior-year rollover
+        scope = [f'{year}-{m:02d}' for m in sorted(months)]
+        ids = sorted(key for month in scope for key in pools[month])
+        covered = min(-event['amount_cents'], sum(remaining[key] for key in ids))
+        if not covered:
+            continue
+        left = covered
+        for key in ids:
+            used = min(left, remaining[key]); remaining[key] -= used; left -= used
+        result[event['id']] = [{'amount_cents': covered, 'source_id': event['source_id'],
+            'category': 'tax', 'basis': 'explicit_sales_tax_period_existing_order_provision',
+            'scope_months': scope, 'component_ids': ids, 'order_allocation_confirmed': False}]
+    return result
+
+
+def settlement_cash_evidence(tables, cash_events):
+    """Return evidenced cash portions, never guessed per-order allocations.
+
+    Exact ledger transaction references work for partial and multi-payment
+    batches. Net cash need not equal gross woodworking: original batches can
+    contain material offsets, credits and prior-year liabilities.
+    """
+    events = {e['source_id']: e for e in cash_events}
+    flows = {r['id']: r for r in tables.get('alipay_flows', [])}
+    by_number = defaultdict(list)
+    for row in flows.values():
+        event = events.get(f'alipay_flows:{row["id"]}')
+        if event and event['amount_cents'] < 0 and event['kind'] != 'internal_transfer':
+            by_number[str(row.get('transaction_no') or '')].append(event)
+    factory_rows = defaultdict(list)
+    for row in tables.get('factory_orders', []):
+        if not row.get('voided_at') and row.get('payment_status') == 'paid':
+            factory_rows[row.get('settlement_payment_id')].append(row)
+    result = defaultdict(list)
+    batch_selections = []
+    for payment in tables.get('factory_settlement_payments', []):
+        if payment.get('reversed_at') or not factory_rows[payment['id']]:
+            continue
+        amount = cents(payment.get('paid_amount'))
+        if amount is None or amount <= 0:
+            continue
+        numbers = sorted(set(re.split(r'[;；,，\s]+', str(payment.get('alipay_flow_no') or ''))) - {''})
+        selected = [by_number[n][0] for n in numbers if len(by_number[n]) == 1]
+        # A reference to a bigger cash transaction proves at most the batch's
+        # recorded part. Ambiguous multi-account references do not qualify.
+        if len(selected) != len(numbers) or not selected:
+            continue
+        cash_total = -sum(e['amount_cents'] for e in selected)
+        if len(selected) > 1 and cash_total != amount:
+            continue
+        for event in selected:
+            result[event['id']].append({
+                'amount_cents': min(-event['amount_cents'], amount),
+                'source_id': f'factory_settlement_payments:{payment["id"]}',
+                'expense_month': payment.get('settlement_month'), 'category': 'wood',
+                'basis': 'existing_unreversed_paid_factory_batch_exact_cash_reference',
+                'order_allocation_confirmed': False,
+            })
+        batch_selections.append((payment, selected))
+    # Recover installments only when the complete group balances exactly to an
+    # existing batch. A month word alone never proves that money was settled.
+    explicit = set(result)
+    flow_by_event = {f'alipay:{r["id"]}': r for r in flows.values()}
+    for payment, selected in batch_selections:
+        month = str(payment.get('settlement_month') or '')
+        if not re.fullmatch(r'\d{4}-\d{2}', month):
+            continue
+        counterparties = {flow_by_event[e['id']].get('counterparty') for e in selected} - {None, ''}
+        accounts = {e['account_id'] for e in selected if e.get('account_id')}
+        if len(counterparties) != 1 or len(accounts) != 1:
+            continue
+        candidates = list(selected)
+        for event in cash_events:
+            if event['id'] in explicit or event['amount_cents'] >= 0 or event['kind'] == 'internal_transfer':
+                continue
+            row = flow_by_event.get(event['id'], {})
+            text = str(row.get('remark') or '')
+            day = event.get('date', '')
+            if (event.get('account_id') not in accounts or row.get('counterparty') not in counterparties
+                    or row.get('reconciliation_type') != 'factory_payment'
+                    or not day.startswith(month[:4]) or day[:7] < month
+                    or not re.search(r'(?<!\d)' + str(int(month[-2:])) + r'月货款', text)
+                    or any(w in text for w in ('打包', '运费', '维修', '美容', '样品', '材料'))):
+                continue
+            candidates.append(event)
+        if -sum(e['amount_cents'] for e in candidates) != cents(payment.get('paid_amount')):
+            continue
+        for event in candidates:
+            if event['id'] in explicit:
+                continue
+            result[event['id']].append({'amount_cents': -event['amount_cents'],
+                'source_id': f'factory_settlement_payments:{payment["id"]}',
+                'expense_month': month, 'category': 'wood',
+                'basis': 'same_supplier_account_explicit_month_installments_balance_to_recorded_batch',
+                'group_cash_event_ids': [e['id'] for e in candidates],
+                'order_allocation_confirmed': False})
+            explicit.add(event['id'])
+    packing_by_month = defaultdict(list)
+    for bill in tables.get('packing_bills', []):
+        value = cents(bill.get('packing_fee'))
+        if not bill.get('excluded') and value is not None and value >= 0:
+            packing_by_month[bill.get('bill_month')].append((bill, value))
+    for row in tables.get('packing_payment_allocations', []):
+        event = events.get(f'alipay_flows:{row.get("alipay_flow_id")}')
+        value = cents(row.get('amount'))
+        bills = packing_by_month[row.get('bill_month')]
+        if (not event or event['kind'] == 'internal_transfer' or value is None or value <= 0
+                or value > -event['amount_cents'] or not bills):
+            continue
+        result[event['id']].append({'amount_cents': value,
+            'source_id': f'packing_payment_allocations:{row["id"]}',
+            'expense_month': row.get('bill_month'), 'category': 'packing',
+            'basis': 'existing_packing_payment_allocation_and_original_monthly_bill',
+            'order_allocation_confirmed': False})
+    # Never allow inconsistent ledger links to consume more than the real cash.
+    cash_by_id = {e['id']: e for e in cash_events}
+    safe = {}
+    for key, rows in result.items():
+        cash = -cash_by_id[key]['amount_cents']
+        if sum(r['amount_cents'] for r in rows) <= cash:
+            safe[key] = rows
+        elif all(r['basis'] == 'existing_unreversed_paid_factory_batch_exact_cash_reference' for r in rows):
+            # Several original batches can share a net transfer while gross
+            # settlement amounts include material credits. Only cash identity
+            # is cleared; do NOT invent how much credit belongs to each order.
+            safe[key] = [{'amount_cents': cash, 'category': 'wood',
+                'source_ids': [r['source_id'] for r in rows],
+                'basis': 'shared_exact_factory_payment_reference_allocation_unresolved',
+                'recorded_batch_parts': rows, 'order_allocation_confirmed': False}]
+    return safe
