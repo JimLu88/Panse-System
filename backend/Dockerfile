@@ -28,6 +28,9 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
 
 COPY backend/pyproject.toml ./
 RUN pip install --no-cache-dir -e ".[dev]"
+# Exercise a real ASGI request before exporting an image: importing FastAPI
+# alone does not detect incompatible transitive telemetry dependencies.
+RUN python -c "from fastapi import FastAPI; from fastapi.testclient import TestClient; app = FastAPI(); app.get('/health')(lambda: {'ok': True}); response = TestClient(app).get('/health'); assert response.status_code == 200 and response.json() == {'ok': True}"
 
 COPY backend/ ./
 COPY --from=relationship-index /relationship-index.json /app/app/assets/business_relationship_index.json

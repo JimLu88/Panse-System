@@ -5,6 +5,8 @@ description = "Panse ERP backend — FastAPI + SQLAlchemy 2 + Alembic"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",
+    # FastAPI telemetry uses the pre-1.46 positional get_logger contract.
+    "opentelemetry-api==1.45.3",
     "uvicorn[standard]>=0.27",
     "sqlalchemy>=2.0.25",
     "alembic>=1.13",
