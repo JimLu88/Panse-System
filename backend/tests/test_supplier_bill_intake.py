@@ -288,3 +288,10 @@ def test_refund_explanation_is_bound_to_current_evidence(db_session):
     assert not svc.detail(db,b)['possible_refunds']
     refund.amount=Decimal(25);db.flush()
     assert len(svc.detail(db,b)['possible_refunds'])==1
+
+
+def test_colleague_contract_does_not_depend_on_unexposed_docs(client):
+    value=client.get('/api/supplier-bills/contract').json()
+    assert '/docs' not in value['instructions']
+    assert value['api']['data_schema']['properties']['expense_from']
+    assert 'returns 202' in value['api']['recognize']

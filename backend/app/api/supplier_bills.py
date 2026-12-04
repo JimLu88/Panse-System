@@ -99,12 +99,22 @@ CONTRACT = '''本窗口负责畔色 ERP 供应商账单预处理，不依赖任�
 4. 先自动核对支付宝付款，核对实际收款方、交易流水号、金额、付款月份及已有订单归属；支持分次/合并付款。金额一样不代表同一笔。
 5. 只有页面“需要补充”的问题才问同事。未付款据实填写，不编造交易；识别不清的字段保留为空。
 6. 保存到同一份 ERP 档案并刷新核实；原图、识别原文、人工修订、付款对应及历史均保留。保存只是预处理，不新增成本、不改旧账。
-接口见 ERP /docs 的 supplier-bills 分组：使用当前已授权登录；GET /api/supplier-bills/{id} 读取问题，PUT 同路径携带 expected_revision 和 data 保存；POST /{id}/auto-match 自动核对；PUT /{id}/payments 确认付款分配。409 时先刷新，不能覆盖同事的新修改。'''
+请先打开 ERP 的“财务 → 供应商账单预处理”，使用同事自己的已授权登录。优先直接操作这个页面；不需要联系05，也不需要把资料再搬到其他聊天。'''
 
 
 @router.get('/contract')
 def contract(user: User = Depends(operator)):
-    return {'instructions': CONTRACT}
+    return {'instructions': CONTRACT, 'api': {
+        'prefix': '/api/supplier-bills', 'authorization': 'existing authorized ERP login',
+        'read': 'GET /{id}', 'save': 'PUT /{id}: {expected_revision, data}',
+        'upload': 'POST /{id}/attachments?expected_revision=N: multipart file',
+        'recognize': 'POST /{id}/attachments/{attachment_id}/recognize: {expected_revision}; returns 202, then GET /{id}',
+        'apply_recognition': 'POST /{id}/attachments/{attachment_id}/apply-recognition: {expected_revision}',
+        'match': 'POST /{id}/auto-match: {expected_revision}',
+        'payments': 'PUT /{id}/payments: {expected_revision, allocations:[{flow_id,amount}], basis}',
+        'conflict': '409: refresh original archive; do not overwrite or create a duplicate',
+        'data_schema': BillData.model_json_schema(),
+    }}
 
 
 @router.get('/suppliers')

@@ -201,7 +201,7 @@
     "backend/app/models/supplier_bill.py": "d37d075388aa840b314aebfcb378826a3602f79b7a7e704358eba4594191ee78",
     "backend/app/services/supplier_bill_intake.py": "1f9101d303bbbc89059f9fe118ffeabafc859fefcd3b33732bd78574cbdfd884",
     "backend/app/services/supplier_bill_ocr.py": "3d84e8d8de436cff5a0b01f522b6dcd8336bf56a6b978eba102191e0fa8bd28b",
-    "backend/app/api/supplier_bills.py": "4b3d29f378fbf657787aefb3801f7f8a579109206581bc6691a54055a4f97a07"
+    "backend/app/api/supplier_bills.py": "cd3b07a8a72153448526a04a18744932cd8de15a3de30c38683e90b678dc512b"
   },
   "scoped_review_20261116": {
     "paths": [
