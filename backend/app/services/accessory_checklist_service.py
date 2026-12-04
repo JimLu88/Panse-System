@@ -109,6 +109,10 @@ def bom_match_status(db: Session, order_id: int) -> dict:
     order = db.get(Order, order_id)
     if not order:
         raise ValueError(f"order {order_id} not found")
+    from app.services.purchase_cost_link_service import purchased_product
+    if purchased_product(db, order):
+        return {"status": "matched", "match_type": "purchased_finished_goods",
+                "message": "外购成品，无需配件 BOM；整件采购成本在采购关联中核对。", "retained_item_ids": []}
     rows, mode = _resolve_bom_for_order(db, order)
     codes = {r[0].material_code for r in rows}
     retained = [it.id for it in get_checklist(db, order_id)
@@ -450,6 +454,7 @@ def by_component(db: Session, product: Optional[str] = None) -> list[dict]:
         g["items"].append({
             "id": it.id, "order_id": it.order_id, "order_no": it.order_no,
             "qty_required": _fmt_qty(qty), "status": it.status, "purchase_no": it.purchase_no,
+            "part_purchase_id": it.part_purchase_id,
             "tracking_no": it.tracking_no, "self_delivered": it.self_delivered,
             "product_name": _disp_name(o) if o else None,
             # SKU 名通常含尺寸(如"1.2米洞石款窄柜"), 展开后让用户看到每单具体尺寸 (用户拍板 2026-06-17)
@@ -471,7 +476,7 @@ def by_component(db: Session, product: Optional[str] = None) -> list[dict]:
 
 def bulk_update(db: Session, item_ids: list[int], *, status: Optional[str] = None,
                 purchase_no: Optional[str] = None, tracking_no: Optional[str] = None,
-                self_delivered: Optional[bool] = None) -> int:
+                self_delivered: Optional[bool] = None, actor: str = 'operator') -> int:
     """批量更新配件行 (聚合采购视图里勾选若干单一起标 已购买/已到货/自送/填单号)。返回更新数。"""
     if not item_ids:
         return 0
@@ -483,6 +488,12 @@ def bulk_update(db: Session, item_ids: list[int], *, status: Optional[str] = Non
             it.status = status
         if purchase_no is not None:
             it.purchase_no = purchase_no or None
+            from app.models.order import PartPurchase
+            from app.services.purchase_cost_link_service import bind
+            purchase = db.scalar(select(PartPurchase).where(
+                PartPurchase.purchase_no == purchase_no.strip(), PartPurchase.material_code == it.material_code))
+            if purchase is not None or it.part_purchase_id is not None:
+                bind(db, order_id=it.order_id, purchase_id=purchase.id if purchase else None, item=it, actor=actor)
         if tracking_no is not None:
             it.tracking_no = tracking_no or None
         if self_delivered is not None:
@@ -546,6 +557,9 @@ def get_checklist(db: Session, order_id: int) -> list[OrderAccessoryItem]:
     )
 
 
+_UNSET_PURCHASE = object()
+
+
 def update_item(
     db: Session,
     item_id: int,
@@ -555,7 +569,8 @@ def update_item(
     carrier_code: Optional[str] = None,
     carrier_name: Optional[str] = None,
     remark: Optional[str] = None,
-    part_purchase_id: Optional[int] = None,
+    part_purchase_id=_UNSET_PURCHASE,
+    actor: str = 'operator',
 ) -> OrderAccessoryItem:
     item = db.get(OrderAccessoryItem, item_id)
     if not item:
@@ -576,8 +591,9 @@ def update_item(
         item.carrier_name = carrier_name or None
     if remark is not None:
         item.remark = remark or None
-    if part_purchase_id is not None:
-        item.part_purchase_id = part_purchase_id
+    if part_purchase_id is not _UNSET_PURCHASE:
+        from app.services.purchase_cost_link_service import bind
+        bind(db, order_id=item.order_id, purchase_id=part_purchase_id, item=item, actor=actor)
 
     db.commit()
     db.refresh(item)

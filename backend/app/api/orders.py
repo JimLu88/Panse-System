@@ -37,7 +37,7 @@ from app.services import (
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
 
-from app.dependencies import require_role
+from app.dependencies import require_role, get_current_user
 from app.models.auth import User
 
 
@@ -1366,6 +1366,7 @@ class AccessoryItemOut(BaseModel):
     alert_level: Optional[str]
     alert_reason: Optional[str]
     remark: Optional[str]
+    part_purchase_id: Optional[int] = None
 
     @classmethod
     def from_model(cls, m) -> "AccessoryItemOut":
@@ -1379,6 +1380,7 @@ class AccessoryItemOut(BaseModel):
             tracking_updated_at=m.tracking_updated_at.isoformat() if m.tracking_updated_at else None,
             tracking_events=m.tracking_events,
             alert_level=m.alert_level, alert_reason=m.alert_reason, remark=m.remark,
+            part_purchase_id=m.part_purchase_id,
         )
 
 
@@ -1427,19 +1429,55 @@ class AccessoryItemUpdate(BaseModel):
 
 
 @router.patch("/accessories/{item_id}", response_model=AccessoryItemOut)
-def update_accessory(item_id: int, payload: AccessoryItemUpdate, db: Session = Depends(get_db)):
+def update_accessory(item_id: int, payload: AccessoryItemUpdate, db: Session = Depends(get_db),
+                     user=Depends(get_current_user)):
     """更新配件行 (状态/快递单号/承运商/备注)。填快递单号会自动升级为运输中。"""
     from app.services import accessory_checklist_service
+    if 'part_purchase_id' in payload.model_fields_set and user.role not in ('admin','operator'):
+        raise HTTPException(403, '采购成本关联需要管理员或操作员')
     try:
-        item = accessory_checklist_service.update_item(
-            db, item_id,
-            status=payload.status, tracking_no=payload.tracking_no,
-            carrier_code=payload.carrier_code, carrier_name=payload.carrier_name,
-            remark=payload.remark, part_purchase_id=payload.part_purchase_id,
-        )
+        item = accessory_checklist_service.update_item(db, item_id,
+            **payload.model_dump(exclude_unset=True), actor=user.username)
     except ValueError as e:
-        raise HTTPException(404, str(e)) from e
+        db.rollback()
+        raise HTTPException(422, str(e)) from e
     return AccessoryItemOut.from_model(item)
+
+
+@router.get('/{order_id}/purchase-cost-evidence')
+def purchase_cost_evidence(order_id: int, db: Session = Depends(get_db),
+                           user=Depends(require_role('admin', 'operator'))):
+    from app.services.purchase_cost_link_service import order_cost_evidence
+    order = db.get(Order,order_id)
+    if not order:
+        raise HTTPException(404, '订单不存在')
+    result = order_cost_evidence(db,order)
+    from app.services.order_financials import physical_cost_breakdown
+    breakdown = physical_cost_breakdown(order,db)
+    applied = breakdown.get('purchase_cost_evidence', {})
+    result['application'] = applied.get('application')
+    result['applied_delta'] = applied.get('applied_delta', '0.00')
+    result['applied_link_keys'] = applied.get('applied_link_keys', [])
+    result['physical_cost'] = str(breakdown['final'])
+    return result
+
+
+class FinishedPurchaseLink(BaseModel):
+    purchase_id: Optional[int] = None
+    qty: _Decimal = _Decimal('1')
+
+
+@router.put('/{order_id}/finished-purchase-link')
+def finished_purchase_link(order_id: int, body: FinishedPurchaseLink, db: Session = Depends(get_db),
+                           user=Depends(require_role('admin', 'operator'))):
+    from app.services.purchase_cost_link_service import bind, order_cost_evidence
+    try:
+        bind(db,order_id=order_id,purchase_id=body.purchase_id,qty=body.qty,actor=user.username)
+        db.commit()
+        return order_cost_evidence(db,db.get(Order,order_id))
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(422,str(e)) from e
 
 
 @router.post("/accessories/{item_id}/refresh-tracking", response_model=AccessoryItemOut)
@@ -1486,13 +1524,20 @@ class AccessoryBulkUpdate(BaseModel):
 
 
 @router.post("/accessories/bulk-update")
-def accessories_bulk_update(payload: AccessoryBulkUpdate, db: Session = Depends(get_db)):
+def accessories_bulk_update(payload: AccessoryBulkUpdate, db: Session = Depends(get_db),
+                            user=Depends(get_current_user)):
     """聚合采购视图里批量标记: 已购买(填采购单号) / 已到货 / 自送 / 物流号。"""
     from app.services import accessory_checklist_service
-    n = accessory_checklist_service.bulk_update(
-        db, payload.item_ids, status=payload.status, purchase_no=payload.purchase_no,
-        tracking_no=payload.tracking_no, self_delivered=payload.self_delivered,
-    )
+    if payload.purchase_no is not None and user.role not in ('admin','operator'):
+        raise HTTPException(403,'采购关联需要管理员或操作员')
+    try:
+        n = accessory_checklist_service.bulk_update(
+            db, payload.item_ids, status=payload.status, purchase_no=payload.purchase_no,
+            tracking_no=payload.tracking_no, self_delivered=payload.self_delivered, actor=user.username,
+        )
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(422,str(e)) from e
     return {"updated": n}
 
 

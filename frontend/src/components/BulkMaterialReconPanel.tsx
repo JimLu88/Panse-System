@@ -140,7 +140,8 @@ function periodColumns(onExport: (period: string, fmt: 'print' | 'xlsx') => void
   return [
     { title: '周期(发货)', dataIndex: 'period', width: 96 },
     { title: '历史平均', dataIndex: 'historical_avg', width: 96, align: 'right' as const, render: yuan },
-    { title: '预估', dataIndex: 'standard_consume', width: 100, align: 'right' as const, render: yuan },
+    { title: '预估', dataIndex: 'standard_consume', width: 100, align: 'right' as const,
+      render: (v: number | null, r: BulkMaterialPeriod) => r.missing_price_orders ? `待补单价（${r.missing_price_orders}单）` : yuan(v) },
     {
       title: isMonthly ? '实际(工厂月结)' : '实际(采购)', dataIndex: 'actual', width: 116, align: 'right' as const,
       render: (v: number | null) => v == null
@@ -235,7 +236,7 @@ export default function BulkMaterialReconPanel() {
           <Tag color={m.settle_mode === '零星' ? 'gold' : 'blue'}>{m.settle_mode || '月结'}</Tag>
           <b style={{ fontSize: 14 }}>{m.name}</b>
           <Typography.Text type="secondary">预估 {yuan(m.total_standard)} · 实际 {yuan(actual)}</Typography.Text>
-          {actual > 0 && (
+          {actual > 0 && m.total_variance != null && (
             <span style={{ color: varColor(m.total_variance), fontWeight: 700 }}>
               差异 {m.total_variance > 0 ? '+' : ''}{yuan(m.total_variance)}
               {m.total_variance_pct != null && `（${m.total_variance_pct > 0 ? '+' : ''}${m.total_variance_pct.toFixed(1)}%）`}
@@ -293,6 +294,12 @@ export default function BulkMaterialReconPanel() {
             {activeKeys.length === cats.length ? '全部收起' : '全部展开'}
           </Button>)}
       </Space>
+
+      {!!data?.pending_bom_orders?.length && <Collapse items={[{ key: 'pending-bom',
+        label: `${data.pending_bom_orders.length} 单缺明确配件清单，未套用其他规格（展开核对）`,
+        children: <Table size="small" rowKey="order_id" dataSource={data.pending_bom_orders} pagination={{ pageSize: 10 }}
+          columns={[{ title: '订单号', dataIndex: 'order_no' }, { title: '原因', dataIndex: 'reason' }]} />,
+      }]} />}
 
       {cats.length > 0 ? (
         <Collapse items={collapseItems} activeKey={activeKeys}

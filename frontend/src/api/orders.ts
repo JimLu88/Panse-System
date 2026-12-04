@@ -60,6 +60,7 @@ export const fetchAccessorySummary = () =>
 
 // 按配件聚合采购视图: 每种配件全局还缺多少 + 涉及哪些订单
 export interface ComponentItem {
+  part_purchase_id?: number | null;
   id: number; order_id: number; order_no: string; qty_required: string;
   status: string; purchase_no: string | null; tracking_no: string | null; self_delivered: boolean;
   product_name?: string | null; customer_name?: string | null; customer_address?: string | null;
@@ -356,6 +357,7 @@ export interface ExtraAccessory {
 
 // 订单配件清单行 (BOM 自动 + 客户备注新增, 含物流追踪)
 export interface AccessoryItem {
+  part_purchase_id: number | null;
   id: number;
   order_id: number;
   order_no: string;
@@ -390,7 +392,7 @@ export const regenerateAccessories = (orderId: number) =>
 
 export const updateAccessory = (
   itemId: number,
-  patch: Partial<Pick<AccessoryItem, 'status' | 'tracking_no' | 'carrier_code' | 'carrier_name' | 'remark'>>,
+  patch: Partial<Pick<AccessoryItem, 'status' | 'tracking_no' | 'carrier_code' | 'carrier_name' | 'remark' | 'part_purchase_id'>>,
 ) => api.patch<AccessoryItem>(`/api/orders/accessories/${itemId}`, patch).then((r) => r.data);
 
 export const refreshAccessoryTracking = (itemId: number) =>

@@ -238,7 +238,7 @@ def returned_expenses(o: Order) -> dict:
     return {"packing": packing, "freight": freight, "install": install}
 
 
-def physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=True) -> dict:
+def _legacy_physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=True) -> dict:
     """物理产品成本(商品成本)的加法拆解 + 封顶 —— 供逐单核对导出逐项公式回推。physical_cost() 复用本函数。
 
     返回:
@@ -598,6 +598,43 @@ def _has_bigger_main_order(db, o: Order) -> bool:
     return row is not None
 
 
+def physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=True) -> dict:
+    result = _legacy_physical_cost_breakdown(o, db, allow_regular_size=allow_regular_size)
+    session = db if db is not None else object_session(o) if isinstance(o, Order) else None
+    if session is None or not getattr(o, 'id', None):
+        return result
+    from app.services.purchase_cost_link_service import has_active_link
+    if not has_active_link(session, o.id):
+        return result
+    from app.services.purchase_cost_link_service import order_cost_evidence
+    evidence = order_cost_evidence(session, o)
+    result['purchase_cost_evidence'] = evidence
+    from app.services.sku_utils import is_custom_sku_code
+    eligible = (result.get('cap_mode') in ('none', '实配件分项')
+                and not o.is_custom and not o.is_refill and not is_custom_sku_code(o.sku_code, o.product_code)
+                and not _d(o.refund_amount) and o.status not in ('cancelled', 'pending_payment')
+                and not getattr(o, 'parts_override', None))
+    entries = [e for e in evidence['entries'] if e['status'] == 'verified']
+    # Keep the pre-existing verified rock replacement; never apply it a second time.
+    if result.get('parts_evidence'):
+        entries = [e for e in entries if e['component'] != 'rock_slab']
+    if not eligible:
+        evidence['application'] = '待核：当前订单按特殊成本规则计算，保留原口径'
+        return result
+    delta = sum((_d(e['allocated_amount'])-_d(e['replaced_estimate']) for e in entries), Decimal(0))
+    if _d(result['estimate_part']) + delta < 0 or _d(result['final']) + delta < 0:
+        evidence['application'] = '待核：替换金额超过当前可拆成本'
+        return result
+    result['estimate_part'] += delta
+    result['precap_total'] += delta
+    result['final'] += delta
+    evidence['applied_delta'] = str(delta)
+    evidence['applied_link_keys'] = [e['link_key'] for e in entries]
+    if entries:
+        result['cap_label'] += '；已核实采购替换对应估算（其余仍按原口径）'
+    return result
+
+
 def physical_cost(o: Order, db=None, *, allow_regular_size=True) -> Decimal:
     """物理产品成本 = 工厂实报成本优先, 否则系统推算 (含木作/打包/外采配件)。
 
@@ -731,6 +768,13 @@ def factory_cost_view(o: Order, db=None, *, breakdown=None) -> dict:
     if not split_ok:
         freight = install = Decimal(0)
     product = final - freight - install
+    purchase_evidence = b.get('purchase_cost_evidence') or {}
+    applied_keys = set(purchase_evidence.get('applied_link_keys', []))
+    applied = [e for e in purchase_evidence.get('entries', []) if e['link_key'] in applied_keys]
+    parts_delta = sum((_d(e['allocated_amount'])-_d(e['replaced_estimate'])
+                       for e in applied if e['kind']=='accessory'), Decimal(0))
+    finished_delta = sum((_d(e['allocated_amount'])-_d(e['replaced_estimate'])
+                          for e in applied if e['kind']=='finished_goods'), Decimal(0))
     wood, packing = _d(b['factory_wood']), _d(b['packing'])
     parts = product - wood - packing
     unallocated = Decimal(0)
@@ -738,7 +782,9 @@ def factory_cost_view(o: Order, db=None, *, breakdown=None) -> dict:
     if additive and wood == 0 and o.actual_cost is None and b['cap_mode'] == 'none':
         # A whole-product estimate is not a giant accessory bill. Decompose only
         # when the saved per-order wood/parts components actually reconcile.
-        w, p = _d(o.wood_cost_est), _d(o.est_parts)
+        w, p = _d(o.wood_cost_est) + finished_delta, _d(o.est_parts) + parts_delta
+        if any(e['kind']=='finished_goods' for e in applied):
+            w = sum((_d(e['allocated_amount']) for e in applied if e['kind']=='finished_goods'), Decimal(0))
         if w + p + packing == product:
             wood, parts = w, p
         else:
@@ -747,13 +793,14 @@ def factory_cost_view(o: Order, db=None, *, breakdown=None) -> dict:
         wood = parts = packing = Decimal(0)
         unallocated = product
     evidence = b.get('parts_evidence')
-    estimated = bool(unallocated or (wood and o.actual_cost is None)
+    verified_parts = sum((_d(e['replaced_estimate']) for e in applied if e['kind']=='accessory'), Decimal(0))
+    estimated = bool(unallocated or (wood and o.actual_cost is None and not any(e['kind']=='finished_goods' for e in applied))
                      or (packing and o.actual_packing is None)
-                     or (parts and (not evidence or evidence['remaining_estimate'] > 0)))
+                     or (parts and (not evidence or evidence['remaining_estimate'] > 0) and verified_parts < _d(o.est_parts)))
     return {'product': product, 'wood': wood, 'parts': parts, 'packing': packing,
             'unallocated': unallocated, 'freight_embedded': freight,
             'install_embedded': install, 'estimated': estimated,
-            'parts_evidence': evidence}
+            'parts_evidence': evidence, 'purchase_cost_evidence': purchase_evidence}
 
 
 def net_profit(o: Order, coef: dict, as_avg: Decimal = Decimal("0"),

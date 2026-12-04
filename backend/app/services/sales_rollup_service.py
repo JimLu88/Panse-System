@@ -31,11 +31,19 @@ def _source_fingerprints(db, days):
     from app.services.order_purchase_facts import purchase_line_groups
     children.update(purchase_line_groups(db, orders))
     facts = {day: [] for day in days}
+    from app.services.purchase_cost_link_service import has_active_link
     for order in orders:
         facts[order.order_date].append([
             {c.key: getattr(order,c.key) for c in Order.__table__.columns},
             [{c.key:getattr(line,c.key) for c in OrderDetail.__table__.columns}
              for line in sorted(children[order.order_no], key=lambda x:x.id)]])
+        if has_active_link(db, order.id):
+            # A purchase can change the computed cost without mutating Order.
+            # Reject the old cache and use live calculation; never rewrite history here.
+            breakdown = ofin.physical_cost_breakdown(order, db)
+            facts[order.order_date][-1].append({
+                'purchase_cost_evidence': breakdown.get('purchase_cost_evidence'),
+                'physical_cost': str(breakdown['final'])})
     return {day: hashlib.sha256(json.dumps([_SOURCE_VERSION, rows],sort_keys=True,
                          default=str).encode()).hexdigest() for day,rows in facts.items()}
 

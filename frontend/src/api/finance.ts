@@ -594,7 +594,8 @@ export const purchaseFileImageUrl = (fileId: number) =>
 export interface BulkMaterialPeriod {
   period: string;                  // YYYY-MM (按发货日期)
   historical_avg: number;          // 历史平均 (过去已对账月每单实际均值×本月单数; 无历史=预估)
-  standard_consume: number;        // 预估 (Σ 发货单 BOM 里该分类外采配件 price×qty)
+  standard_consume: number | null; // 缺单价时待核，不当作0
+  missing_price_orders?: number;
   factory_actual: number | null;   // 月结类实际 (工厂月度对账总额; 没录入=null)
   has_factory_actual: boolean;
   actual_purchase?: number | null;  // 零星类实际 (Σ真实采购单 PartPurchase, 按分类×采购月)
@@ -611,14 +612,15 @@ export interface BulkMaterial {       // 现在 key/name = 配件分类(category
   name: string;
   settle_mode?: '月结' | '零星';     // 月结(五金/电力轨道/岩板) | 零星(其余, 实际从采购单)
   periods: BulkMaterialPeriod[];
-  total_standard: number;
+  total_standard: number | null;
   total_factory_actual: number;
   total_actual_purchase?: number;
   total_actual?: number;
-  total_variance: number;
+  total_variance: number | null;
   total_variance_pct: number | null;
 }
 export interface BulkMaterialRecon {
+  pending_bom_orders?: { order_id: number; order_no: string; reason: string }[];
   granularity: string;
   ship_date_basis: boolean;
   category_driven?: boolean;

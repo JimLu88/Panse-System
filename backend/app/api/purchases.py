@@ -29,6 +29,16 @@ router = APIRouter(prefix="/api/purchases", tags=["purchases"])
 _MAX_UPLOAD = 15 * 1024 * 1024   # 15 MB
 
 
+@router.get('/cost-link-candidates')
+def cost_link_candidates(material_code: str, db: Session = Depends(get_db),
+                         user: User = Depends(require_role('admin','operator'))):
+    from app.services.purchase_cost_link_service import aliases
+    rows = list(db.scalars(select(PartPurchase).where(PartPurchase.material_code.in_(aliases(material_code)))
+                          .order_by(PartPurchase.id.desc()).limit(100)))
+    return [{'id':p.id,'purchase_no':p.purchase_no,'material_name':p.material_name,'qty':p.qty,
+             'amount':p.amount,'payment_status':p.payment_status,'source_file_id':p.source_file_id} for p in rows]
+
+
 class PurchaseLineOut(BaseModel):
     item_name: str
     spec: str

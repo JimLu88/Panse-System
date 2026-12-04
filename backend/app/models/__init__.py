@@ -1,4 +1,5 @@
 from app.models.base import Base
+from app.models.purchase_cost_link import PurchaseCostLink, PurchaseCostSource, PurchaseCostEvent, PurchasedProduct
 from app.models.gallery_annotation import GalleryAnnotation
 from app.models.fulfillment_intake import FulfillmentIntake
 from app.models.factory_forward import FactoryForward

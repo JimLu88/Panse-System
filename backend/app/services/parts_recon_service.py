@@ -82,10 +82,11 @@ def _looks_non_part(p: PartPurchase) -> bool:
 
 
 def _purchase_amount(p: PartPurchase) -> Optional[Decimal]:
-    if p.total_amount is not None:
-        return _d(p.total_amount)
+    # OCR repeats the invoice total on every line. Only the line amount is allocatable.
     if p.amount is not None:
         return _d(p.amount)
+    if p.source_file_id is None and p.total_amount is not None:
+        return _d(p.total_amount)
     return None
 
 
@@ -176,6 +177,14 @@ def _allocate_purchases(db: Session, mat_info, bom_by_pcsku, bom_by_pc):
             PartPurchase.related_order_no != "",
         )
     ).scalars().all()
+    from app.models.purchase_cost_link import PurchaseCostLink
+    managed = set(db.scalars(select(PurchaseCostLink.purchase_id).where(PurchaseCostLink.active.is_(True))))
+    duplicate_keys = defaultdict(list)
+    for row in rows:
+        if row.alipay_flow_no or row.source_file_id:
+            key = (row.alipay_flow_no, row.source_file_id, row.material_code, row.spec, str(row.qty), str(row.amount))
+            duplicate_keys[key].append(row.id)
+    duplicate_ids = {pid for ids in duplicate_keys.values() if len(ids)>1 for pid in ids}
 
     order_objs: dict[str, Order] = {}
 
@@ -195,8 +204,33 @@ def _allocate_purchases(db: Session, mat_info, bom_by_pcsku, bom_by_pc):
     order_real: dict[str, dict] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     sporadic_cover: dict[tuple, list] = defaultdict(list)
     unmatched: list[dict] = []
+    managed_evidence = {}
 
     for p in rows:
+        if p.id in managed:
+            # Keep verified cash purchases in monthly-settlement deductions without
+            # feeding them back into legacy actual_parts (which would double count).
+            from app.services.purchase_cost_link_service import order_cost_evidence
+            if not (p.supplier and p.supplier in monthly):
+                for link in db.scalars(select(PurchaseCostLink).where(
+                        PurchaseCostLink.purchase_id == p.id, PurchaseCostLink.active.is_(True))):
+                    o = db.get(Order, link.order_id)
+                    if o.id not in managed_evidence:
+                        managed_evidence[o.id] = order_cost_evidence(db, o)
+                    entries = [e for e in managed_evidence[o.id]['entries']
+                               if e['link_key'] == link.key and e['status'] == 'verified' and e['kind'] == 'accessory']
+                    for entry in entries:
+                        cat, in_bom = _resolve_purchase_cat(p, _cons(o), mat_info)
+                        if in_bom:
+                            sporadic_cover[(o.order_no, cat)].append({
+                                'purchase_no':p.purchase_no, 'flow_no':p.alipay_flow_no,
+                                'supplier':p.supplier, 'amount':float(entry['allocated_amount']),
+                                'material_name':p.material_name, 'in_bom':True,
+                                'purchase_cost_link_key':link.key})
+            continue  # New evidence is read dynamically; never also write it into legacy actual_parts.
+        if p.id in duplicate_ids:
+            unmatched.append({"purchase_no":p.purchase_no,"reason":"同一凭据的采购明细重复，未重复归集"})
+            continue
         if _looks_non_part(p):
             continue
         amt = _purchase_amount(p)
@@ -204,11 +238,10 @@ def _allocate_purchases(db: Session, mat_info, bom_by_pcsku, bom_by_pc):
             continue
         amt = amt.quantize(_CENTS)
         valid = [(no, _order(no)) for no in _split_order_nos(p.related_order_no)]
-        valid = [(no, o) for no, o in valid if o is not None]
-        if not valid:
+        if not valid or any(o is None for _, o in valid):
             unmatched.append({"purchase_no": p.purchase_no, "related_order_no": p.related_order_no,
                               "amount": float(amt), "material_name": p.material_name,
-                              "supplier": p.supplier})
+                              "supplier": p.supplier, "reason": "订单未全部匹配，未把整笔金额分给部分订单"})
             continue
         is_monthly = bool(p.supplier and p.supplier in monthly)
         # 逐单把采购锚定到该单 BOM 的料/分类(防分类错配致双算), 并取该类用量作分摊权重
@@ -302,6 +335,10 @@ def aggregate_related_purchases(db: Session, *, apply: bool = False) -> dict:
                             "real_parts": float(sum(real.values(), Decimal("0")))})
             continue
         cons = _order_category_consumption(o, mat_info, bom_by_pcsku, bom_by_pc)
+        if not cons or any(c not in cons or cons[c].get("missing_price") for c in real):
+            skipped.append({"order_no": ono, "reason": "对应规格、配件或单价待核，未覆盖原估算",
+                            "real_parts": float(sum(real.values(), Decimal("0")))})
+            continue
         # 基线 = 该单原本的配件预估 est_parts(缺则退回 BOM 估总额)。只把"被真实采购覆盖的分类"换成真实值,
         # 其余配件仍按原预估 —— 不用 BOM 全类汇总(否则会比定价预估大很多 → 整单成本虚高)。
         base = _d(o.est_parts) if o.est_parts is not None else sum(
@@ -408,29 +445,34 @@ def _load_bom_and_materials(db: Session):
     for code, name, unit, price, cat in db.execute(
         select(Material.code, Material.name, Material.unit, Material.price, Material.category)
     ).all():
-        mat_info[code] = {"name": name, "unit": unit, "price": _d(price), "category": cat}
+        mat_info[code] = {"name": name, "unit": unit, "price": _d(price) if price is not None else None, "category": cat}
     bom_by_pcsku: dict[tuple, list] = defaultdict(list)
     bom_by_pc: dict[str, list] = defaultdict(list)
-    for pc, sc, mcode, qty, remark, mname in db.execute(
-        select(BomLine.product_code, BomLine.sku_code, BomLine.material_code,
+    for pc, sc, sku, mcode, qty, remark, mname in db.execute(
+        select(BomLine.product_code, BomLine.sku_code, BomLine.sku, BomLine.material_code,
                BomLine.qty_per_product, BomLine.remark, BomLine.material_name)
     ).all():
         rec = (mcode, _d(qty), remark, mname)
-        bom_by_pcsku[(pc, sc)].append(rec)
-        bom_by_pc[pc].append(rec)
+        if (sc or '').strip():
+            bom_by_pcsku[(pc, sc)].append(rec)
+        elif not (sku or '').strip():
+            bom_by_pc[pc].append(rec)  # Only truly product-common rows.
     return mat_info, bom_by_pcsku, bom_by_pc
 
 
 def _order_bom_lines(o: Order, bom_by_pcsku, bom_by_pc) -> list:
-    """该订单的 BOM 行(镜像 _bom_rows_for_order: 先 product_code+sku_code 精确, 再 product_code 回退)。"""
+    """Exact SKU or genuinely product-common BOM, never other named specifications."""
     pcs = _product_code_variants(o.product_code)
-    for pc in pcs:
-        if (pc, o.sku_code) in bom_by_pcsku:
-            return bom_by_pcsku[(pc, o.sku_code)]
-    for pc in pcs:
-        if pc in bom_by_pc:
-            return bom_by_pc[pc]
-    return []
+    exact = [r for pc in pcs for sc in _product_code_variants(o.sku_code)
+             for r in bom_by_pcsku.get((pc, sc), [])]
+    if exact:
+        return exact
+    if not pcs and o.sku_code:
+        candidates = [(pc, rows) for (pc, sc), rows in bom_by_pcsku.items()
+                      if sc in _product_code_variants(o.sku_code)]
+        products = {tuple(sorted(_product_code_variants(pc))) for pc, _ in candidates}
+        return [r for _, rows in candidates for r in rows] if len(products) == 1 else []
+    return [r for pc in pcs for r in bom_by_pc.get(pc, [])]
 
 
 def _order_is_custom(o: Order) -> bool:
@@ -449,7 +491,7 @@ def _order_is_estimate(o: Order, bom_by_pcsku) -> bool:
     if _order_is_custom(o):
         return True
     pcs = _product_code_variants(o.product_code)
-    return not any((pc, o.sku_code) in bom_by_pcsku for pc in pcs)
+    return not any((pc, sc) in bom_by_pcsku for pc in pcs for sc in _product_code_variants(o.sku_code))
 
 
 _SIZE_RE = re.compile(r"\d+\.\d+")   # 尺寸(小数, 如 2.05/1.75); 子型号整数(U80/T25)保留
@@ -507,22 +549,23 @@ def _order_category_consumption(o: Order, mat_info, bom_by_pcsku, bom_by_pc) -> 
         return out
     qmul = Decimal(int(o.qty or 1))
     is_custom = _order_is_custom(o)
-    # BOM 来源判定: 该 SKU 有精确 BOM 吗? 没有 → 落产品级模板(含全部尺寸变体) → 一单只用一种 → 需族合并。
+    # 无精确 SKU 时只允许真正通用的 BOM；不混入其他明确规格。
     pcs = _product_code_variants(o.product_code)
-    sku_specific = any((pc, o.sku_code) in bom_by_pcsku for pc in pcs)
-    use_family = is_custom or not sku_specific
+    sku_specific = any((pc, sc) in bom_by_pcsku for pc in pcs for sc in _product_code_variants(o.sku_code))
+    use_family = is_custom or not sku_specific  # Retain existing variant review inside the allowed BOM only.
     by_cat: dict[str, dict] = {}
     seen: set = set()                   # ① 精确去重 (mcode, size): 先合掉 BOM 重复列的相同行
     fam_pick: dict[tuple, dict] = {}    # ② 按族选中料(面积最大) + alt(被合并的其它尺寸数)
 
     def _emit(mcode, q, price, size, cat, name, info, alt=0):
-        amt = (q * price).quantize(_CENTS)
-        c = by_cat.setdefault(cat, {"amount": Decimal("0"), "materials": []})
-        c["amount"] += amt
+        amt = (q * price).quantize(_CENTS) if price is not None else None
+        c = by_cat.setdefault(cat, {"amount": Decimal("0"), "materials": [], "missing_price": False})
+        c["missing_price"] |= price is None
+        c["amount"] = None if c["missing_price"] else c["amount"] + amt
         m = {
             "material_code": mcode, "part_name": name, "category": cat,
-            "qty": float(q), "unit": info.get("unit"), "price": float(price),
-            "amount": float(amt), "size_note": size,
+            "qty": float(q), "unit": info.get("unit"), "price": float(price) if price is not None else None,
+            "amount": float(amt) if amt is not None else None, "size_note": size, "missing_price": price is None,
         }
         if alt > 0:
             m["size_uncertain"] = True
@@ -537,7 +580,7 @@ def _order_category_consumption(o: Order, mat_info, bom_by_pcsku, bom_by_pc) -> 
         name = info.get("name") or mname or mcode
         size = (remark or "").strip() or None
         q = qty * qmul
-        price = info.get("price", Decimal("0"))
+        price = info.get("price")
         dk = (mcode, "".join(size.split()) if size else "")
         if dk in seen:                  # ① BOM 里重复列的同料同尺寸行 → 只算一次
             continue
@@ -551,15 +594,16 @@ def _order_category_consumption(o: Order, mat_info, bom_by_pcsku, bom_by_pc) -> 
         prev = fam_pick.get(fk)
         if prev is None:
             fam_pick[fk] = {"mcode": mcode, "q": q, "price": price, "size": size, "cat": cat,
-                            "name": name, "info": info, "area": area, "alt": 0}
+                            "name": name, "info": info, "area": area, "alt": 0, "missing_price": price is None}
         else:
             prev["alt"] += 1
-            if (price, area) > (prev["price"], prev["area"]):
+            prev["missing_price"] |= price is None
+            if (_d(price), area) > (_d(prev["price"]), prev["area"]):
                 fam_pick[fk] = {"mcode": mcode, "q": q, "price": price, "size": size, "cat": cat,
-                                "name": name, "info": info, "area": area, "alt": prev["alt"]}
+                                "name": name, "info": info, "area": area, "alt": prev["alt"], "missing_price": prev["missing_price"]}
 
     for _fk, p in fam_pick.items():
-        _emit(p["mcode"], p["q"], p["price"], p["size"], p["cat"], p["name"], p["info"], alt=p["alt"])
+        _emit(p["mcode"], p["q"], None if p["missing_price"] else p["price"], p["size"], p["cat"], p["name"], p["info"], alt=p["alt"])
     return by_cat
 
 
@@ -591,11 +635,23 @@ def bulk_material_recon(db: Session, *, granularity: str = "month") -> dict:
     std: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     cnt: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     spor: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
+    pending = []
+    missing = defaultdict(lambda: defaultdict(int))
+    from app.models.purchase_cost_link import PurchasedProduct
+    purchased_codes = {code for p in db.scalars(select(PurchasedProduct)) for code in _product_code_variants(p.product_code)}
     for o in orders:
         ym = _ym(o.ship_date)
         if ym is None:
             continue
-        for cat, c in _order_category_consumption(o, mat_info, bom_by_pcsku, bom_by_pc).items():
+        consumption = _order_category_consumption(o, mat_info, bom_by_pcsku, bom_by_pc)
+        if not consumption and o.product_code not in purchased_codes:
+            pending.append({"order_id": o.id, "order_no": o.order_no, "reason": "缺精确或通用 BOM，未猜算"})
+        for cat, c in consumption.items():
+            if c.get("missing_price"):
+                missing[cat][ym] += 1
+                cnt[cat][ym] += 1
+                std[cat][ym] += Decimal(0)
+                continue
             cover = sporadic_cover.get((o.order_no, cat))
             # 月结类里, 该单该类已走零星采购(支付宝现付)的部分 → 从月结预估「按金额净额」扣除(防月结多付),
             # 已现付额单列 sporadic_excluded; 剩余额(该类还有别的料没现付)仍按月结计入。零星类不受影响。
@@ -658,12 +714,15 @@ def bulk_material_recon(db: Session, *, granularity: str = "month") -> dict:
             var_pct = float((var / s * 100).quantize(_CENTS)) if (var is not None and s > 0) else None
             sp = spor_p.get(ym, Decimal("0")).quantize(_CENTS)
             rows.append({
-                "period": ym, "historical_avg": float(hist), "standard_consume": float(s),
+                "period": ym, "historical_avg": float(hist),
+                "standard_consume": None if missing[cat][ym] else float(s),
+                "known_standard_subtotal": float(s), "missing_price_orders": missing[cat][ym],
                 "factory_actual": float(fact) if has_fact else None, "has_factory_actual": has_fact,
                 "actual_purchase": float(purch) if has_purch else None, "has_actual_purchase": has_purch,
                 "settle_mode": mode,
                 "actual": float(actual) if (has_actual and actual is not None) else None, "has_actual": has_actual,
-                "variance": float(var) if var is not None else None, "variance_pct": var_pct,
+                "variance": float(var) if var is not None and not missing[cat][ym] else None,
+                "variance_pct": None if missing[cat][ym] else var_pct,
                 "order_count": c,
                 # 月结类里已走零星采购、已从月结预估扣除的金额(防双算多付; 见 export 红字提示)
                 "sporadic_excluded": float(sp),
@@ -681,13 +740,15 @@ def bulk_material_recon(db: Session, *, granularity: str = "month") -> dict:
         t_var = (t_actual - t_std).quantize(_CENTS)
         out_cats.append({
             "key": cat, "name": cat, "settle_mode": mode, "periods": rows,
-            "total_standard": float(t_std),
+            "total_standard": None if any(missing[cat].values()) else float(t_std),
+            "known_standard_subtotal": float(t_std), "missing_price_orders": sum(missing[cat].values()),
             "total_factory_actual": float(t_fact), "total_actual_purchase": float(t_purch),
-            "total_actual": float(t_actual), "total_variance": float(t_var),
+            "total_actual": float(t_actual), "total_variance": None if any(missing[cat].values()) else float(t_var),
             "total_sporadic_excluded": float(t_spor),
-            "total_variance_pct": float((t_var / t_std * 100).quantize(_CENTS)) if t_std > 0 else None,
+            "total_variance_pct": float((t_var / t_std * 100).quantize(_CENTS)) if t_std > 0 and not any(missing[cat].values()) else None,
         })
-    return {"granularity": granularity, "ship_date_basis": True, "category_driven": True, "materials": out_cats}
+    return {"granularity": granularity, "ship_date_basis": True, "category_driven": True,
+            "materials": out_cats, "pending_bom_orders": pending}
 
 
 # ── C. 工厂月度对账总额 录入/查询/删除 (material_key 存「分类」) ──────────────
@@ -817,7 +878,7 @@ def export_shipped_orders(db: Session, *, year_month: Optional[str] = None,
                 continue
             parts = sorted(cons["materials"], key=lambda p: p["part_name"])
             est = cons["amount"]
-            t_est += est
+            t_est += est or Decimal(0)
             # 该单该类已走零星采购(支付宝现付) → 红字提示工厂勿计入月结(防多付); 带流水号证据。
             cover = sporadic_cover.get((o.order_no, material_key))
             out_orders.append({
@@ -829,7 +890,8 @@ def export_shipped_orders(db: Session, *, year_month: Optional[str] = None,
                 "product_name": o.product_name,
                 "product_display": _disp(o),
                 "sku": o.sku,
-                "est_parts": float(est),
+                "est_parts": float(est) if est is not None else None,
+                "missing_price": cons.get("missing_price", False),
                 "sporadic": bool(cover),
                 "sporadic_note": _sporadic_note(cover) if cover else None,
                 "is_custom": bool(getattr(o, "is_custom", False))
@@ -868,7 +930,7 @@ def export_shipped_orders(db: Session, *, year_month: Optional[str] = None,
         "material_key": material_key,
         "material_name": material_key,
         "order_count": len(out_orders),
-        "total_est_parts": float(t_est.quantize(_CENTS)),
+        "total_est_parts": None if any(o.get("missing_price") for o in out_orders) else float(t_est.quantize(_CENTS)),
         "orders": out_orders,
     }
 
@@ -934,8 +996,7 @@ def _write_grouped_sheet(ws, d: dict, *, category: bool, show_est_price: bool = 
 
     if category:
         # 顶部警示横幅: 说明「预估」行是系统按模板估的, 一单只用一种, 勿按多行计费(用户 2026-07-05)。
-        ws.append(["⚠ 「口径=预估」的行 = 定制单 / 无精确BOM单, 系统按模板估了一种款式/尺寸(取价高者); "
-                   "一单实际只用一种, 请以订单为准, 切勿按多行计费。「常规」= 该SKU精确BOM的真实用料。"]
+        ws.append(["⚠ 仅列精确规格或无规格限制的通用 BOM；不套用其他规格。缺少单价留空待核，已知金额小计不代表完整账单。"]
                   + [None] * (ncol - 1))
         br = ws.max_row
         ws.merge_cells(start_row=br, start_column=1, end_row=br, end_column=ncol)
@@ -994,6 +1055,8 @@ def _write_grouped_sheet(ws, d: dict, *, category: bool, show_est_price: bool = 
                       o.get("customer_address") or "—", prod, o.get("est_parts")], fill=zebra, prod_small=True)
         srow = [None] * ncol
         srow[0] = f"↳ {ym} 小计"
+        if any(o.get('missing_price') for o in grp):
+            srow[0] += '（仅已知金额，有缺价）'
         if show_money:
             srow[money_cols[-1] - 1] = float(sub.quantize(_CENTS))
         _row(srow, fill=_C_SUBTOTAL, bold=True, height=20)
@@ -1001,6 +1064,8 @@ def _write_grouped_sheet(ws, d: dict, *, category: bool, show_est_price: bool = 
 
     trow = [None] * ncol
     trow[0] = "总计（系统预估）" if show_money else "总计（工厂核对填写）"
+    if show_money and any(o.get('missing_price') for o in d['orders']):
+        trow[0] = '已知金额小计（有缺价，账单未核齐）'
     if show_money:
         trow[money_cols[-1] - 1] = float(grand.quantize(_CENTS))
     _row(trow, fill=_C_TOTAL, bold=True, height=26)

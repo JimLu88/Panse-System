@@ -3,6 +3,7 @@
  * 跟踪采购/物流状态, 可填快递单号并实时刷新物流轨迹。
  */
 import { useState } from 'react';
+import PurchaseCostLinks, { AccessoryPurchaseLink } from './PurchaseCostLinks';
 import {
   Alert, Button, Drawer, Input, Popconfirm, Popover, Select, Space, Table, Tag, Timeline,
   Tooltip, Typography, message,
@@ -91,6 +92,8 @@ export default function AccessoryChecklistDrawer({
     { title: '编码', dataIndex: 'material_code', width: 100, render: (v: string) => <code>{v}</code> },
     { title: '需求量', dataIndex: 'qty_required', width: 80, align: 'right' as const,
       render: (v: string, r: AccessoryItem) => `${v}${r.unit ?? ''}` },
+    { title: '关联采购', width: 260, render: (_: unknown, r: AccessoryItem) => r.is_factory_provided ? '工厂提供' :
+      <AccessoryPurchaseLink itemId={r.id} orderId={r.order_id} materialCode={r.material_code} value={r.part_purchase_id} /> },
     {
       title: '状态', dataIndex: 'status', width: 120,
       render: (v: string, r: AccessoryItem) =>
@@ -164,7 +167,7 @@ export default function AccessoryChecklistDrawer({
       title={`配件清单 · ${orderNo ?? `#${orderId}`}`}
       open={open}
       onClose={onClose}
-      width={760}
+      width={1080}
       destroyOnClose
       extra={
         <Space>
@@ -179,6 +182,7 @@ export default function AccessoryChecklistDrawer({
         </Space>
       }
     >
+      {open && orderId !== null && <PurchaseCostLinks orderId={orderId} />}
       {(bomStatus?.status === 'pending_review' || bomStatusError) && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="配件清单待核"
           description={bomStatusError ? '暂时无法核对该规格的 BOM，请稍后重试。' : bomStatus?.message} />
@@ -201,8 +205,9 @@ export default function AccessoryChecklistDrawer({
         columns={columns}
         pagination={false}
         size="small"
+        scroll={{ x: 1000 }}
         rowClassName={(r) => (r.source === '客户备注' ? 'extra-accessory-row' : '')}
-        locale={{ emptyText: '该规格尚无明确配件清单，请先核对并补齐 BOM' }}
+        locale={{ emptyText: bomStatus?.match_type === 'purchased_finished_goods' ? '外购成品，无需配件 BOM' : '该规格尚无明确配件清单，请先核对并补齐 BOM' }}
       />
       <style>{`.extra-accessory-row td { background: #fff7e6; }`}</style>
     </Drawer>

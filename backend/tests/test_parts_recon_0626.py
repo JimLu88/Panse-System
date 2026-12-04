@@ -73,8 +73,8 @@ def test_backfill_est_parts_zero_and_none(db_session):
 
 
 # ── A. 逐单采购汇总 → actual_parts ──────────────────────────────────────────
-def test_aggregate_related_purchases_dryrun_then_apply(db_session):
-    """dry-run 不落库(预览含 physical 变化); apply=True 才写 actual_parts。"""
+def test_aggregate_missing_bom_keeps_estimate_even_on_apply(db_session):
+    """没有精确配件依据时，不把采购直接叠进成本；预览和应用均待核。"""
     db = db_session
     _sku(db)
     o = Order(platform="淘宝", order_no="AGG1", product_code="PPS11111111111", sku_code="S1",
@@ -89,16 +89,15 @@ def test_aggregate_related_purchases_dryrun_then_apply(db_session):
 
     preview = prs.aggregate_related_purchases(db, apply=False)
     assert preview["applied"] is False
-    assert preview["matched_orders"] == 1
-    item = preview["items"][0]
-    assert item["order_no"] == "AGG1" and item["new_actual_parts"] == 500.0
+    assert preview["matched_orders"] == 0
+    assert preview["skipped_orders"] == 1
     db.refresh(o)
     assert o.actual_parts is None   # dry-run 未落库
 
     applied = prs.aggregate_related_purchases(db, apply=True)
-    assert applied["applied"] is True and applied["applied_count"] == 1
+    assert applied["applied"] is True and applied["applied_count"] == 0
     db.refresh(o)
-    assert o.actual_parts == Decimal("500.00")   # 已落库, 排除了「服务费」99
+    assert o.actual_parts is None
 
 # ── 定制单 BOM 模板: 同料多尺寸合并为一行 (用户 2026-06-27 洞洞板问题) ──────────
 def test_custom_order_collapses_duplicate_material(db_session):

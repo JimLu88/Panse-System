@@ -13,6 +13,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { bulkUpdateAccessories, fetchAccessoriesByComponent } from '../api/client';
 import type { ComponentGroup, ComponentItem } from '../api/client';
 import UrgentShortageGate from '../components/UrgentShortageGate';
+import { invalidatePurchaseCostQueries } from '../components/PurchaseCostLinks';
 
 // 打印样式: 隐藏导航/筛选/操作列, 表格清爽出 PDF 发采购同事 (用户要求可打印)
 const PRINT_CSS = `
@@ -94,8 +95,7 @@ export default function AccessoryPurchasePage() {
     mutationFn: bulkUpdateAccessories,
     onSuccess: (r) => {
       message.success(`已更新 ${r.updated} 项`);
-      qc.invalidateQueries({ queryKey: ['acc-by-component'] });
-      qc.invalidateQueries({ queryKey: ['orders-kanban-acc'] });
+      invalidatePurchaseCostQueries(qc);
     },
     onError: () => message.error('更新失败'),
   });
@@ -379,7 +379,9 @@ export default function AccessoryPurchasePage() {
                     { title: '编码', dataIndex: 'material_code', width: 120, render: (v: string) => <code style={{ fontSize: 12 }}>{v}</code> },
                     { title: '数量', dataIndex: 'qty_required', width: 90, align: 'right' as const, render: (v: string, r: any) => `${v}${r.unit ?? ''}` },
                     { title: '状态', dataIndex: 'status', width: 90, render: (v: string) => <Tag color={STATUS_COLOR[v] ?? 'default'}>{v}</Tag> },
-                    { title: '采购单号', dataIndex: 'purchase_no', width: 140, render: (v: string | null) => v || <span style={{ color: '#ccc' }}>—</span> },
+                    { title: '采购单号', dataIndex: 'purchase_no', width: 170, render: (v: string | null, r: any) => v ?
+                      <Space direction="vertical" size={0}>{v}<Tag color={r.part_purchase_id ? 'blue' : 'orange'}>
+                        {r.part_purchase_id ? '已关联，成本见订单核对' : '仅登记，未关联财务'}</Tag></Space> : <span style={{ color: '#ccc' }}>—</span> },
                     {
                       title: '物流号', dataIndex: 'tracking_no', width: 140,
                       render: (v: string | null, r: any) => r.self_delivered ? <Tag color="purple">自送</Tag> : (v || <span style={{ color: '#ccc' }}>—</span>),
