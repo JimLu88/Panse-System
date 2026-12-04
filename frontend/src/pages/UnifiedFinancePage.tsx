@@ -263,6 +263,14 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
     { title: '分类', dataIndex: 'category', width: 120 },
     { title: '待核销金额', align: 'right', width: 140, render: (_, row) => formatFinanceCents(row.pending_cents) },
     { title: '处理结果', dataIndex: 'treatment', width: 300 },
+  ] : table.table_key === 'calculation_11' ? [
+    { title: '费用月份', dataIndex: 'month', width: 110 },
+    { title: '订单', dataIndex: 'order_id', width: 210 },
+    { title: '采购单', dataIndex: 'purchase_no', width: 150 },
+    { title: '分配数量 / 采购数量', width: 170, render: (_, row) => `${display(row.quantity)} / ${display(row.purchase_quantity)}` },
+    ...[['原票金额','amount_cents'],['本单分摊','allocated_cents'],['替换预估','replaced_estimate_cents']].map(([title,key]) =>
+      ({ title, width: 130, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
+    { title: '处理结果', width: 280, render: (_, row) => row.status === 'applied' ? '已替换对应预估，付款已核销' : display(row.reason || '待核') },
   ] : table.table_key === 'control_07' ? [
     { title: '项目', dataIndex: 'name', width: 160 },
     { title: '计算公式', dataIndex: 'formula', width: 400 },
@@ -627,6 +635,10 @@ export default function UnifiedFinancePage() {
         </Space> },
         { key:'pending', label:'待核销款项', children:
           <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'pending'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_25')} /> },
+        { key:'purchase', label:'采购分摊', children:<Space direction="vertical" className="uf-full-width" size="middle">
+          <Text>一张采购单按实际数量分给各订单，分摊合计等于原票金额。只替换对应配件的预估，付款不再扣一次。</Text>
+          <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'purchase'} table={catalog.data?.support_tables.find(t => t.table_key === 'calculation_11')} />
+        </Space> },
         { key:'flows', label:'分类与逐笔流水', children:<Space direction="vertical" className="uf-full-width" size="middle">
         <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'flows'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_24')} onCategorySelect={setClassificationCategory} />
         <Space wrap><Text>下方明细：{classificationCategory || '全部分类'}</Text>

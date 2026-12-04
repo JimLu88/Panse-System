@@ -689,3 +689,22 @@ EDGES += [
 FLOWS += [{'id':'purchase_cost_link','name':'采购关联与成本核对','steps':[
     'purchase.cost_candidates','purchase.cost_api','purchase.cost_links','purchase.accessory_bom',
     'purchase.cost_evidence','finance.actual','finance.purchase_monthly_cover','finance.cache','finance.purchase_snapshot']}]
+
+NODES += [
+    node('finance.unified_purchase','统一财务精确采购覆盖','finance','purchase_cost_allocations / normalized.actuals / allocations',
+        'services/unified_finance_purchase_evidence.py','def apply_purchase_evidence',
+        '原票原量整数分守恒；对应配件估算范围才覆盖。已核实库存/实账不覆盖，付款仅核销；改绑解除来源指纹变化后重算。'),
+    node('finance.unified_purchase_formula','采购逐单分摊公式表','finance','calculation_11 / foundation_13',
+        'services/unified_finance_purchase_formulas.py','def install',
+        '飞书按原额原量、向下取整及最大余数分尾差；实际费用引用分摊公式，Python独立复核。'),
+]
+EDGES += [
+    edge('finance.purchase_snapshot','finance.unified_source','冻结真实采购证据','与四张采购来源表在同一只读事务',
+        '不修改订单实际字段，不把旧特例或未知分项自动认定新核销','services/unified_finance_source.py','def snapshot_from_session'),
+    edge('finance.unified_source','finance.unified_purchase','按本批事实重放采购','订单、SKU、数量、原票、付款和原估算同时一致',
+        '原估算不相符或已有实际覆盖时保留原结果并列出原因','services/unified_finance_purchase_evidence.py','def apply_purchase_evidence'),
+    edge('finance.unified_purchase','finance.unified_engine','同项实账与付款分别入表','不超原预估范围、不超支出、不重复占用',
+        '一张采购票不能整票复制给每个订单，退款订单重新核范围','services/unified_finance_engine.py','def calculate'),
+    edge('finance.unified_purchase_formula','finance.unified_formula','真实分摊公式参与费用合计','原票金额与分配数量完整，整数分守恒',
+        '不能用Python分摊结果冒充飞书计算，不与库存实际重复','services/unified_finance_inventory_bridge.py','def install_inventory_bridge'),
+]

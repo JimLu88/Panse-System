@@ -15,7 +15,7 @@ from app.services.unified_finance_catalog import get_catalog
 from app.services.unified_finance_schema import physical_specs
 
 
-FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 11)} | {
+FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 12)} | {
     'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13', 'foundation_14', 'foundation_20', 'foundation_21', 'foundation_25'}
 DIRECTORY_FIELDS = [
     {'field_name': '内容/订单', 'type': 1}, {'field_name': '分类', 'type': 1},

@@ -214,7 +214,7 @@ def test_empty_status_and_catalog_do_not_create_business_tables(workspace):
                                 'note_revision':0,'processed_note_revision':0,'catalog_revision':0}
     catalog = workspace.client.get(f'{PREFIX}/catalog', headers=workspace.headers()).json()
     assert catalog['result_table_count'] == len(catalog['tables']) == 149
-    assert len(catalog['support_tables']) == 42
+    assert len(catalog['support_tables']) == 43
     assert next(t for t in catalog['support_tables'] if t['table_key']=='control_06')['read_only']
     assert all(not x.get('feishu_url') for x in catalog['tables'])
     assert set(inspect(workspace.shadow).get_table_names()) == set(ShadowFinanceBase.metadata.tables)

@@ -9,7 +9,10 @@ def install_inventory_bridge(calc):
         calc.ensure_input_field(key,spec)
     condition=f'CONTAINTEXT({calc.ref(key,"库存领用依赖")},"|"&{calc.ref(TABLE,"原标识",True)}&"|")'
     amount=calc.filtered(TABLE,'核算成本分',key,[('批次','批次')],extra=[condition])
-    calc.formula(key,'核算实际分',f'IF({calc.ref(key,"使用库存公式")}=1,{amount},{calc.ref(key,"实际分")})')
+    previous=f'IF({calc.ref(key,"使用库存公式")}=1,{amount},{calc.ref(key,"实际分")})'
+    from app.services.unified_finance_purchase_formulas import actual_expression
+    calc.client.state.setdefault('formula_upgrade_from',{})['foundation_13:核算实际分']=digest(previous)
+    calc.formula(key,'核算实际分',f'IF({calc.ref(key,"使用采购公式")}=1,{actual_expression(calc)},{previous})')
     # Known initial v1 -> current formula migration, bound to the precise old
     # expression. A human-edited formula still fails instead of being adopted.
     old=calc.filtered(key,'实际分','calculation_01',[('批次','批次'),('覆盖编号','记录编号')])
@@ -43,6 +46,8 @@ def bind_inventory_actuals(calc,result,rows):
         expected[identity]={'核算实际分':amount}
     if found!=set(mappings):raise ValueError('inventory_actual_formula_row_missing')
     calc._unified_inventory_actual_expected={'foundation_13':expected}
+    from app.services.unified_finance_purchase_formulas import bind_actuals
+    bind_actuals(calc,result,rows)
     return rows
 
 

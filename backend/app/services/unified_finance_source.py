@@ -44,6 +44,7 @@ SOURCE_TABLES = (
     "materials", "material_price_history", "bom_lines", "products",
     "product_inventory", "part_inventory", "refill_records", "inventory_lock_ledger",
     "product_stock_movement", "imported_files", "temporary_campaign_versions", "temporary_campaign_executions",
+    "purchase_cost_links", "purchase_cost_sources", "purchase_cost_events", "purchased_products",
 )
 SOURCE_COLUMN_ALLOWLIST = {
     "temporary_campaign_versions": {"id", "kind", "series", "revision", "payload", "created_at"},
@@ -130,6 +131,8 @@ def snapshot_from_session(db) -> dict:
             query = select(*columns)
             if "id" in table.c:
                 query = query.order_by(table.c.id)
+            elif name in {'purchase_cost_links','purchase_cost_sources','purchased_products'}:
+                query = query.order_by(*table.primary_key.columns)
             tables[name] = [_jsonable(dict(row)) for row in db.execute(query).mappings()]
         setting = Base.metadata.tables.get("system_settings")
         settings = []
@@ -142,10 +145,16 @@ def snapshot_from_session(db) -> dict:
         for name, rows in capture_catalog_tables(db, status_evidence=status_evidence).items():
             tables.setdefault(name, rows)
         missing = [name for name in missing if name not in tables]
+        purchase_evidence = []
+        if tables.get('purchase_cost_links') and not set(('purchase_cost_links', 'purchase_cost_sources',
+                'purchase_cost_events', 'purchased_products')).intersection(missing):
+            from app.services.purchase_cost_link_service import snapshot_cost_evidence
+            purchase_evidence = _jsonable(snapshot_cost_evidence(db))
     observed = datetime.now(timezone.utc)
     return {"observed_at": observed.isoformat(),
             "as_of": observed.astimezone(timezone(timedelta(hours=8))).date().isoformat(), "tables": tables,
             "settings": settings, "missing_tables": missing,
+            "purchase_cost_evidence": purchase_evidence,
             "catalog_status_aggregates": status_evidence,
             "consistency": "repeatable_read_read_only" if dialect == "postgresql" else "caller_transaction",
             "version": {"source": "sqlalchemy_read_only"}}
@@ -1519,12 +1528,14 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
                             product_lineage_evidence=product_lineage_evidence if product_lineage_evidence is not None else raw.get('product_lineage_evidence'))
     normalized = normalizer.run()
     source_identity = {"tables": raw["tables"], "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
+                           "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
                            "date_evidence": normalizer.date_evidence,
                            "product_lineage_evidence":normalizer.product_lineage_evidence}
     if status_evidence:
         source_identity['catalog_status_aggregates'] = status_evidence
     fingerprint = _digest(source_identity)
     financial_fingerprint = _digest({"tables": financial_tables({name: raw["tables"].get(name) for name in SOURCE_TABLES}),
+                                     "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
                                      "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
                                      "date_evidence": normalizer.date_evidence,
                                      "product_lineage_evidence":normalizer.product_lineage_evidence})
@@ -1540,6 +1551,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
             "formula_version": FORMULA_VERSION, "observed_at": raw.get("observed_at"),
             "source_code_version": raw.get("version"), "source_mode": "session" if db is not None else "frozen",
             "tables": raw["tables"], "settings": raw["settings"], "normalized": normalized,
+            "purchase_cost_evidence": _jsonable(raw.get('purchase_cost_evidence', [])),
             "read_only": True, "business_writes": False,
             "source_counts": catalog_record_counts(raw),
             "consistency": raw.get("consistency", "frozen_files"),

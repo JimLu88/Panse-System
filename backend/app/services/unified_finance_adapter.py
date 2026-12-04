@@ -395,6 +395,10 @@ class UnifiedFinanceFeishuAdapter:
                         if key=='calculation_10' else {'名称','内容/订单','付款月份','分类组','待核金额','处理结果'})
                     visible={name for name in fields if name in desired or any(
                         name==calc.actual_formula_name(key,column) for column in desired)}
+                if key == 'calculation_11':
+                    desired={'内容/订单','月份','订单编号','采购行编号','配件分项','原票金额','本单分摊','替换预估','处理结果'}
+                    visible={name for name in fields if name in desired or any(
+                        name==calc.actual_formula_name(key,column) for column in desired)}
                 url=current_view(physical,visible,monthly=key=='calculation_04',fields=fields)
                 table=client.state['tables'][physical]
                 physical_bindings.append({'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True})

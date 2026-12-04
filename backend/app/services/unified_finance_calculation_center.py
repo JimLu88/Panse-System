@@ -9,7 +9,7 @@ from copy import deepcopy
 import re
 from app.services.unified_finance_feishu import field
 
-VERSION = 'finance-tables-20261204-v2'
+VERSION = 'finance-tables-20261204-v3'
 CATEGORY_ALIASES = {
     'wood': '木作', 'parts': '配件', 'packing': '打包', 'logistics': '物流',
     'install': '安装', 'installation': '安装', 'platform': '平台费用',
@@ -103,6 +103,7 @@ KNOWN_FLAGS = {'calculation_10': {
 DISPLAY_COLUMNS = {'原预估':'原预估分','实际费用':'实际费用分','替换预估':'替换预估分',
     '应扣费用':'应扣费用分','待核销':'待核销分','风险上限':'风险上限分'}
 FIELD_SCALES = {'calculation_10':{name:100 for name in DISPLAY_COLUMNS},'foundation_25':{'待核金额':100}}
+FIELD_SCALES['calculation_11'] = {name:100 for name in ('原票金额','本单分摊','替换预估')}
 KNOWN_FLAGS['calculation_10'].update({name:KNOWN_FLAGS['calculation_10'][source] for name,source in DISPLAY_COLUMNS.items()})
 KNOWN_FLAGS['foundation_25']={'待核金额':'金额已知'}
 

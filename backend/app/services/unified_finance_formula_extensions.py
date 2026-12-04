@@ -27,6 +27,8 @@ KNOWN_FLAGS = {
 }
 from app.services import unified_finance_calculation_center as center
 KNOWN_FLAGS.update(center.KNOWN_FLAGS)
+from app.services import unified_finance_purchase_formulas as purchase_formulas
+KNOWN_FLAGS.update(purchase_formulas.KNOWN_FLAGS)
 
 INPUT_FIELDS = {
     "foundation_14": [field("预算编号"), field("事件类型"), field("事件金额分", 2)],
@@ -61,6 +63,7 @@ def install_extension_inputs(calc):
         calc.prepare_fields(key)
     from app.services.unified_finance_price_formulas import install_price_formulas
     install_price_formulas(calc)
+    purchase_formulas.install(calc)
     center.install_inputs(calc)
     calc._extensions_inputs_ready = True
 
@@ -208,6 +211,7 @@ def build_extension_rows(calc, result, snapshot):
         row[flag] = _known(totals.get(key))
     rows["calculation_06"].append(row)
     from app.services.unified_finance_price_formulas import build_price_rows
+    rows.update(purchase_formulas.build_rows(calc, result))
     for key, price_rows in build_price_rows(calc, result, snapshot).items():
         rows.setdefault(key, []).extend(price_rows)
     from app.services.unified_finance_inventory import build_inventory_rows
@@ -258,4 +262,5 @@ def expected_extension_values(calc, result):
         for key, values in mapping.items():
             expected.setdefault(key,{}).update(values)
     expected.update(center.expected_values(calc,result))
+    expected.update(purchase_formulas.expected_values(calc))
     return expected

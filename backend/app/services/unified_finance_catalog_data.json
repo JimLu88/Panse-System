@@ -5080,6 +5080,15 @@
       "dataset": "calculation_policies",
       "read_only": true,
       "allowed_note": false
+    },
+    {
+      "table_key": "calculation_11",
+      "name": "采购逐单分摊公式",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "purchase_cost_allocations",
+      "read_only": true,
+      "allowed_note": false
     }
   ],
   "base_limits": [
@@ -5097,7 +5106,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 6,
-      "planned_total": 43
+      "planned_total": 44
     },
     {
       "base_key": "business_sources",

@@ -937,7 +937,11 @@ def calculate(snapshot: dict) -> dict:
         coverage = apply_inventory_coverage(calculation_snapshot.get("normalized", {}), inventory,
             snapshot.get("inventory_evidence"))
         calculation_snapshot["normalized"] = coverage["normalized"]
+    from app.services.unified_finance_purchase_evidence import apply_purchase_evidence
+    purchase_rows = apply_purchase_evidence(calculation_snapshot)
     result = _Calculation(calculation_snapshot).run()
+    if purchase_rows:
+        result['datasets']['purchase_cost_allocations'] = purchase_rows
     if inventory is not None:
         result["inventory"] = inventory
         result["inventory_coverage"] = coverage["coverage"]
@@ -965,7 +969,8 @@ def calculate(snapshot: dict) -> dict:
             "legacy_writes": False})
     if "account_control_evidence" in snapshot:
         _attach_account_controls(result, snapshot)
-    if inventory is not None or "account_control_evidence" in snapshot:
+    if inventory is not None or "account_control_evidence" in snapshot or purchase_rows:
+        # Bind original facts, not the derived procurement/inventory coverage.
         result["input_hash"] = digest(snapshot)
         result["can_publish"] = not any(row.get("blocking", True) for row in result["datasets"]["exceptions"])
         result["datasets"] = {key: sorted(rows, key=lambda row: str(row.get("id", "")))
