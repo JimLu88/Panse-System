@@ -1,0 +1,72 @@
+"""Observed original export shapes; no business or legacy ledger changes."""
+import hashlib
+
+import pytest
+
+from app.services.unified_finance_period_control import auto_statement_evidence
+
+
+def enterprise(summary=None):
+    return ('#支付宝账务明细查询\n'
+        '#起始日期：[2026年10月15日 00:00:00]   终止日期：[2026年10月16日 00:00:00]\n'
+        '账务流水号,业务流水号,发生时间,收入金额（+元）,支出金额（-元）,账户余额（元）,业务类型\n'
+        '1,10001,2026-10-15 09:00:00,10.00,,110.00,交易付款\n'
+        '2,10001,2026-10-15 09:01:00,,-3.00,107.00,分账\n'
+        '#账务明细列表结束\n'+(summary if summary is not None else
+        '#支出合计：1笔，共-3.00元\n#收入合计：1笔，共10.00元\n')).encode()
+
+
+def parse(body):
+    return auto_statement_evidence(body,filename='original.csv',
+        expected_sha256=hashlib.sha256(body).hexdigest(),account='企业号')
+
+
+def test_observed_enterprise_dates_signed_totals_and_literal_counts():
+    d=parse(enterprise())
+    assert d['controls']==dict(coverage_start='2026-10-15T00:00:00+08:00',
+        coverage_end='2026-10-16T00:00:00+08:00',row_count=2,income_cents=1000,expense_cents=300)
+    assert d['measured']==dict(row_count=2,income_cents=1000,expense_cents=300)
+    assert d['issues']==['missing_or_invalid_control:closing_cents','missing_or_invalid_control:opening_cents']
+    assert not d['ok']  # Neither missing balance is invented from transactions.
+    assert len(d['layout']['controls']['row_count']['cells'])==2
+
+
+@pytest.mark.parametrize('before,after,issue',[
+    ('共-3.00元','共-4.00元','original_control_mismatch:expense_cents'),
+    ('共10.00元','共11.00元','original_control_mismatch:income_cents'),
+    ('收入合计：1笔','收入合计：2笔','original_control_mismatch:row_count'),
+    ('2026年10月15日','2026年10月17日','original_coverage_conflict'),
+])
+def test_true_original_disagreements_remain_visible(before,after,issue):
+    d=parse(enterprise().replace(before.encode(),after.encode()))
+    assert issue in d['issues']
+    assert not d['ok']
+
+
+def test_missing_or_duplicate_totals_never_filled_from_rows():
+    for summary in ('#支出合计：1笔，共-3.00元\n',
+                    '#支出合计：1笔，共-3.00元\n#收入合计：1笔，共10.00元\n#收入合计：1笔，共10.00元\n'):
+        d=parse(enterprise(summary))
+        assert 'income_cents' not in d['controls']
+        assert 'row_count' not in d['controls']
+        assert 'missing_or_invalid_control:income_cents' in d['issues']
+        assert d['measured']['income_cents']==1000
+
+
+def test_personal_split_count_and_amount_keeps_refund_ambiguity():
+    body=('起始日期:[2026-07-22 00:00:00] 终止日期:[2026-07-28 22:42:27]\n'
+        '交易号,交易创建时间,类型,金额（元）,收/支\n'
+        '10001,2026-07-23 09:00:00,即时到账交易,10.00,收入\n'
+        '10002,2026-07-23 09:01:00,即时到账交易,3.00,支出\n'
+        '10002_R100,2026-07-23 09:02:00,即时到账交易,1.00,不计收支\n'
+        '10003,2026-07-23 09:03:00,即时到账交易,2.00,支出\n'
+        '共4笔记录\n已收入:1笔,10.00元\n待收入:0笔,0.00元\n'
+        '已支出:2笔,4.00元\n待支出:0笔,0.00元\n').encode()
+    d=parse(body)
+    assert d['controls']['row_count']==4
+    assert d['controls']['income_cents']==1000
+    assert d['controls']['expense_cents']==400
+    assert d['measured']==dict(row_count=3,income_cents=1000,expense_cents=500)
+    assert 'invalid_original_row:5' in d['issues']
+    assert 'original_control_mismatch:expense_cents' in d['issues']
+    assert not d['ok']

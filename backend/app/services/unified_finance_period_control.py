@@ -45,7 +45,9 @@ def _stamp(value):
     if isinstance(value, date) and not isinstance(value, datetime):
         value = datetime.combine(value, time())
     elif not isinstance(value, datetime):
-        value = datetime.fromisoformat(str(value).strip().replace('Z', '+00:00'))
+        text = str(value).strip().replace('Z', '+00:00')
+        text = re.sub(r'^(\d{4})年(\d{2})月(\d{2})日', r'\1-\2-\3', text)
+        value = datetime.fromisoformat(text)
     return value.replace(tzinfo=TZ) if value.tzinfo is None else value.astimezone(TZ)
 
 
@@ -76,6 +78,16 @@ def _cell(grid, selector):
     """1-based row/column, optional one-capture regex for a labelled cell."""
     if not isinstance(selector, dict):
         raise ValueError('missing_original_control_cell')
+    if selector.get('operation') == 'sum_counts':
+        # Add only the two literal official income/expense counts; never use
+        # parsed transaction counts to fill an absent original summary.
+        cells = selector.get('cells')
+        if not isinstance(cells, list) or len(cells) != 2:
+            raise ValueError('invalid_original_count_cells')
+        values = [Decimal(str(_cell(grid, cell))) for cell in cells]
+        if any(not v.is_finite() or v < 0 or v != v.to_integral_value() for v in values):
+            raise ValueError('invalid_source_row_count')
+        return sum(values)
     row, col = selector.get('row'), selector.get('column')
     if type(row) is not int or type(col) is not int or row < 1 or col < 1:
         raise ValueError('invalid_original_control_cell')
@@ -134,6 +146,8 @@ No control is inferred from transaction rows. Missing controls are reported.
                 value = int(n)
             else:
                 value = _cents(value)
+                if key == 'expense_cents' and layout.get('controls', {}).get(key, {}).get('magnitude'):
+                    value = abs(value)
             controls[key] = value
         except (ValueError, TypeError, InvalidOperation):
             issues.append('missing_or_invalid_control:' + key)
@@ -356,7 +370,7 @@ inserted into absent official summary cells to manufacture a successful control.
     layout={'data_start':first,'data_end':last,'columns':columns,'controls':{},'expense_column_magnitude':enterprise}
     outside=[(r+1,c+1,str(value)) for r,row in enumerate(grid) for c,value in enumerate(row)
         if r<header_index or r+1>last]
-    date_pattern=r'(20\d{2}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2})?)'
+    date_pattern=r'(20\d{2}(?:-\d{2}-\d{2}|年\d{2}月\d{2}日)(?:[ T]\d{2}:\d{2}:\d{2})?)'
     date_selectors=[]
     for r,c,value in outside:
         if not any(x in value for x in ('起始','终止','开始','结束','起止','统计时间','查询时间')):continue
@@ -384,6 +398,38 @@ inserted into absent official summary cells to manufacture a successful control.
                 if c<len(grid[r-1]) and str(grid[r-1][c]).strip():
                     candidates.append({'row':r,'column':c+1})
         if len(candidates)==1:layout['controls'][key]=candidates[0]
+    # Actual retained Alipay exports use "收入合计：5笔，共23032.21元"
+    # or two cells "已收入:5笔,100000.00元". Preserve cell provenance and
+    # reject duplicate labels instead of choosing one convenient total.
+    official_counts={}
+    for key,label in (('income_cents',r'(?:已收入|收入合计)'),
+                      ('expense_cents',r'(?:已支出|支出合计)')):
+        candidates=[]
+        counts=[]
+        prefix=r'^[#\s]*'+label+r'\s*[:：]\s*'
+        count_pattern=prefix+r'(\d+)\s*笔(?:\s*[,，]\s*共.*|\s*)$'
+        amount_pattern=prefix+r'\d+\s*笔\s*[,，]\s*共\s*([+-]?\d+(?:\.\d+)?)\s*元\s*$'
+        for r,c,value in outside:
+            if re.fullmatch(count_pattern,value):
+                counts.append({'row':r,'column':c,'pattern':count_pattern})
+            if re.fullmatch(amount_pattern,value):
+                candidates.append({'row':r,'column':c,'pattern':amount_pattern})
+            elif re.fullmatch(prefix+r'\d+\s*笔\s*',value) and c<len(grid[r-1]):
+                next_value=str(grid[r-1][c])
+                money_pattern=r'^\s*([+-]?\d+(?:\.\d+)?)\s*元\s*$'
+                if re.fullmatch(money_pattern,next_value):
+                    candidates.append({'row':r,'column':c+1,'pattern':money_pattern})
+        if len(counts)==1:official_counts[key]=counts[0]
+        if candidates:
+            if key in layout['controls'] or len(candidates)!=1:
+                layout['controls'].pop(key,None)
+            else:
+                layout['controls'][key]=candidates[0]
+                if enterprise and key=='expense_cents':
+                    layout['controls'][key]['magnitude']=True
+    if enterprise and 'row_count' not in layout['controls'] and len(official_counts)==2:
+        layout['controls']['row_count']={'operation':'sum_counts',
+            'cells':[official_counts['income_cents'],official_counts['expense_cents']]}
     # Parse converted cells, then bind the evidence to original archive bytes.
     converted=text.encode('utf-8')
     result=build_statement_evidence(converted,filename='normalized.csv',
