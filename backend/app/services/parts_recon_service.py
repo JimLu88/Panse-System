@@ -250,21 +250,9 @@ def _allocate_purchases(db: Session, mat_info, bom_by_pcsku, bom_by_pc):
             cons_o = _cons(o)
             cat, in_bom = _resolve_purchase_cat(p, cons_o, mat_info)
             per.append((o, cat, in_bom, _category_usage(cons_o.get(cat))))
-        # 分摊金额: 单单全额; 多单按用量占比(无用量→均分), 余额给用量最大的单, 保证 Σ=amt 守恒。
-        n = len(per)
-        if n == 1:
-            shares = [amt]
-        else:
-            weights = [w for (_, _, _, w) in per]
-            tot = sum(weights, Decimal("0"))
-            if tot > 0:
-                shares = [(amt * w / tot).quantize(_CENTS) for w in weights]
-                lead = max(range(n), key=lambda i: weights[i])
-            else:
-                each = (amt / n).quantize(_CENTS)
-                shares = [each] * n
-                lead = 0
-            shares[lead] += amt - sum(shares, Decimal("0"))   # 余额给主单, 守恒不漏分
+        # 保持原用量权重；整数分分摊不把尾差集中扣成负数。
+        from app.services.purchase_cost_link_service import split_amount
+        shares = split_amount(amt,[w for (_,_,_,w) in per],[o.order_no for (o,_,_,_) in per])
         for (o, cat, in_bom, _w), sh in zip(per, shares):
             if sh <= 0:
                 continue

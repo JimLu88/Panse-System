@@ -22,6 +22,7 @@ def setup(db, count=1, total='80', finished=False):
         db.add(PurchasedProduct(product_code='PPS123',basis='用户确认外购'))
     else:
         db.add(Material(code='AC-L',name='本款｜灯带',unit='条',price=D(50),category='五金'))
+        db.flush()
         db.add(BomLine(product_code='PPS123',sku_code='PPS12311',material_code='AC-L',qty_per_product=D(2)))
         db.add(PricingSkuCosts(sku_code='PPS12311',led_strip=D(100)))
     orders=[];items=[]
@@ -356,3 +357,27 @@ def test_migration_seeds_only_confirmed_purchased_chairs(db_session):
     assert set(db.scalars(select(PurchasedProduct.product_code)))=={'PPS26220071018','PPS26220081020'}
     assert not list(db.scalars(select(PurchaseCostLink)))
     assert not list(db.scalars(select(Order)))
+
+
+def test_legacy_allocation_does_not_drop_negative_remainder_and_overcharge(db_session):
+    db=db_session;orders,_,p=setup(db,count=10,total='.06')
+    p.related_order_no=' '.join(o.order_no for o in orders);db.commit()
+    mi,bs,bp=recon._load_bom_and_materials(db)
+    real,_,cover,_=recon._allocate_purchases(db,mi,bs,bp)
+    assert sum(sum(c.values()) for c in real.values())==D('.06')
+    assert sum(D(str(e['amount'])) for entries in cover.values() for e in entries)==D('.06')
+
+
+def test_unlinked_audit_does_not_block_removing_obsolete_bom_item(db_session):
+    from sqlalchemy import text
+    from app.models.purchase_cost_link import PurchaseCostLink
+    db=db_session
+    orders,items,p=setup(db)
+    db.execute(text('PRAGMA foreign_keys=ON'))
+    item=items[0];key=f'accessory:{item.id}'
+    checklist.update_item(db,item.id,part_purchase_id=p.id)
+    checklist.update_item(db,item.id,part_purchase_id=None)
+    db.delete(item);db.commit();db.expire_all()
+    assert db.get(PurchaseCostLink,key).active is False
+    assert db.get(PurchaseCostLink,key).accessory_item_id is None
+    assert len(list(db.scalars(select(PurchaseCostEvent))))==2

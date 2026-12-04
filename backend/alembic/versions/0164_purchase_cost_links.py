@@ -18,7 +18,7 @@ def upgrade():
         sa.Column('key', sa.String(80), primary_key=True),
         sa.Column('purchase_id', sa.Integer, sa.ForeignKey('part_purchases.id'), nullable=False),
         sa.Column('order_id', sa.Integer, sa.ForeignKey('orders.id'), nullable=False),
-        sa.Column('accessory_item_id', sa.Integer, sa.ForeignKey('order_accessory_items.id')),
+        sa.Column('accessory_item_id', sa.Integer, sa.ForeignKey('order_accessory_items.id', ondelete='SET NULL')),
         sa.Column('kind', sa.String(24), nullable=False),
         sa.Column('qty', sa.Numeric(12,4), nullable=False),
         sa.Column('active', sa.Boolean, nullable=False),

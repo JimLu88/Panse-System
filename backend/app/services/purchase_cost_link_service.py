@@ -198,6 +198,24 @@ def _purchase_evidence(db,p):
     return None,flows[0].id
 
 
+def split_amount(amount, weights, keys):
+    """Largest-remainder whole-cent allocation, stable ties and no negative shares."""
+    amount=D(amount).quantize(CENT)
+    weights=[D(w) for w in weights]
+    if not keys or len(weights)!=len(keys) or amount<0 or any(w<0 for w in weights):
+        raise ValueError('分摊金额或数量无效')
+    total=sum(weights,Decimal(0))
+    if total==0:
+        weights=[Decimal(1)]*len(keys);total=Decimal(len(keys))
+    exact=[amount/CENT*w/total for w in weights]
+    cents=[int(v.to_integral_value(rounding=ROUND_FLOOR)) for v in exact]
+    remaining=int(amount/CENT)-sum(cents)
+    ranked=sorted(range(len(keys)),key=lambda i:(-(exact[i]-cents[i]),keys[i]))
+    for i in ranked[:remaining]:
+        cents[i]+=1
+    return [Decimal(v)*CENT for v in cents]
+
+
 def _allocation(db,p):
     from app.services.parts_recon_service import _split_order_nos
     links=list(db.scalars(select(PurchaseCostLink).where(PurchaseCostLink.purchase_id==p.id,PurchaseCostLink.active.is_(True)).order_by(PurchaseCostLink.key)))
@@ -223,13 +241,7 @@ def _allocation(db,p):
     amount=D(p.amount).quantize(CENT)
     # Allocate whole cents first, then largest remainders with stable link-key ties.
     # Never concentrate rounded over-allocation into a negative first share.
-    exact=[amount/CENT*D(l.qty)/D(p.qty) for l in links]
-    cents=[int(v.to_integral_value(rounding=ROUND_FLOOR)) for v in exact]
-    remaining=int(amount/CENT)-sum(cents)
-    ranked=sorted(range(len(links)),key=lambda i:(-(exact[i]-cents[i]),links[i].key))
-    for i in ranked[:remaining]:
-        cents[i]+=1
-    shares=[Decimal(v)*CENT for v in cents]
+    shares=split_amount(amount,[l.qty for l in links],[l.key for l in links])
     return {l.key:v for l,v in zip(links,shares)},None,flow_id
 
 

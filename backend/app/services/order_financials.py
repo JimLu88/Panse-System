@@ -794,9 +794,11 @@ def factory_cost_view(o: Order, db=None, *, breakdown=None) -> dict:
         unallocated = product
     evidence = b.get('parts_evidence')
     verified_parts = sum((_d(e['replaced_estimate']) for e in applied if e['kind']=='accessory'), Decimal(0))
+    all_parts_verified = (any(e['kind']=='accessory' for e in applied)
+                          and o.est_parts is not None and verified_parts == _d(o.est_parts))
     estimated = bool(unallocated or (wood and o.actual_cost is None and not any(e['kind']=='finished_goods' for e in applied))
                      or (packing and o.actual_packing is None)
-                     or (parts and (not evidence or evidence['remaining_estimate'] > 0) and verified_parts < _d(o.est_parts)))
+                     or (parts and (not evidence or evidence['remaining_estimate'] > 0) and not all_parts_verified))
     return {'product': product, 'wood': wood, 'parts': parts, 'packing': packing,
             'unallocated': unallocated, 'freight_embedded': freight,
             'install_embedded': install, 'estimated': estimated,

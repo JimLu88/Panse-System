@@ -11,7 +11,7 @@ class PurchaseCostLink(Base, TimestampMixin):
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     purchase_id: Mapped[int] = mapped_column(ForeignKey('part_purchases.id'), index=True)
     order_id: Mapped[int] = mapped_column(ForeignKey('orders.id'), index=True)
-    accessory_item_id: Mapped[Optional[int]] = mapped_column(ForeignKey('order_accessory_items.id'))
+    accessory_item_id: Mapped[Optional[int]] = mapped_column(ForeignKey('order_accessory_items.id', ondelete='SET NULL'))
     kind: Mapped[str] = mapped_column(String(24))
     qty: Mapped[Decimal] = mapped_column(Numeric(12, 4))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
