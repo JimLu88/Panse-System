@@ -157,3 +157,6 @@ def test_budget_funding_is_not_mislabeled_as_current_expense_or_reserve():
     assert rows[0]['budget_cents'] == 100
     assert rows[0]['reserved_cents'] == rows[0]['pending_cents'] == 0
     assert checks[0]['coverage_equation_balanced']
+    n['gaps'] = [{'id': 'voucher_use_unverified:C', 'code': 'voucher_use_unverified'}]
+    rows, _ = outflow_audit(n, {'datasets': {'budgets': [{'id': 'budget', 'funded_cents': 100}]}})
+    assert rows[0]['needs_review']

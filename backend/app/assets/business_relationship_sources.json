@@ -1,6 +1,6 @@
 {
   "version": "2026-12-03.unified-finance-integrated",
-  "reviewed_at": "2026-12-04T08:22:51.314361+00:00",
+  "reviewed_at": "2026-12-04T08:28:05.650845+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -203,7 +203,7 @@
     "backend/app/services/supplier_bill_ocr.py": "3d84e8d8de436cff5a0b01f522b6dcd8336bf56a6b978eba102191e0fa8bd28b",
     "backend/app/api/supplier_bills.py": "4a5aacb4e37d15eff44b35f1242c94ceaa99509dc018d3ebf6bd0eb9c374c076",
     "backend/app/services/unified_finance_settlement_evidence.py": "70257867c12e9a57889769aa61c3c88dcc1b1d6cbbbee11138130f4a566c5352",
-    "backend/app/services/unified_finance_classification.py": "0695251b17fd44f974454ab2cca00462955ac94931d8d46040ebdc20b7033bcb"
+    "backend/app/services/unified_finance_classification.py": "be79d7b2c9d9b66f44d6a0eabdbfc405533143d6ae6c95195f8a25f16b6a3a1a"
   },
   "scoped_review_20261116": {
     "paths": [

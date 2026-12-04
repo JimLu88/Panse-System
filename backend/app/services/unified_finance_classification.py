@@ -125,6 +125,8 @@ def outflow_audit(normalized, result, *, settlement_links=None):
     verified_budgets = {b['id'] for b in result['datasets'].get('budgets', []) if type(b.get('funded_cents')) is int}
     budgets = {key for b in normalized.get('budgets', []) if b['id'] in verified_budgets
         for key in b.get('fund_cash_event_ids', [])}
+    unverified_budgets = {g['id'].removeprefix('voucher_use_unverified:')
+        for g in normalized.get('gaps', []) if g.get('code') == 'voucher_use_unverified'}
     rows, totals = [], {}
     for event in normalized.get('cash_events', []):
         if event['amount_cents'] >= 0:
@@ -174,13 +176,18 @@ def outflow_audit(normalized, result, *, settlement_links=None):
             problems.append('分类规则未登记')
         if pending:
             problems.append('尚缺费用或核销对应')
-        needs_review = bool(problems or reserved or candidates[identity]
+        allocation_pending = any(c.get('order_allocation_confirmed') is False for c in clearings[identity])
+        needs_review = bool(problems or reserved or candidates[identity] or allocation_pending or identity in unverified_budgets
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
         parts = []
         for label, value in [('已关联费用', allocated), ('核销已有费用/退款', cleared),
                              ('保留待核预留', reserved), ('已关联订单结算', settled), ('已关联预算本金', budget),
                              ('非费用本金', noncost), ('尚待核对', pending), ('重复覆盖', excess)]:
             if value: parts.append(f'{label} {value / 100:.2f}元')
+        if allocation_pending:
+            parts.append('付款性质已确认，逐单核销待完成')
+        if identity in unverified_budgets:
+            parts.append('预算发放及退回明细待核')
         row = {**deepcopy(event), 'id': identity, 'name': event.get('name') or identity, 'category': rule['category'],
             'direction': '支出',
             'amount_cents': event['amount_cents'], 'outflow_cents': amount,
