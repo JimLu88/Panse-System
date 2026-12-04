@@ -68,6 +68,10 @@ def test_complete_multi_order_allocation_conserves_cents_and_cancel_holds(db_ses
     for item in items[1:]:checklist.update_item(db,item.id,part_purchase_id=p.id)
     entries=[svc.order_cost_evidence(db,o)['entries'][0] for o in orders]
     assert sum(D(e['allocated_amount']) for e in entries)==100
+    assert all(e['purchase_line_amount']=='100.00' and D(e['purchase_quantity'])==6 for e in entries)
+    assert all(e['allocation_method']=='quantity_largest_remainder_cent_v1' for e in entries)
+    assert sum(e['allocation_extra_cent'] for e in entries)==1
+    assert all(D(e['allocated_amount'])==D(e['allocation_floor_cents']+e['allocation_extra_cent'])/100 for e in entries)
     assert sum(finance.physical_cost(o,db) for o in orders)==2800
     orders[1].status='cancelled';db.commit()
     assert svc.order_cost_evidence(db,orders[0])['status']=='pending_review'

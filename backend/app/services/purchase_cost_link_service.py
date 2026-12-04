@@ -286,10 +286,17 @@ def order_cost_evidence(db,order):
             reason='关联后成本依据已变化，请重新核对关联'
         entry={'link_key':link.key,'purchase_id':p.id,'purchase_no':p.purchase_no,
                'kind':link.kind,'component':basis.get('component'),'qty':str(link.qty),
+               'purchase_quantity':str(p.qty),
+               'purchase_line_amount':str(p.amount) if p.amount is not None else None,
+               'allocation_method':'quantity_largest_remainder_cent_v1',
                'allocated_amount':str(shares[link.key]) if link.key in shares else None,
                'replaced_estimate':basis.get('estimate'),'flow_id':flow_id,
                'source_file_id':p.source_file_id,'status':'pending_review' if reason else 'verified',
                'reason':reason,'basis':basis}
+        if link.key in shares:
+            floor_cents=int((D(p.amount)/CENT*D(link.qty)/D(p.qty)).to_integral_value(rounding=ROUND_FLOOR))
+            entry['allocation_floor_cents']=floor_cents
+            entry['allocation_extra_cent']=int(shares[link.key]/CENT)-floor_cents
         result['entries'].append(entry)
         used[entry['component']].append(entry)
     # Multiple purchases must not remove the same complete component estimate twice.

@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-12-03.unified-finance-integrated'
+VERSION = '2026-12-04.purchase-cost-links'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -664,3 +664,28 @@ NODES += [node('finance.recognized_period','已核实日常费用','finance',
 EDGES += [edge('finance.recognized_period','finance.profit','日常费用进入统一利润',
     '已核实、明确日期、唯一原交易身份','月报/经营状况/逐单导出只扣一次；退款按负数冲抵，跨月保留原记录',
     'services/order_financials.py','def accounting_summary')]
+
+# 2026-12-04 exact procurement cost evidence; no historical ledger backfill.
+NODES += [
+    node('purchase.cost_links','真实采购与订单关联','purchase','PurchaseCostLink / PurchaseCostSource / PurchaseCostEvent','models/purchase_cost_link.py','class PurchaseCostLink','新关联显式生效；原手工订单关系保留，解除/改绑记审计；不回填历史账。'),
+    node('purchase.cost_evidence','采购分摊与付款核对','purchase','allocated_amount / replaced_estimate / flow_id','services/purchase_cost_link_service.py','def order_cost_evidence','精确料号与SKU、完整数量、明细金额和唯一实付流水；整数分守恒；未知保留估算。'),
+    node('purchase.cost_api','采购关联入口','purchase','part_purchase_id / finished-purchase-link','api/orders.py','def finished_purchase_link','管理员与操作员可关联；省略不改、null解除；出错事务回滚。'),
+    node('purchase.cost_candidates','同编码采购候选','purchase','PartPurchase.material_code','api/purchases.py','def cost_link_candidates','只读真实采购明细；候选不等于已核实成本。'),
+    node('purchase.finished_goods','已确认外购成品','purchase','PurchasedProduct.product_code','services/purchase_cost_link_service.py','def purchased_product','两款用户确认餐椅无需配件BOM；整件采购须精确规格，不改380/465原成本。'),
+    node('finance.purchase_monthly_cover','已付配件与月结抵扣','finance','sporadic_cover / purchase_cost_link_key','services/parts_recon_service.py','def _allocate_purchases','新核实零星采购按原规则抵扣月结并提示勿重付；不写legacy actual_parts；未知、取消和改绑撤回对应覆盖。'),
+    node('finance.purchase_snapshot','采购成本只读证据快照','finance','applied_link_keys / applied_delta / source purchase identity','services/purchase_cost_link_service.py','def snapshot_cost_evidence','同一只读事务捕获；消费者仍需核对自身估算范围和付款占用，不能把付款再加一次。'),
+]
+EDGES += [
+    edge('purchase.cost_candidates','purchase.cost_api','选择真实采购明细','同料号或同成品SKU','不以文本单号代替真实关联','api/purchases.py','def cost_link_candidates'),
+    edge('purchase.cost_api','purchase.cost_links','原子保存关联与审计','订单及采购行锁，数量不超分配','关联和状态一起回滚；不新增采购或付款','services/purchase_cost_link_service.py','def bind'),
+    edge('purchase.cost_links','purchase.cost_evidence','按份核对金额','完整分配、明细合计与真实付款相等','同原票重复、同付款不明、多子单冲突和历史分项缺证保持待核','services/purchase_cost_link_service.py','def _allocation'),
+    edge('purchase.accessory_bom','purchase.cost_evidence','确定被替换的估算分项','精确BOM、物料单价和定价分项一致','连接片和排除铝轨差异不强补成成本','services/purchase_cost_link_service.py','def _basis'),
+    edge('purchase.cost_evidence','finance.actual','只替换已核实分项','当前普通订单原规则允许且同分项没有重复核实','保持旧估算优先规则；不写actual_parts/actual_cost、不改售价或历史定价','services/order_financials.py','def physical_cost_breakdown'),
+    edge('purchase.cost_evidence','finance.purchase_monthly_cover','已付额避免再次月结','非月结供应商且真实核实配件','预估100/已付80按旧规则剩20；解绑恢复；未知不假装已付','services/parts_recon_service.py','def _allocate_purchases'),
+    edge('purchase.finished_goods','purchase.accessory_review','成品采购无需配件BOM','只有已确认外购产品','保持其他定制/未知SKU待核，不猜成品范围','services/accessory_checklist_service.py','def bom_match_status'),
+    edge('purchase.cost_evidence','finance.cache','关联改变使旧成本缓存失效','活跃关联证据或应用成本变化','仅查询回退实时计算，不全库重算历史账','services/sales_rollup_service.py','def _source_fingerprints'),
+    edge('purchase.cost_evidence','finance.purchase_snapshot','同事务保存核对事实','只读源表及真实采购身份','无新关联不激活旧采购，快照不是新付款','services/purchase_cost_link_service.py','def snapshot_cost_evidence'),
+]
+FLOWS += [{'id':'purchase_cost_link','name':'采购关联与成本核对','steps':[
+    'purchase.cost_candidates','purchase.cost_api','purchase.cost_links','purchase.accessory_bom',
+    'purchase.cost_evidence','finance.actual','finance.purchase_monthly_cover','finance.cache','finance.purchase_snapshot']}]
