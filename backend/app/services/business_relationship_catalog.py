@@ -601,6 +601,7 @@ next(n for n in NODES if n['id']=='finance.unified_adapter')['sources'] += [sour
 NODES[-2]['sources'] += [source('main.py','app.include_router(unified_finance_api.router)'),source('page_permissions.py')]
 NODES += [
     node('finance.unified_calculation_center','分类费用与实际公式清单','finance','每月分类/预估替换/实际/待核销/实际安装公式','services/unified_finance_calculation_center.py','def attach','唯一费用组件加总；待核付款单列不再叠加成本，未核金额明确显示；公式清单从实际安装表达式生成。'),
+    node('finance.unified_cost_tables','分类费用覆盖独立表','finance','同一费用段/原预估/实账/替换范围','services/unified_finance_cost_tables.py','def attach','14类独立表逐行引用同一费用公式；付款不再次计费，未知类别单列，缺金额保留未知。'),
     node('finance.unified_inventory','库存原件与精确领用成本','finance','期初数量价值/批次分位/退回/晚到实价','services/unified_finance_inventory.py','def calculate_inventory','缺期初不拿现价倒造；同范围实账只替换一次，晚到成本保留调整。'),
     node('finance.unified_settlement_evidence','已有费用与付款去重','finance','原账单/供应商结算批次/分次付款/税费期间/已确认归主单','services/unified_finance_settlement_evidence.py','def settlement_cash_evidence','现金付款不再作为付款月新费用；逐单未分配不伪造已付，保留原预估及未核差额。'),
     node('finance.unified_classification','分类规则与逐笔支出去向','finance','分类/核销/费用预留/非费用本金/待对应金额','services/unified_finance_classification.py','def outflow_audit','同一分类注册表控制支出路由和独立飞书规则表；按账户月份检查支出覆盖，未知分类与重复覆盖不能静默通过。'),
@@ -612,6 +613,8 @@ NODES += [
 ]
 EDGES += [
     edge('finance.unified_engine','finance.unified_calculation_center','唯一费用组件投影分类月表','逐项原预估与实账已验证','不另外生成一套费用，待核付款独立列示','services/unified_finance_engine.py','def finish'),
+    edge('finance.unified_calculation_center','finance.unified_cost_tables','逐费用覆盖段分表','同批同组件同数量范围','每段仅进入一个类别表；不改原始凭据或费用','services/unified_finance_calculation_center.py','def attach'),
+    edge('finance.unified_cost_tables','finance.unified_adapter','独立表引用原公式','批次与计算行编号完全匹配','逐字段回读与Python核对；付款核销不混入利润','services/unified_finance_cost_tables.py','def install_formulas'),
     edge('finance.unified_calculation_center','finance.unified_adapter','飞书分类公式和实际公式注册','按同批次月份类别读取原组件公式','逐字段回读与Python对照；缺金额不展示假0','services/unified_finance_calculation_center.py','def install_formulas'),
     edge('finance.unified_classification','finance.unified_source','统一分类驱动费用处理','沿用原ERP分类及精确核销证据','分类不是已核销，不更改旧流水；本金和费用分开','services/unified_finance_source.py','def normalize_flow_expenses'),
     edge('finance.unified_classification','finance.unified_engine','逐账户逐月支出完整性检查','每笔支出金额拆为关联费用/核销/预留/非费用/待核','超额覆盖保留差异并阻止核平，检查不新增利润费用','services/unified_finance_engine.py','def finish',kind='protect'),

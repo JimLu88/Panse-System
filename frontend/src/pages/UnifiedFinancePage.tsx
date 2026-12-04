@@ -257,6 +257,13 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
     ...[['原预估','estimate_cents'],['替换预估','replaced_estimate_cents'],['实际费用','actual_cents'],['应扣费用','cost_cents'],['待核销款项','pending_cents']].map(([title,key]) =>
       ({ title, width: 135, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
     { title: '计算方式', dataIndex: 'formula', width: 330 },
+  ] : table.table_key.startsWith('coverage_') ? [
+    { title: '费用月份', dataIndex: 'month', width: 110 },
+    { title: '订单', dataIndex: 'order_id', width: 210 },
+    { title: '费用项目', dataIndex: 'name', width: 120 },
+    ...[['原预估','estimate_cents'],['实际费用','actual_cents'],['已替换预估','replaced_estimate_cents'],['最终扣费','cost_cents']].map(([title,key]) =>
+      ({ title, width: 130, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
+    { title: '覆盖依据', dataIndex: 'treatment', width: 280 },
   ] : table.table_key === 'foundation_25' ? [
     { title: '付款 / 账单月份', dataIndex: 'month', width: 140 },
     { title: '内容', dataIndex: 'name', width: 240 },
@@ -418,6 +425,7 @@ export default function UnifiedFinancePage() {
   const [activeTab, setActiveTab] = useState(initialDraft ? initialDraft.table_key === 'expenses' ? 'expenses' : 'catalog' : 'monthly');
   const [classificationCategory, setClassificationCategory] = useState<string>();
   const [classificationView, setClassificationView] = useState('monthly');
+  const [coverageTable, setCoverageTable] = useState('coverage_parts');
   const [classificationMonth, setClassificationMonth] = useState('');
   const [classificationReviewOnly, setClassificationReviewOnly] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState<string | undefined>(initialDraft?.batch_id);
@@ -626,6 +634,12 @@ export default function UnifiedFinancePage() {
       { key: 'classification', label: '分类与支出核对', children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         <Text>分类规则统一控制计算。每笔支出显示费用、核销、预留或资金往来的去向；待核金额单独列出。</Text>
         <Tabs activeKey={classificationView} onChange={setClassificationView} items={[
+        { key: 'coverage', label: '分类费用覆盖', children: <Space direction="vertical" className="uf-full-width">
+          <Text>每类费用独立一张表：原预估 − 已替换预估 + 实际费用 = 最终扣费。付款核销在单独的付款表查看。</Text>
+          <Select aria-label="选择费用分类表" value={coverageTable} onChange={setCoverageTable} style={{ width: 260 }}
+            options={(catalog.data?.support_tables || []).filter(t => t.table_key.startsWith('coverage_')).map(t => ({ value: t.table_key, label: t.name }))} />
+          <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'coverage'} table={catalog.data?.support_tables.find(t => t.table_key === coverageTable)} />
+        </Space> },
         { key:'monthly', label:'每月分类费用', children:<Space direction="vertical" className="uf-full-width" size="middle">
         <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'monthly'} table={catalog.data?.support_tables.find(t => t.table_key === 'calculation_10')} />
         <Text>应扣费用＝原预估－已替换预估＋实际费用。待核销款项单列，不能再加一遍成本。</Text>

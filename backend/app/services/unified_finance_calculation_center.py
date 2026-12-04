@@ -9,7 +9,7 @@ from copy import deepcopy
 import re
 from app.services.unified_finance_feishu import field
 
-VERSION = 'finance-tables-20261204-v3'
+VERSION = 'finance-tables-20261205-v4'
 CATEGORY_ALIASES = {
     'wood': '木作', 'parts': '配件', 'packing': '打包', 'logistics': '物流',
     'install': '安装', 'installation': '安装', 'platform': '平台费用',
@@ -99,6 +99,8 @@ def attach(result, snapshot):
     result['datasets']['pending_clearings'] = sorted(pending,key=lambda r:r['id'])
     result['datasets']['category_months'] = rows
     result['datasets']['calculation_policies'] = deepcopy(POLICY_ROWS)
+    from app.services.unified_finance_cost_tables import attach as attach_cost_tables
+    attach_cost_tables(result, snapshot)
     # Pending cannot silently be called a finished reconciliation even if all
     # arithmetic/formula checks match. It must remain in the lifecycle queue.
 
@@ -110,6 +112,8 @@ DISPLAY_COLUMNS = {'原预估':'原预估分','实际费用':'实际费用分','
     '应扣费用':'应扣费用分','待核销':'待核销分','风险上限':'风险上限分'}
 FIELD_SCALES = {'calculation_10':{name:100 for name in DISPLAY_COLUMNS},'foundation_25':{'待核金额':100}}
 FIELD_SCALES['calculation_11'] = {name:100 for name in ('原票金额','本单分摊','替换预估')}
+from app.services.unified_finance_cost_tables import FIELD_SCALES as COST_FIELD_SCALES
+FIELD_SCALES.update(COST_FIELD_SCALES)
 KNOWN_FLAGS['calculation_10'].update({name:KNOWN_FLAGS['calculation_10'][source] for name,source in DISPLAY_COLUMNS.items()})
 KNOWN_FLAGS['foundation_25']={'待核金额':'金额已知'}
 

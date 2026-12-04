@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
+from app.services.unified_finance_cost_tables import TABLES as COST_TABLES
 
 
 # The complete currently implemented formula dependency closure. Pure result
@@ -18,6 +19,7 @@ FORMULA_LOGICAL_TABLES = frozenset({
     'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13',
     'foundation_14', 'foundation_21', 'foundation_25',
     *(f'calculation_{number:02d}' for number in range(1, 12)),
+    *COST_TABLES,
 })
 
 

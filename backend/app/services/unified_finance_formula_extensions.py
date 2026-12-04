@@ -29,6 +29,8 @@ from app.services import unified_finance_calculation_center as center
 KNOWN_FLAGS.update(center.KNOWN_FLAGS)
 from app.services import unified_finance_purchase_formulas as purchase_formulas
 KNOWN_FLAGS.update(purchase_formulas.KNOWN_FLAGS)
+from app.services import unified_finance_cost_tables as cost_tables
+KNOWN_FLAGS.update(cost_tables.KNOWN_FLAGS)
 
 INPUT_FIELDS = {
     "foundation_14": [field("预算编号"), field("事件类型"), field("事件金额分", 2)],
@@ -65,6 +67,7 @@ def install_extension_inputs(calc):
     install_price_formulas(calc)
     purchase_formulas.install(calc)
     center.install_inputs(calc)
+    cost_tables.install_inputs(calc)
     calc._extensions_inputs_ready = True
 
 
@@ -127,6 +130,7 @@ def install_extensions(calc):
     future = calc.formula(key, "净后续流水分", f"{due_in}-{due_out}-{refund_due}")
     calc.formula(key, "剩余流水分", f"{cash}+{future}")
     center.install_formulas(calc)
+    cost_tables.install_formulas(calc)
 
 
 def _base(calc, identity, **values):
@@ -223,6 +227,7 @@ def build_extension_rows(calc, result, snapshot):
         for value in values:
             existing.setdefault(value['记录编号'], {}).update(value)
         rows[key] = list(existing.values())
+    rows.update(cost_tables.build_rows(calc, result))
     return rows
 
 
@@ -263,4 +268,5 @@ def expected_extension_values(calc, result):
             expected.setdefault(key,{}).update(values)
     expected.update(center.expected_values(calc,result))
     expected.update(purchase_formulas.expected_values(calc))
+    expected.update(cost_tables.expected_values(calc, result))
     return expected

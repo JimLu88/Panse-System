@@ -30,6 +30,9 @@ SPECIAL={
 MONTH_FIELDS=[field('月份'),field('收入',2,formatter='0.00'),field('订单成本',2,formatter='0.00'),
     field('期间费用',2,formatter='0.00'),field('房租',2,formatter='0.00'),field('利润',2,formatter='0.00'),
     field('你的备注'),field('记录编号'),field('批次'),field('详情')]
+from app.services.unified_finance_cost_tables import TABLES as COST_TABLES, MONEY as COST_MONEY
+for _key in COST_TABLES:
+    SPECIAL[_key] = META + [field(n) for n in ('计算行编号','费用项目','覆盖范围','覆盖依据')] + numeric(*(n+'已知' for n in COST_MONEY))
 
 def physical_specs(catalog):
     result=[]

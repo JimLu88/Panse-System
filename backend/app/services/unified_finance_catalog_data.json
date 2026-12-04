@@ -5089,6 +5089,174 @@
       "dataset": "purchase_cost_allocations",
       "read_only": true,
       "allowed_note": false
+    },
+    {
+      "table_key": "coverage_wood",
+      "name": "货款木作-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "wood"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_parts",
+      "name": "配件材料-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "parts"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_packing",
+      "name": "打包-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "packing"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_logistics",
+      "name": "物流-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "logistics"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_install",
+      "name": "安装送装-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "install"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_platform",
+      "name": "平台费用-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "platform"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_tax",
+      "name": "税费-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "tax"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_rent",
+      "name": "房租-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "rent"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_salary",
+      "name": "人工费用-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "salary"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_marketing",
+      "name": "营销推广-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "marketing"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_software",
+      "name": "AI与软件-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "software"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_samples",
+      "name": "样品开发-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "samples"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_aftersales",
+      "name": "售后-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "aftersales"
+      },
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "coverage_pending",
+      "name": "待核费用与其他-费用覆盖明细",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cost_coverage",
+      "row_filters": {
+        "group": "pending"
+      },
+      "read_only": true,
+      "allowed_note": false
     }
   ],
   "base_limits": [
@@ -5106,7 +5274,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 6,
-      "planned_total": 44
+      "planned_total": 58
     },
     {
       "base_key": "business_sources",

@@ -232,7 +232,8 @@ class UnifiedFinanceFeishuAdapter:
         # meaningful label/value, rather than exposing an empty first column.
         for key,rows in {**inputs,**sealed}.items():
             primary_names=set()
-            detail_columns=split_long_details(rows) if key in sealed else set()
+            from app.services.unified_finance_cost_tables import TABLES as COST_TABLES
+            detail_columns=split_long_details(rows) if key in sealed or key in COST_TABLES else set()
             for physical in parts_for(client.state,key):
                 fields=calc.physical_fields.get(physical)
                 if fields is None:
@@ -404,6 +405,10 @@ class UnifiedFinanceFeishuAdapter:
                     desired={'月份','订单编号','采购单号','分配数量','采购总数量','配件分项','原票金额','本单分摊','替换预估','处理结果'}
                     visible={name for name in fields if name in desired or any(
                         name==calc.actual_formula_name(key,column) for column in desired)}
+                from app.services.unified_finance_cost_tables import TABLES as COST_TABLES, VISIBLE as COST_VISIBLE
+                if key in COST_TABLES:
+                    visible={name for name in fields if name in COST_VISIBLE or any(
+                        name==calc.actual_formula_name(key,column) for column in COST_VISIBLE)}
                 url=current_view(physical,visible,monthly=key=='calculation_04',fields=fields)
                 table=client.state['tables'][physical]
                 physical_bindings.append({'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True})
