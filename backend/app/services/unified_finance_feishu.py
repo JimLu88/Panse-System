@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import time
 import uuid
 from collections import deque
@@ -176,25 +177,34 @@ class ShadowFeishu:
                 limits=httpx.Limits(max_connections=2,max_keepalive_connections=2,keepalive_expiry=60.0),
                 follow_redirects=False)
         method=method.upper()
+        # batch_get is a read despite its HTTP verb. Only the exact documented
+        # record lookup endpoint is replayable; batch_update/create stay unknown.
+        read_only = method == 'GET' or (method == 'POST' and re.fullmatch(
+            r'/bitable/v1/apps/[A-Za-z0-9_-]+/tables/[A-Za-z0-9_-]+/records/batch_get', path) is not None)
         credentials_refreshed=False
-        for attempt in range(4 if method=='GET' else 1):
+        for attempt in range(4 if read_only else 1):
             try:
                 response=self._http_client.request(method,fc._BASE+path,headers=self.request_headers(),**kwargs)
             except httpx.TransportError as exc:
-                if method=='GET' and attempt==0:
+                if read_only and attempt==0:
                     continue
                 # A write may already have happened. Its caller owns exact-ID
                 # reconciliation; never replay a write at the transport layer.
                 raise fc.FeishuError(f'飞书财务请求网络失败: {exc}') from exc
+            if read_only and response.status_code == 429:
+                if attempt < 3:
+                    time.sleep(2**attempt)
+                    continue
+                raise fc.FeishuError('飞书读取限流，已完成有界重试', code=1254290)
             data=fc._json(response)
-            if (method=='GET' and data.get('code')==99991663 and attempt<3
+            if (read_only and data.get('code')==99991663 and attempt<3
                     and not credentials_refreshed and self.refresh_read_credentials()):
                 credentials_refreshed=True
                 continue
             # Feishu may acknowledge a write before its record index is ready.
             # Retry only the identical read, with a shared four-attempt budget.
             # A write error remains unknown to this layer and is never replayed.
-            if method=='GET' and data.get('code')==fc.ERR_DATA_NOT_READY and attempt<3:
+            if read_only and data.get('code') in (fc.ERR_DATA_NOT_READY,1254290) and attempt<3:
                 time.sleep(2**attempt)
                 continue
             if data.get('code')!=0:
