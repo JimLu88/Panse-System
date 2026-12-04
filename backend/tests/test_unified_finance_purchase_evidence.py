@@ -33,6 +33,22 @@ def parts(result):
     return [c for c in result['datasets']['components'] if c['id'] in ('order:O1:parts','order:O2:parts')]
 
 
+def test_empty_captured_purchase_source_is_known_without_changing_money():
+    raw = raw_purchase()
+    raw['tables']['purchase_cost_links'] = []
+    raw['purchase_cost_evidence'] = []
+    connected = calculate(build_snapshot(source=raw))
+    assert connected['datasets']['purchase_cost_allocations'] == []
+    for key in ('purchase_cost_links', 'purchase_cost_sources', 'purchase_cost_events', 'purchased_products'):
+        raw['tables'].pop(key)
+    legacy = calculate(build_snapshot(source=raw))
+    assert 'purchase_cost_allocations' not in legacy['datasets']
+    assert connected['totals'] == legacy['totals']
+    assert {k: v for k, v in connected['datasets'].items() if k != 'purchase_cost_allocations'} == {
+        k: sorted(v, key=lambda row: str(row.get('id', ''))) for k, v in legacy['datasets'].items()}
+    assert connected['result_hash'] == digest({k: v for k, v in connected.items() if k != 'result_hash'})
+
+
 def test_original_glass_scope_replaced_once_and_cross_month_payment_only_clears():
     raw=raw_purchase(); original=deepcopy(raw)
     snapshot=build_snapshot(source=raw); result=calculate(snapshot)

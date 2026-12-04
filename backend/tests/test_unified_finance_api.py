@@ -336,6 +336,25 @@ def test_unconnected_source_and_connected_empty_source_are_distinct(workspace):
     assert missing['totals'] == connected['totals'] == {}
 
 
+def test_real_empty_purchase_snapshot_remains_connected_in_results(workspace):
+    from tests.test_unified_finance_purchase_evidence import raw_purchase
+    from app.services.unified_finance_source import build_snapshot
+    from app.services.unified_finance_engine import calculate
+    raw = raw_purchase()
+    raw['tables']['purchase_cost_links'] = []
+    raw['purchase_cost_evidence'] = []
+    snapshot = build_snapshot(source=raw)
+    with Session(workspace.shadow) as db:
+        batch = store.stage(db, snapshot, calculate(snapshot))
+        batch_id = batch.id
+        db.commit()
+    response = get_result(workspace, batch_id, 'calculation_11')
+    assert response.status_code == 200
+    assert response.json()['status'] == 'draft'
+    assert response.json()['rows'] == []
+    assert response.json()['total'] == 0
+
+
 def test_real_catalog_source_envelopes_keep_all_paginated_rows_and_status(workspace):
     from app.services.unified_finance_source_catalog import build_catalog_sources
     source = build_catalog_sources(snapshot={'source_version': 'catalog-actual', 'as_of': '2026-12-03',

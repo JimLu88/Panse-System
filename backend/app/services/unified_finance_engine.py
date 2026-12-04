@@ -940,7 +940,11 @@ def calculate(snapshot: dict) -> dict:
     from app.services.unified_finance_purchase_evidence import apply_purchase_evidence
     purchase_rows = apply_purchase_evidence(calculation_snapshot)
     result = _Calculation(calculation_snapshot).run()
-    if purchase_rows:
+    # A captured, empty source is different from an older snapshot without
+    # the purchase integration. Keep the empty dataset in the batch manifest.
+    purchase_source_connected = all(name in snapshot.get('tables', {}) for name in (
+        'purchase_cost_links', 'purchase_cost_sources', 'purchase_cost_events', 'purchased_products'))
+    if purchase_rows or purchase_source_connected:
         result['datasets']['purchase_cost_allocations'] = purchase_rows
     if inventory is not None:
         result["inventory"] = inventory
@@ -969,7 +973,7 @@ def calculate(snapshot: dict) -> dict:
             "legacy_writes": False})
     if "account_control_evidence" in snapshot:
         _attach_account_controls(result, snapshot)
-    if inventory is not None or "account_control_evidence" in snapshot or purchase_rows:
+    if inventory is not None or "account_control_evidence" in snapshot or purchase_rows or purchase_source_connected:
         # Bind original facts, not the derived procurement/inventory coverage.
         result["input_hash"] = digest(snapshot)
         result["can_publish"] = not any(row.get("blocking", True) for row in result["datasets"]["exceptions"])

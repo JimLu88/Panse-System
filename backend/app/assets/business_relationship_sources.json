@@ -160,7 +160,7 @@
     "backend/app/services/gallery_curation.py": "3006de9b1070563a59b7308e9c80e6d78fa9a64c13106a7f9761618a842397e1",
     "backend/app/main.py": "03f463ea546e12e77b78b234e840fec2e7cfce4f2bf45a2ed11d1b579eb19007",
     "backend/app/services/unified_finance_database.py": "43cdefbc738cbabf0f38208ec3b538b58263c34f751a23791084041c2e78baf8",
-    "backend/app/services/unified_finance_engine.py": "3b01bd497babcf2557c8f866a97afef75ab8a5a2ef9c521cf6ef5db2c439de4c",
+    "backend/app/services/unified_finance_engine.py": "daa3aac796c0ba36ea9f84779a827b1186cc54164f3645049b8f543048584a42",
     "backend/app/services/unified_finance_rolling.py": "8fd0f298e294a94fa7c50f3fb7d9bc2280a661bf96802c2c94d891928e47c54d",
     "backend/app/services/unified_finance_triggers.py": "92e4828413ef9d8301fd22902c44889fa84cecdaa3ff70cb97e34ac2168f253b",
     "backend/app/services/unified_finance_directory.py": "6047b1ecc4ee0003f0f239af016605109fe6a7271a3bb486296f262419ea2ecb",
