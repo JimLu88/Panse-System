@@ -14,7 +14,7 @@ def test_generic_scan_only_offers_choices(db_session, monkeypatch, word):
     monkeypatch.setattr(I, 'start_pending_scans', lambda *a, **k: pytest.fail('must not run pending'))
     r = B.on_message_event(db_session, {'message': {'message_id': 'generic', 'message_type': 'text', 'content': json.dumps({'text': word})}})
     assert r['kind'] == 'scan_picker'
-    assert '店铺后台扫码' in str(replies) and '支付宝扫码' in str(replies)
+    assert all(word in str(replies) for word in ('店铺后台扫码', '支付宝扫码', '评价登录扫码'))
 
 
 @pytest.mark.parametrize('word,platform', list(S.CHOICES.items()))
@@ -26,7 +26,7 @@ def test_explicit_choice_passes_exact_platform_and_message(db_session, monkeypat
     assert r['started'] and seen == [(platform, {'request_id': 'm1'})]
 
 
-@pytest.mark.parametrize('word', ['1', '2', '微信扫码', '万师傅扫码', '淘宝支付宝扫码', 'shop'])
+@pytest.mark.parametrize('word', ['1', '2', '3', '微信扫码', '万师傅扫码', '淘宝支付宝扫码', 'shop'])
 def test_no_ambiguous_numeric_or_other_platform_choice(word):
     assert S.selection(word) is None
 
@@ -43,14 +43,14 @@ def harness(db, monkeypatch, final=None, post=None):
     monkeypatch.setattr(db, 'close', lambda: None)
     monkeypatch.setattr(S.web_agent_service, 'ensure_online', lambda *a, **k: {'online': True})
     monkeypatch.setattr(S.web_agent_service, '_post', lambda db, path, payload, **kw: calls.append((path, kw)) or (post if post is not None else {'job': 'login-job'}))
-    monkeypatch.setattr(S.web_agent_service, 'wait_job', lambda *a, **k: final or {'status': 'done', 'result': {'platform': 'taobao' if calls[0][0].endswith('taobao_orders') else 'alipay_main', 'saved_at': '2026-10-21', 'cookie_count': 2}})
+    monkeypatch.setattr(S.web_agent_service, 'wait_job', lambda *a, **k: final or {'status': 'done', 'result': {'platform': 'taobao' if calls[0][0].endswith(('taobao_orders', 'qianniu_reviews')) else 'alipay_main', 'saved_at': '2026-10-21', 'cookie_count': 2}})
     monkeypatch.setattr(S.web_agent_service, 'request_stop', lambda *a, **k: calls.append(('stop', {})))
     monkeypatch.setattr(S.web_agent_service, 'run_task', lambda *a, **k: pytest.fail('business task forbidden'))
     monkeypatch.setattr(I, 'run_ingest', lambda *a, **k: pytest.fail('business ingest forbidden'))
     return pending, calls, workers
 
 
-@pytest.mark.parametrize('platform,task', [('shop', 'taobao_orders'), ('alipay', 'alipay_main')])
+@pytest.mark.parametrize('platform,task', [('shop', 'taobao_orders'), ('alipay', 'alipay_main'), ('review', 'qianniu_reviews')])
 def test_login_only_exact_endpoint_preserves_pending(db_session, monkeypatch, platform, task):
     pending, calls, workers = harness(db_session, monkeypatch)
     assert S.start_login(db_session, platform, request_id='m1')['started']
@@ -111,6 +111,35 @@ def test_status_query_is_read_only(db_session, monkeypatch):
     result = B.on_message_event(db_session, {'message': {'message_id': 'status', 'message_type': 'text', 'content': json.dumps({'text': '扫码状态'})}})
     assert result['kind'] == 'scan_status'
     assert not calls and not workers
+
+
+def test_review_login_never_resumes_orders(db_session, monkeypatch):
+    from app.services import platform_order_resume_service as resume
+    _, calls, workers = harness(db_session, monkeypatch)
+    monkeypatch.setattr(resume, 'pending_order', lambda *a, **k: pytest.fail('must not inspect pending orders'))
+    monkeypatch.setattr(resume, 'queue_existing_order', lambda *a, **k: pytest.fail('must not resume orders'))
+    assert S.start_login(db_session, 'review', request_id='review')['login_only']
+    workers.pop()()
+    assert S._load(db_session, S.ACTIVE_KEY)['state'] == 'success'
+    assert '评价登录' in S.status_text(db_session)
+    assert '订单' not in S.status_text(db_session)
+
+
+def test_review_reply_explains_review_login_without_order_push(db_session, monkeypatch):
+    replies = []
+    monkeypatch.setattr(B, '_safe_reply', lambda *args: replies.append(args[-1]))
+    monkeypatch.setattr(S, 'start_login', lambda *a, **k: {'started': True})
+    result = B.on_message_event(db_session, {'message': {'message_id': 'review-tip', 'message_type': 'text', 'content': json.dumps({'text': '评价登录扫码'})}})
+    assert result['platform'] == 'review'
+    assert '手机淘宝' in str(replies) and '评价定时任务' in str(replies)
+    assert '补推' not in str(replies)
+
+
+def test_review_rejects_unrelated_saved_session(db_session, monkeypatch):
+    _, calls, workers = harness(db_session, monkeypatch, final={'status': 'done', 'result': {'platform': 'alipay_main', 'saved_at': 'now', 'cookie_count': 2}})
+    S.start_login(db_session, 'review', request_id='wrong-session'); workers.pop()()
+    assert S._load(db_session, S.ACTIVE_KEY)['state'] == 'unknown'
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('final', [{'status': 'failed'}, {'status': 'done', 'result': {'ok': False}}])

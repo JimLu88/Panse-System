@@ -203,7 +203,7 @@ _HELP_CONTENT = (
     "登录完成后 @我发送 `推送`，更新最新订单并补推；发 `推送状态` 查看结果。\n\n"
     "**📱 登录二维码**\n"
     "收到自动取数登录提醒后，在提醒群里 @我 回复 `扫码`（也支持 `发二维码`），"
-    "先选择「店铺后台扫码」或「支付宝扫码」，再在电脑弹出的窗口登录；回复「扫码状态」可查询进度。\n\n"
+    "先选择「店铺后台扫码」「支付宝扫码」或「评价登录扫码」，再在电脑弹出的窗口登录；回复「扫码状态」可查询进度。\n\n"
     "> 群里记得 **@我** 再带上图片/文件；私聊我的话直接发就行。"
 )
 
@@ -1501,9 +1501,14 @@ def on_message_event(db: Session, event: dict) -> Optional[dict]:
         selected_platform = platform_scan.selection(text)
         if selected_platform:
             res = platform_scan.start_login(db, selected_platform, request_id=message_id)
+            next_step = (
+                "请用手机淘宝的卖家账号扫码。会话保存后，由原评价定时任务核验并继续处理。"
+                if selected_platform == "review" else
+                "登录完成后，在本群 @机器人发送「推送」即可更新订单并补推。"
+            )
             tip = (
                 "已受理所选平台登录，请在电脑弹出的登录窗口用对应App扫码。回复「扫码状态」可查进度。\n"
-                "登录完成后，在本群 @机器人发送「推送」即可更新订单并补推。"
+                + next_step
                 if res.get("started") else res.get("reason", "登录流程未启动")
             )
             _safe_reply(db, message_id, _result_card("平台扫码", tip, "green"))
