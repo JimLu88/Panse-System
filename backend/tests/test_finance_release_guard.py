@@ -23,7 +23,7 @@ def test_mount_resolution_uses_longest_persistent_mount(tmp_path):
         module.mounted_root('/outside',mounts)
 
 
-@pytest.mark.parametrize('mode',['held','busy','unavailable','lost','lost_child','lost_after_child'])
+@pytest.mark.parametrize('mode',['held','busy','unavailable','early_exit','lost','lost_child','lost_after_child'])
 def test_bash_release_guard_blocks_busy_and_protects_nested_entrypoints(tmp_path,mode):
     stub=tmp_path/'ssh_stub.py';log=tmp_path/'calls.jsonl'
     stub.write_text('''import json,sys
@@ -31,6 +31,7 @@ from pathlib import Path
 log,mode,command=sys.argv[1:]
 with open(log,'a',encoding='utf-8') as f:f.write(json.dumps(command)+'\\n')
 if 'base64.b64decode' in command:
+ if mode=='early_exit': sys.exit(255)
  if mode=='busy': print('PANSE_FINANCE_BUSY:bootstrap.lock',flush=True);sys.exit(23)
  if mode=='unavailable': print('PANSE_FINANCE_GUARD_UNAVAILABLE:OSError',flush=True);sys.exit(24)
  print('PANSE_FINANCE_LOCK_HELD',flush=True)

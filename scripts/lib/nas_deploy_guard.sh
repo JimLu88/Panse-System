@@ -14,12 +14,15 @@ panse_acquire_finance_release_guard() {
   # The host process outlives API replacement. A probe-only check would race
   # with the next scheduled finance job between checking and restarting.
   coproc PANSE_FINANCE_LOCK_PROCESS { "${SSH[@]}" "sudo /usr/bin/python3 -u -c \"import base64; exec(base64.b64decode('$encoded'))\""; }
-  PANSE_FINANCE_GUARD_PID=$PANSE_FINANCE_LOCK_PROCESS_PID
-  exec {PANSE_FINANCE_GUARD_INPUT_FD}>&"${PANSE_FINANCE_LOCK_PROCESS[1]}"
-  exec {PANSE_FINANCE_GUARD_OUTPUT_FD}<&"${PANSE_FINANCE_LOCK_PROCESS[0]}"
+  # Capture together: Bash can unset coproc variables after an early SSH exit.
+  PANSE_FINANCE_GUARD_PID=${PANSE_FINANCE_LOCK_PROCESS_PID:-} source_input_fd=${PANSE_FINANCE_LOCK_PROCESS[1]:-} source_output_fd=${PANSE_FINANCE_LOCK_PROCESS[0]:-}
+  if [[ -z "$PANSE_FINANCE_GUARD_PID" || -z "$source_input_fd" || -z "$source_output_fd" ]] ||
+     ! exec {PANSE_FINANCE_GUARD_INPUT_FD}>&"$source_input_fd" ||
+     ! exec {PANSE_FINANCE_GUARD_OUTPUT_FD}<&"$source_output_fd"; then
+    echo "FATAL: could not open finance release lock connection; refusing deployment." >&2
+    return 1
+  fi
   # Close the original coprocess endpoints so closing our ordinary FDs sends EOF.
-  source_input_fd=${PANSE_FINANCE_LOCK_PROCESS[1]}
-  source_output_fd=${PANSE_FINANCE_LOCK_PROCESS[0]}
   exec {source_input_fd}>&-
   exec {source_output_fd}<&-
   export PANSE_FINANCE_GUARD_PID PANSE_FINANCE_GUARD_INPUT_FD PANSE_FINANCE_GUARD_OUTPUT_FD
