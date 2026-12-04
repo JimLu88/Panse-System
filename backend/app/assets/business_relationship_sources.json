@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "a311b4fc18bce6477fce83abc6953e579021a613121ffa56b60bf5ea4334aa11",
+    "backend/app/services/business_relationship_catalog.py": "74d49bb56b749801a5df516c9ca4d85fbd8dffcf6dac2a12adec0e67e6fc823c",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -99,7 +99,7 @@
     "backend/app/services/staff_salary_service.py": "cf42f77188f311d0c84b10c9a72bcc00b35fdccfee00fbd8a402b6c93bd86fd8",
     "backend/app/services/taobao_order_import.py": "295b48b08e59e2f723bbf36363aa3968937b8bb15ed823cc79caa56745781369",
     "backend/app/services/web_agent_service.py": "0287c38fb94fe14791753ef1d6d9461374ba9db9f0f97c5c15393b81d21f002a",
-    "backend/app/api/orders.py": "d806b170f7fb03ab0cf996a301cdb0e995ab420cbdaa191a8d2f4e800bc74023",
+    "backend/app/api/orders.py": "d4c401488c52347d30a81a0edb2e29962fd0f5b8be1a991f3d46dbc4972c2b23",
     "backend/app/services/platform_scan_service.py": "f62656f2a831377445b7268ee7c5597035f16cac666211ff044dcca1a17c3021",
     "backend/app/services/customer_refund_remark.py": "6b997d88aca48fa4035f3ffd98bda38c796f2d9f44849cd3c40a51f97cefb624",
     "backend/app/services/aftersales_payment_link_service.py": "69ef5a04973955e5f571b4259c757ab37b0b55e3e4f40426ea80991970426bcf",
@@ -204,7 +204,8 @@
     "backend/app/api/supplier_bills.py": "4a5aacb4e37d15eff44b35f1242c94ceaa99509dc018d3ebf6bd0eb9c374c076",
     "backend/app/services/unified_finance_settlement_evidence.py": "e7294e68486fb6740f113cbe798aa335c5962975b9cba28f2caa0fba5183dfb4",
     "backend/app/services/unified_finance_classification.py": "be79d7b2c9d9b66f44d6a0eabdbfc405533143d6ae6c95195f8a25f16b6a3a1a",
-    "backend/app/services/unified_finance_calculation_center.py": "b763543a472c67cd37764b7e2b7123c697a3f8f817f99fd81d4dc89be563f409"
+    "backend/app/services/unified_finance_calculation_center.py": "b763543a472c67cd37764b7e2b7123c697a3f8f817f99fd81d4dc89be563f409",
+    "backend/app/services/accessory_checklist_service.py": "038450bc4d262a4bceac08e3451bafdbec4ac5dfd800c6e386988e07d8f7f94f"
   },
   "scoped_review_20261116": {
     "paths": [

@@ -11,7 +11,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
 from app.models.bom import BomLine
@@ -66,7 +66,7 @@ def _resolve_name(mat_name: Optional[str], line: BomLine) -> Optional[str]:
     return mat_name or line.material_name or line.material_code
 
 
-def _bom_rows_for_order(db: Session, order: Order) -> list:
+def _resolve_bom_for_order(db: Session, order: Order) -> tuple[list, str]:
     """取该订单对应的 BOM 行。
 
     关键: 优先按 product_code(+sku_code) 精确匹配 —— 一个 sku_code 可能在 BOM 里挂了
@@ -78,19 +78,57 @@ def _bom_rows_for_order(db: Session, order: Order) -> list:
     )
     if order.product_code:
         pcs = _product_code_variants(order.product_code)   # P+11 / PPS+11 两形态都匹配
-        conds = [BomLine.product_code.in_(pcs)]
-        if order.sku_code:
-            conds.append(BomLine.sku_code == order.sku_code)
-        rows = db.execute(base.where(*conds)).all()
+        scoped = base.where(BomLine.product_code.in_(pcs))
+        if (order.sku_code or "").strip():
+            rows = db.execute(scoped.where(BomLine.sku_code.in_(
+                _product_code_variants(order.sku_code)))).all()
+            if rows:
+                return rows, "exact"
+        # A named specification without a code is not a product-wide BOM.
+        rows = db.execute(scoped.where(
+            func.trim(func.coalesce(BomLine.sku_code, "")) == "",
+            func.trim(func.coalesce(BomLine.sku, "")) == "",
+        )).all()
+        return (rows, "product_common") if rows else ([], "missing")
+    if (order.sku_code or "").strip():
+        rows = db.execute(base.where(BomLine.sku_code.in_(
+            _product_code_variants(order.sku_code)))).all()
+        products = {tuple(sorted(_product_code_variants(r[0].product_code))) for r in rows}
+        if len(products) > 1:
+            return [], "ambiguous"
         if rows:
-            return rows
-        # (product_code + sku_code) 无果 → 退回仅 product_code (BOM 可能没填 sku_code)
-        rows = db.execute(base.where(BomLine.product_code.in_(pcs))).all()
-        if rows:
-            return rows
-    if order.sku_code:
-        return db.execute(base.where(BomLine.sku_code == order.sku_code)).all()
-    return []
+            return rows, "exact"
+    return [], "missing"
+
+
+def _bom_rows_for_order(db: Session, order: Order) -> list:
+    return _resolve_bom_for_order(db, order)[0]
+
+
+def bom_match_status(db: Session, order_id: int) -> dict:
+    order = db.get(Order, order_id)
+    if not order:
+        raise ValueError(f"order {order_id} not found")
+    rows, mode = _resolve_bom_for_order(db, order)
+    codes = {r[0].material_code for r in rows}
+    retained = [it.id for it in get_checklist(db, order_id)
+                if it.source == "bom" and it.material_code not in codes
+                and _has_purchase_progress(it)]
+    pending = mode in ("missing", "ambiguous") or bool(retained)
+    message = "该规格尚无明确配件清单，请核对 BOM，不能套用其他规格。" if mode == "missing" else (
+        "该规格对应多个产品，请先核对产品归属。" if mode == "ambiguous" else "")
+    if retained:
+        message += "有配件已填写采购或物流记录，但不在当前 BOM 中，已保留，请人工核对。"
+    return {"status": "pending_review" if pending else "matched", "match_type": mode,
+            "message": message, "retained_item_ids": retained}
+
+
+def _has_purchase_progress(item: OrderAccessoryItem) -> bool:
+    return bool(item.status not in ("未采购", "工厂提供") or any(
+        getattr(item, field, None) for field in (
+            "purchase_no", "part_purchase_id", "tracking_no", "carrier_code", "carrier_name",
+            "tracking_events", "tracking_last_status", "tracking_updated_at", "self_delivered", "remark",
+        )))
 
 
 def _bom_item_fields(order: Order, line: BomLine, mat_name, mat_unit) -> dict:
@@ -161,7 +199,8 @@ def generate_for_order(db: Session, order_id: int) -> list[OrderAccessoryItem]:
 def resync_for_order(db: Session, order_id: int) -> list[OrderAccessoryItem]:
     """按当前 BOM 重新对齐配件清单 (source=bom): 刷新名字/数量、删掉不在 BOM 里的串料行、补齐缺失。
 
-    保留 source=客户备注 的行, 以及已对上料号的行上已填的采购/物流状态 —— 只修错的, 不丢进度。
+    保留非bom手工行。失配bom行仅在没有采购/物流/人工备注时删除；已有进度的行保留待核。
+    已对上料号的行刷新BOM数量，同时保留采购/物流状态。
     用于修复历史脏数据(如一个 sku_code 串了两个产品的料)。
     """
     order = db.get(Order, order_id)
@@ -184,11 +223,19 @@ def resync_for_order(db: Session, order_id: int) -> list[OrderAccessoryItem]:
 
     removed = 0
     for code, it in existing.items():
-        if code not in correct:        # BOM 里已没有的料(串料/旧数据) → 删
-            db.delete(it)
-            removed += 1
+        if code not in correct:        # 只清理无人工作业记录的旧自动行。
+            if not _has_purchase_progress(it):
+                db.delete(it)
+                removed += 1
+
+    manual_codes = set(db.execute(select(OrderAccessoryItem.material_code).where(
+        OrderAccessoryItem.order_id == order_id,
+        OrderAccessoryItem.source != "bom",
+    )).scalars().all())
 
     for code, (line, mat_name, mat_unit) in correct.items():
+        if code in manual_codes:
+            continue  # 同料号的客户备注/手工记录不覆盖、不重复插入。
         f = _bom_item_fields(order, line, mat_name, mat_unit)
         it = existing.get(code)
         if it is not None:             # 已存在且 BOM 仍有 → 刷新名字/数量/单位, 保留状态/快递

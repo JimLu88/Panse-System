@@ -380,6 +380,11 @@ export interface AccessoryItem {
 export const listAccessories = (orderId: number) =>
   api.get<AccessoryItem[]>(`/api/orders/${orderId}/accessories`).then((r) => r.data);
 
+export const getAccessoryBomStatus = (orderId: number) =>
+  api.get<{ status: 'matched' | 'pending_review'; match_type: string; message: string; retained_item_ids: number[] }>(
+    `/api/orders/${orderId}/accessories/bom-status`,
+  ).then((r) => r.data);
+
 export const regenerateAccessories = (orderId: number) =>
   api.post<AccessoryItem[]>(`/api/orders/${orderId}/accessories/regenerate`).then((r) => r.data);
 
