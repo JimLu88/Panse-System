@@ -792,12 +792,13 @@ class _Normalizer:
                 numerator, denominator = rate.as_integer_ratio()
                 formula_id = f'{period_key}:{category}:formula'
                 base_label = '原费用记录金额' if basis.get('tax_base_source_field') else '原订单净金额'
+                fee_label = '平台' if category == 'platform' else '税'
                 self.n['price_formula_rows'].append({'id': formula_id, 'order_id': oid,
                     'component_id': f'{period_key}:{category}', 'month': month, 'category': category,
                     'unit_amount_cents': fee_base if numerator else 0,
                     'quantity_numerator': numerator or 1, 'quantity_denominator': denominator,
                     'amount_cents': estimate, 'source_version': 'existing_platform_tax_rate_v1',
-                    'formula_description': f'{base_label}×原{category}费率{rate}；本金不计营业收入',
+                    'formula_description': f'{base_label}×原{fee_label}费率{rate*100:g}%；本金不计营业收入',
                     'effective_on': iso_day(o.get('order_date'))})
                 basis['estimate_formula_id'] = formula_id
             self.component(None if period_key else oid, month, category, estimate,

@@ -617,7 +617,7 @@ NODES[-2]['sources'] += [source('main.py','app.include_router(unified_finance_ap
 NODES += [
     node('finance.unified_calculation_center','分类费用与实际公式清单','finance','每月分类/预估替换/实际/待核销/实际安装公式','services/unified_finance_calculation_center.py','def attach','唯一费用组件加总；待核付款单列不再叠加成本，未核金额明确显示；公式清单从实际安装表达式生成。'),
     node('finance.unified_historical_expenses','历史费用分项与本金分离','finance','历史原明细/原费率/唯一付款/跨月核销','services/unified_finance_historical_expenses.py','def normalize','原佣金、快递及平台税费逐项进入同一费用组件；原导入快递默认与原费率以飞书公式显示，总额和本金不再相加，不执行交易。'),
-    node('finance.unified_platform_extras','原件额外平台服务费用','finance','原备注精确单号/额外服务扣费/付款/退款待配','services/unified_finance_platform_extras.py','def normalize','明确消费者体验服务费单列，不冲掉原消费券预估；已有确认整项、镜像或费用引用须先核覆盖；未配返还保留原扣款预留。'),
+    node('finance.unified_platform_extras','原件额外平台服务费用','finance','原备注精确单号/额外服务扣费/付款/退款待配','services/unified_finance_platform_extras.py','def normalize','明确消费者体验服务费单列；确认整项与同单基费及额外费原件恰好闭合只核销，不加第二遍；取消单真实费用保留，缺原订单暂列付款月保守预留，未知返还不释放。'),
     node('finance.unified_cost_tables','分类费用覆盖独立表','finance','同一费用段/原预估/实账/替换范围','services/unified_finance_cost_tables.py','def attach','14类独立表逐行引用同一费用公式；付款不再次计费，未知类别单列，缺金额保留未知。'),
     node('finance.unified_inventory','库存原件与精确领用成本','finance','期初数量价值/批次分位/退回/晚到实价','services/unified_finance_inventory.py','def calculate_inventory','缺期初不拿现价倒造；同范围实账只替换一次，晚到成本保留调整。'),
     node('finance.unified_settlement_evidence','已有费用与付款去重','finance','原账单/供应商结算批次/分次付款/税费期间/已确认归主单','services/unified_finance_settlement_evidence.py','def settlement_cash_evidence','现金付款不再作为付款月新费用；逐单未分配不伪造已付，保留原预估及未核差额。'),

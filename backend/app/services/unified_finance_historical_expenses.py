@@ -41,12 +41,15 @@ def normalize(normalizer):
         valid_order = (len(matches) == 1 and matches[0].get('is_refill')
                        and matches[0].get('status') in {'signed', 'completed', 'shipped'}
                        and amount(matches[0].get('refund_amount') or '0') == 0)
-        if (id_counts[row.get('id')] != 1 or counts[oid] != 1 or not (standalone or valid_order)):
+        closed_payment_candidate = (len(matches) == 1 and matches[0].get('is_refill')
+            and matches[0].get('status') in {'cancelled', 'closed'} and bool(row.get('alipay_flow_no'))
+            and amount(row.get('commission')) is not None)
+        if (id_counts[row.get('id')] != 1 or counts[oid] != 1 or not (standalone or valid_order or closed_payment_candidate)):
             n.gap('historical_expense_identity_review',
                   '历史费用对应订单状态、退款或唯一身份待核；不套普通商品成本',
                   key=f'refill_records:{row.get("id")}', month=month)
             continue
-        eligible[row['id']] = (row, matches[0] if valid_order else None, month)
+        eligible[row['id']] = (row, matches[0] if valid_order or closed_payment_candidate else None, month)
 
     fee_events, fee_conflicts = defaultdict(list), set()
     for flow in n.tables.get('alipay_flows', []):
@@ -93,10 +96,18 @@ def normalize(normalizer):
 
     for identity, (row, order, month) in eligible.items():
         oid = str(row['order_no'])
+        cancelled = bool(order and order.get('status') in {'cancelled', 'closed'})
+        if cancelled and str(row.get('alipay_flow_no') or '') not in payments:
+            n.gap('historical_expense_identity_review',
+                '取消订单原费用缺精确付款证明；没有把未发生的商品费用重新算入',
+                key=f'refill_records:{identity}', month=month)
+            continue
         for field, category, label, owner in (
-            ('commission', 'historical_commission', '历史佣金', row),
+            ('commission', '历史佣金', '历史佣金', row),
             ('refill_freight', 'logistics', '历史快递费', row),
         ):
+            if cancelled and field != 'commission':
+                continue  # Only the independently proven fee survives cancellation.
             key = f'historical-expense:{identity}:{field}'
             value = amount(owner.get(field))
             default_freight = field == 'refill_freight' and owner.get(field) in (None, '')
@@ -120,6 +131,7 @@ def normalize(normalizer):
                     'expense_label': label, 'rule': 'saved_historical_expense_detail_v1',
                     'saved_total_not_added': True, 'principal_not_revenue': True,
                     'sales_order_linked': order is not None,
+                    'cancelled_order_verified_fee_only': cancelled,
                     'original_default_freight_used': default_freight})
             if default_freight:
                 formula_id = key + ':formula'
@@ -142,6 +154,9 @@ def normalize(normalizer):
                 event['source_category'] = 'historical_commission'
                 n.allocate_payment(event, key, value, key)
                 n.claimed_expense_flows.add(event['id'])
+
+        if cancelled:
+            continue
 
         gross = amount(order.get('paid_amount') if order else row.get('order_amount'))
         if gross is None:

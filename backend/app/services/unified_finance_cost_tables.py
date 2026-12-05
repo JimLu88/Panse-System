@@ -16,7 +16,7 @@ GROUPS = {
     'tax': ('税费', ('tax', '税费')),
     'rent': ('房租', ('rent', '房租')),
     'salary': ('人工费用', ('salary', '人工费用')),
-    'marketing': ('营销推广', ('marketing', '营销推广', 'historical_commission')),
+    'marketing': ('营销推广', ('marketing', '营销推广', 'historical_commission', '历史佣金')),
     'software': ('AI与软件', ('ai_software', 'AI与软件')),
     'samples': ('样品开发', ('sample_development', '样品开发')),
     'aftersales': ('售后', ('aftersales', '售后')),
@@ -115,6 +115,11 @@ def build_rows(calc, result):
         if item.get('source_basis', {}).get('rule') == 'explicit_platform_extra_original_v1':
             row['费用项目'] = item['source_basis']['expense_label']
             row['覆盖依据'] = '原件额外服务费；原平台费和消费券预估保留；' + item['treatment']
+            if item['source_basis'].get('sales_order_included') is False:
+                row['订单编号'] = item['source_basis']['original_order_id']
+                row['覆盖依据'] = '原订单未计销售，真实服务费仍单独核算；' + item['treatment']
+            if item['source_basis'].get('expense_month_provisional'):
+                row['覆盖依据'] = '原订单缺失，按已扣款保留费用，暂列付款月；核准后调整原月份，不重复扣费'
         rows['coverage_'+item['group']].append(row)
     return rows
 

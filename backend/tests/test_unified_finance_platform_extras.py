@@ -87,3 +87,56 @@ def test_official_withholding_wrapper_uses_exact_purpose_not_payer_identity():
 def test_individual_business_account_explicit_platform_fee_also_included():
     raw=source();raw['tables']['alipay_flows'][0]['account']='个体户私账'
     assert len(extras(build_snapshot(source=raw)))==1
+
+
+@pytest.mark.parametrize('change',[{'status':'cancelled'},{'is_refill':True},{'status':'closed'}])
+def test_excluded_sale_does_not_erase_genuine_separate_service_charge(change):
+    raw=source();raw['tables']['orders'][0].update(change)
+    snap=build_snapshot(source=raw);result=calculate(snap)
+    assert not snap['normalized']['orders']
+    c=extras(snap)[0]
+    assert c['order_id'] is None and c['source_basis']['original_order_id']==OID
+    computed=next(r for r in result['datasets']['components'] if r['id']==c['id'])
+    assert computed['cost_cents']==26 and computed['paid_cents']==26
+    assert not any(e['code']=='invalid_component' for e in result['datasets']['exceptions'])
+
+
+def test_missing_order_keeps_actual_debit_as_visible_provisional_cost_not_zero():
+    raw=source();raw['tables']['orders']=[]
+    snap=build_snapshot(source=raw);result=calculate(snap)
+    c=extras(snap)[0]
+    assert c['month']=='2026-07' and c['estimate_cents']==26 and not c['actuals']
+    assert not snap['normalized']['orders'] and c['source_basis']['expense_month_provisional']
+    assert next(r for r in result['datasets']['components'] if r['id']==c['id'])['cost_cents']==26
+    assert any(g['code']=='platform_extra_order_month_missing' and g['reserve_cents']==26 for g in snap['normalized']['gaps'])
+
+
+def confirmed_source(total):
+    raw=source();raw['tables']['orders'][0].update(platform_fee=total,platform_field_state={'platform_fee_basis':'confirmed_amount'})
+    raw['tables']['order_settlements']=[
+        {'id':1,'order_no':OID,'pay_no':'BASE','settle_time':'2026-07-01T10:00:00',
+         'income':'0','expense':'0.13','description':'基础软件服务费'},
+        {'id':2,'order_no':OID,'pay_no':'IN','settle_time':'2026-07-01T10:00:01',
+         'income':'1000','expense':'0','description':'交易收入'}]
+    return raw
+
+
+def test_confirmed_whole_fee_exactly_closes_base_and_extra_payment_no_second_cost():
+    snap=build_snapshot(source=confirmed_source('0.39'));result=calculate(snap)
+    assert not extras(snap)
+    base=next(r for r in result['datasets']['components'] if r['id']==f'order:{OID}:platform')
+    assert base['cost_cents']==39 and base['paid_cents']==39
+    audit=next(r for r in result['datasets']['cash_treatment'] if r['id']=='alipay:1')
+    assert audit['allocated_cents']==26 and audit['excess_cents']==0 and audit['pending_cents']==0
+
+
+def test_disproved_zero_confirmation_does_not_hide_different_actual_extra_fee():
+    snap=build_snapshot(source=confirmed_source('0'));result=calculate(snap)
+    assert len(extras(snap))==1 and extras(snap)[0]['actuals'][0]['amount_cents']==26
+    assert not any(e['code']=='invalid_allocation' for e in result['datasets']['exceptions'])
+
+
+def test_unclosed_confirmed_aggregate_not_guessed_by_nearby_amount():
+    snap=build_snapshot(source=confirmed_source('0.40'))
+    assert not extras(snap) and not snap['normalized']['allocations']
+    assert any(g['code']=='platform_extra_coverage_review' for g in snap['normalized']['gaps'])

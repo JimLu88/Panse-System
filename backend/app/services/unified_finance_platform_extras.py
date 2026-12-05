@@ -13,6 +13,18 @@ def normalize(n):
         'refill_records', 'outsourcing_expenses', 'brand_marketing') for r in n.tables.get(table, [])
         if r.get('alipay_flow_no')}
     rows = defaultdict(list)
+    def usable(flow, event, oid):
+        if not event:
+            return False
+        original_key = ':'.join(str(flow.get(k)) for k in
+            ('account', 'transaction_no', 'transaction_type', 'amount', 'balance'))
+        mirrored = 'ali:' + md5(original_key.encode('utf-8')).hexdigest()
+        return (identities[flow['id']] == 1 and event['account_id'] in {'account:企业号', 'account:个体户私账'}
+            and event['amount_cents'] < 0 and flow.get('reconciliation_type') == 'platform_fee'
+            and str(flow.get('platform_order_no') or oid) == oid and mirrored not in statements
+            and str(flow.get('transaction_no')) not in references
+            and event['id'] not in n.claimed_expense_flows and event.get('kind') != 'internal_transfer'
+            and not any(a['payment_id'] == f'payment:{event["id"]}' for a in n.n['allocations']))
     for flow in flows:
         text = str(flow.get('remark') or '')
         fee_pattern = r'消费者体验提升计划服务费_订单号(\d{12,30})'
@@ -21,51 +33,74 @@ def normalize(n):
         if match:
             rows[match[1]].append(flow)
     for oid, source_rows in rows.items():
-        order = n.active_orders.get(oid)
+        order = n.orders.get(oid)
+        sales_linked = oid in n.active_orders
         # A saved confirmed whole platform cost may already include this fee;
         # its aggregate alone cannot establish the remaining coverage range.
         confirmed = bool(order and (order.get('platform_field_state') or {}).get('platform_fee_basis') == 'confirmed_amount')
-        if not order or orders[oid] != 1 or confirmed:
+        provisional_month = order is None
+        events = [n.cash_by_id.get(f'alipay:{r.get("id")}') for r in source_rows]
+        base = n.components_by_id.get(f'order:{oid}:platform')
+        receipts = [r for r in n.n['receivables'] if r['order_id'] == oid]
+        base_fee = receipts[0].get('settlement_fee_cents') if len(receipts) == 1 else None
+        complete_extra = all(usable(f, e, oid) for f, e in zip(source_rows, events))
+        saved = n.amount(order, 'platform_fee', oid) if confirmed else None
+        if confirmed and orders[oid] == 1 and base and type(base_fee) is int and complete_extra:
+            known = sum(a['amount_cents'] for a in base['actuals'])
+            extra = sum(-e['amount_cents'] for e in events)
+            # Exact closure of the confirmed WHOLE fee with its own order's
+            # original base settlement and named extra debits: clear, not add.
+            if saved is not None and saved > 0 and saved == known == base_fee + extra:
+                for event in events:
+                    n.allocate_payment(event, base['id'], -event['amount_cents'], 'confirmed-extra:'+event['id'])
+                    n.claimed_expense_flows.add(event['id'])
+                base['source_basis']['confirmed_extra_source_ids'] = [e['source_id'] for e in events]
+                continue
+            # A historical zero was already disproved by explicit base-fee
+            # statements. It cannot certify that this different debit is paid.
+            if (saved == 0 and base_fee > 0 and known == base_fee and base['actuals']
+                    and all(not a['final'] and (a.get('evidence') or {}).get('basis') ==
+                        'explicit_software_service_fee; activity_estimate_not_released' for a in base['actuals'])):
+                confirmed = False
+        if orders[oid] > 1 or confirmed or (order and not n.month(order.get('order_date'))):
             for row in source_rows:
                 if f'alipay:{row.get("id")}' in n.cash_by_id:
                     n.gap('platform_extra_coverage_review',
-                        '原件已写明额外平台服务费；订单不在本批有效销售或已有整项确认，先核原覆盖范围',
+                        '原件已写明额外平台服务费；原订单身份、日期或整项确认覆盖范围待核',
                         key=f'alipay:{row.get("id")}', month=n.month(order.get('order_date')) if order else None)
             continue
         # Positive returns need exact debit pairing, not arbitrary netting.
-        events = [n.cash_by_id.get(f'alipay:{r.get("id")}') for r in source_rows]
         has_return = any(e and e['amount_cents'] >= 0 for e in events)
         for flow, event in zip(source_rows, events):
             if not event:
                 continue
+            expense_month = n.month(order['order_date']) if order else event['date'][:7]
             key = f'platform-extra:{flow["id"]}'
-            original_key = ':'.join(str(flow.get(k)) for k in
-                ('account', 'transaction_no', 'transaction_type', 'amount', 'balance'))
-            mirrored = 'ali:' + md5(original_key.encode('utf-8')).hexdigest()
-            has_allocation = any(a['payment_id'] == f'payment:{event["id"]}' for a in n.n['allocations'])
-            if (identities[flow['id']] != 1 or event['account_id'] not in {'account:企业号', 'account:个体户私账'}
-                    or event['amount_cents'] >= 0 or flow.get('reconciliation_type') != 'platform_fee'
-                    or str(flow.get('platform_order_no') or oid) != oid
-                    or mirrored in statements or str(flow.get('transaction_no')) in references
-                    or event['id'] in n.claimed_expense_flows or has_allocation
-                    or event.get('kind') == 'internal_transfer'):
+            if not usable(flow, event, oid):
                 n.gap('platform_extra_coverage_review',
                     '额外平台服务费存在退款、镜像或其他费用引用；未重复列支',
-                    key=event['id'], month=n.month(order['order_date']))
+                    key=event['id'], month=expense_month)
                 continue
             value = -event['amount_cents']
-            n.component(oid, n.month(order['order_date']), 'platform', value, actual=None if has_return else value,
+            n.component(oid if sales_linked else None, expense_month, 'platform', value,
+                actual=None if has_return or provisional_month else value,
                 evidence={'source_id': event['source_id'], 'cash_event_id': event['id'],
                     'basis': 'exact_named_consumer_experience_service'}, key=key,
                 source_basis={'source_id': event['source_id'], 'expense_label': '消费者体验提升计划服务费',
                     'rule': 'explicit_platform_extra_original_v1',
+                    'original_order_id': oid, 'sales_order_included': sales_linked,
+                    'expense_month_provisional': provisional_month,
                     'order_identity_basis': 'original_remark_exact_order_number',
-                    'management_reserve': has_return, 'payment_cash_id': event['id'],
+                    'management_reserve': has_return or provisional_month, 'payment_cash_id': event['id'],
                     'base_fee_reserve_unchanged': True})
             if has_return:
                 n.gap('platform_extra_refund_pairing_review',
                     '额外平台服务费有返还待配对，先保留原扣款成本，未把未配对返还当利润',
-                    key=event['id'], month=n.month(order['order_date']),
+                    key=event['id'], month=expense_month,
                     component=key, reserve=value, blocking=True)
+            if provisional_month:
+                n.gap('platform_extra_order_month_missing',
+                    '已按原扣款金额保留费用，暂列付款月；原订单缺失，取得订单后改归原月份，不再新增扣费',
+                    key=event['id'], month=expense_month, component=key, reserve=value, blocking=True)
             n.allocate_payment(event, key, value, key)
             n.claimed_expense_flows.add(event['id'])

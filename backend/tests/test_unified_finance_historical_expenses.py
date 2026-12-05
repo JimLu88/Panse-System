@@ -51,7 +51,7 @@ def test_two_records_share_one_exact_payment_without_copying_whole_amount():
     assert sum(a['amount_cents'] for c in historical(snap) for a in c['actuals']) == 3000
 
 
-@pytest.mark.parametrize('change', [{'status': 'cancelled'}, {'is_refill': False}, {'refund_amount': '10'}])
+@pytest.mark.parametrize('change', [{'is_refill': False}, {'refund_amount': '10'}])
 def test_invalid_order_evidence_never_posted_as_historical_expense(change):
     raw = source(); raw['tables']['orders'][0].update(change)
     snap = build_snapshot(source=raw)
@@ -86,7 +86,7 @@ def test_actual_two_account_transfer_never_reclassified_as_fee():
     raw = source()
     raw['tables']['alipay_flows'].append(dict(raw['tables']['alipay_flows'][0], id=2, account='企业号', amount='15'))
     snap = build_snapshot(source=raw)
-    assert not any(c['category'] == 'historical_commission' for c in historical(snap))
+    assert not any(c['category'] == '历史佣金' for c in historical(snap))
     assert all(e['kind'] == 'internal_transfer' for e in snap['normalized']['cash_events'])
 
 
@@ -102,7 +102,7 @@ def test_other_expense_classification_is_not_rewritten():
     raw = source(); raw['tables']['alipay_flows'][0]['reconciliation_type'] = 'ai_software'
     snap = build_snapshot(source=raw)
     assert snap['normalized']['cash_events'][0]['source_category'] == 'ai_software'
-    assert not any(c['category'] == 'historical_commission' for c in historical(snap))
+    assert not any(c['category'] == '历史佣金' for c in historical(snap))
 
 
 def test_known_zero_remains_zero_no_total_added():
@@ -118,6 +118,18 @@ def test_shipped_historical_order_keeps_saved_estimates_before_signoff():
     assert len(historical(snap))==4
     assert not any(c['actuals'] for c in historical(snap))
     assert not snap['normalized']['orders']
+
+
+def test_cancelled_order_only_retains_exactly_paid_commission_not_goods_or_tax():
+    raw=source();raw['tables']['orders'][0]['status']='cancelled'
+    snap=build_snapshot(source=raw);costs=historical(snap)
+    assert len(costs)==1 and costs[0]['category']=='历史佣金'
+    assert costs[0]['actuals'][0]['amount_cents']==1500
+    assert not snap['normalized']['orders']
+    raw['tables']['alipay_flows']=[]
+    snap=build_snapshot(source=raw)
+    assert not historical(snap)
+    assert any(g['code']=='historical_expense_identity_review' for g in snap['normalized']['gaps'])
 
 
 def test_complete_original_period_record_does_not_require_sales_order():
