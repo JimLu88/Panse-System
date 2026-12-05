@@ -98,6 +98,7 @@ IMPLEMENTATION_FILES = (
     "purchase_cost_link_service.py", "order_financials.py", "accessory_checklist_service.py",
     "unified_finance_settlement_evidence.py", "order_cost_service.py",
     "unified_finance_engine.py", "unified_finance_source.py", "unified_finance_pricing.py",
+    "unified_finance_custom_estimate.py", "custom_order_reconcile_service.py",
     "unified_finance_price_formulas.py", "unified_finance_formulas.py", "unified_finance_formula_extensions.py",
     "unified_finance_feishu.py", "unified_finance_adapter.py", "unified_finance_projection.py",
     "unified_finance_rolling.py", "unified_finance_schema.py", "unified_finance_notes.py",

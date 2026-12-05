@@ -103,6 +103,9 @@ def build_rows(calc, result):
             '覆盖依据': item['treatment'],
             '详情': json.dumps(item, ensure_ascii=False, sort_keys=True),
             **{name+'已知': int(type(item[source]) is int) for name, source in MONEY.items()}})
+        if item.get('source_basis', {}).get('rule') == 'erp_custom_fallback_85_20260617_missing_cost_v1':
+            row['费用项目'] = '定制整单预估'
+            row['覆盖依据'] = item['source_basis']['formula_description'] + '；' + item['treatment']
         rows['coverage_'+item['group']].append(row)
     return rows
 

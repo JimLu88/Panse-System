@@ -567,6 +567,10 @@ class _Normalizer:
     def physical(self, o, oid, month, price):
         values = {cat: self.amount(o, ef, oid) for cat, ef, _ in COMPONENTS}
         original_values = dict(values)
+        # A generic custom SKU can arrive with is_custom=False and no product
+        # code. Recover only its missing whole-order reserve, never old fields.
+        if self.missing_custom_estimate(o, oid, month, price, values):
+            return
         if not o.get("is_custom") and price["status"] in {"historical", "current_dated", "composed_children"} and price["quantity"]:
             for category in values:
                 unit = price["unit_components_cents"].get(category)
@@ -653,6 +657,43 @@ class _Normalizer:
                 self.n["actual_cost_evidence"].append({"order_id": oid, "category": category,
                     "amount_cents": actual, "source_id": f"orders:{o.get('id')}:{af}",
                     "coverage_confirmed": False, "payment_confirmed": False})
+
+    def missing_custom_estimate(self, o, oid, month, price, values):
+        from app.services.unified_finance_custom_estimate import missing_custom_formula
+        formula = missing_custom_formula(o, oid, month, price, values)
+        if formula is None:
+            return False
+        actuals = {cat: self.amount(o, af, oid) for cat, _, af in COMPONENTS}
+        # The 85% estimate includes ALL physical costs. Partial actuals do not
+        # prove which share they replace; retain the larger whole, never add it.
+        known = sum(max([v for v in (values[cat], actuals[cat])
+                         if v is not None and v >= 0], default=0) for cat in values)
+        amount = formula['amount_cents']
+        normalized_order = next(row for row in self.n['orders'] if row['id'] == oid)
+        normalized_order.update(is_custom=True, custom_identity_basis='orders.sku')
+        self.n['price_formula_rows'].append(formula)
+        self.component(oid, month, 'unallocated_product_cost', amount,
+            reserve=max(amount, known), source_basis={
+                'rule': formula['source_version'], 'estimate_formula_id': formula['id'],
+                'formula_description': formula['formula_description'],
+                'scope': '整单商品、配件、打包、物流、安装；税费和平台费另计',
+                'paid_amount_cents': formula['unit_amount_cents'],
+                'stored_components_cents': values, 'actual_candidates_cents': actuals,
+                'source_id': f"orders:{o.get('id')}", 'estimated_not_actual': True})
+        self.n['manual_decisions'].append({'order_id': oid,
+            'decision': 'existing_custom_rule_missing_cost',
+            'formula_id': formula['id'], 'original_is_custom': bool(o.get('is_custom')),
+            'source_id': f"orders:{o.get('id')}"})
+        for category, _, field in COMPONENTS:
+            if actuals[category] is not None:
+                self.n['actual_cost_evidence'].append({'order_id': oid, 'category': category,
+                    'amount_cents': actuals[category], 'source_id': f"orders:{o.get('id')}:{field}",
+                    'coverage_confirmed': False, 'payment_confirmed': False})
+        self.gap('custom_estimate_unsplit',
+            '已按原定制规则计入整单预估；分项实账须明确覆盖范围后替换，不另加一遍',
+            key=oid, reserve=max(amount, known), component=f'order:{oid}:unallocated_product_cost',
+            action='保留整单预估，按对应订单及费用范围核实后覆盖')
+        return True
 
     def platform_and_tax(self, o, oid, month, gross):
         from decimal import Decimal, ROUND_HALF_UP

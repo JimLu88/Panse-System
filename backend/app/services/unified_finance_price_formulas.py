@@ -13,7 +13,7 @@ from app.services.unified_finance_feishu import field, rounding_expression
 
 TABLE = "calculation_07"
 TEXT_FIELDS = ("内容/订单", "记录编号", "批次", "月份", "订单编号", "组件编号", "分类",
-               "原标识", "运算", "依赖编号", "来源版本", "生效日期")
+               "原标识", "运算", "依赖编号", "来源版本", "生效日期", "公式说明", "取整方式")
 NUMBER_FIELDS = ("数量", "数量分母", "单价分", "输入已知", "依赖完整")
 
 
@@ -23,8 +23,13 @@ def install_price_formulas(calc):
         if spec["field_name"] not in existing:
             calc.ensure_input_field(TABLE, spec)
     r = lambda name: calc.ref(TABLE, name)
+    product = f'({r("单价分")}*{r("数量")})'
+    divisor = r('数量分母')
+    whole, tail = f'INT({product}/{divisor})', f'MOD({product},{divisor})'
+    even = f'({whole}+IF({tail}*2>{divisor},1,IF({tail}*2={divisor},MOD({whole},2),0)))'
     base = calc.formula(TABLE, "基础核算分", f'IF(AND({r("运算")}="unit",{r("输入已知")}=1),'
-        f'{rounding_expression(r("单价分")+"*"+r("数量"),r("数量分母"))},0)')
+        f'IF({r("取整方式")}="ERP原舍入",{even},'
+        f'{rounding_expression(r("单价分")+"*"+r("数量"),r("数量分母"))}),0)')
     condition = f'CONTAINTEXT({r("依赖编号")},"|"&{calc.ref(TABLE,"原标识",True)}&"|")'
     matches = [("批次", "批次")]
     count = calc.filtered(TABLE, "原标识", TABLE, matches, extra=[condition], function="COUNTA")
@@ -94,7 +99,12 @@ def build_price_rows(calc, result, snapshot):
             else:
                 product = _integer(_integer(unit) * _integer(qty, positive=True))
                 denominator = _integer(divisor, positive=True)
-                value = _half_up(product, denominator)
+                if row.get('rounding_mode') == 'half_even':
+                    q, remainder = divmod(abs(product), denominator)
+                    value = _integer((q + int(remainder * 2 > denominator or
+                        (remainder * 2 == denominator and q % 2))) * (-1 if product < 0 else 1))
+                else:
+                    value = _half_up(product, denominator)
             flat[identity] = [identity]
             complete[identity] = True
         else:
@@ -122,6 +132,8 @@ def build_price_rows(calc, result, snapshot):
                     "依赖编号": "|" + "|".join(flat.get(identity, [])) + "|" if is_sum else "",
                     "来源版本": str(item.get("source_version") or ""),
                     "生效日期": str(item.get("effective_on") or ""),
+                    "公式说明": str(item.get("formula_description") or "原单价×数量/数量分母；组合项按依赖加总"),
+                    "取整方式": 'ERP原舍入' if item.get('rounding_mode') == 'half_even' else '四舍五入',
                     "单价分": item.get("unit_amount_cents") or 0,
                     "数量": item.get("quantity_numerator") or 0,
                     "数量分母": item.get("quantity_denominator") or 1,
