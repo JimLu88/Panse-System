@@ -70,3 +70,28 @@ def test_personal_split_count_and_amount_keeps_refund_ambiguity():
     assert 'invalid_original_row:5' in d['issues']
     assert 'original_control_mismatch:expense_cents' in d['issues']
     assert not d['ok']
+
+
+@pytest.mark.parametrize('first,last',[
+    ('2026031210002001830251525889|20260907710172088302', 'vouchercore|2026090700073032836300U8QTMP'),
+    ('10001_Rrefund', 'F-capital-general-C-CG626090710162070571'),
+])
+def test_composite_business_ids_at_both_boundaries_are_not_omitted(first,last):
+    body=enterprise().replace(b'1,10001,',f'1,{first},'.encode()).replace(b'2,10001,',f'2,{last},'.encode())
+    result=parse(body)
+    assert [r['transaction_no'] for r in result['rows']]==[first,last]
+    assert result['measured']==dict(row_count=2,income_cents=1000,expense_cents=300)
+    assert not any(i.startswith('original_control_mismatch') for i in result['issues'])
+
+
+@pytest.mark.parametrize('before,after',[
+    (b'1,10001,',b'1,,') ,
+    (b'1,10001,2026-10-15 09:00:00',b'1,alpha,invalid-date'),
+    (b'2,10001,',b'2,=bad,') ,
+])
+def test_invalid_boundary_row_remains_in_validation(before,after):
+    result=parse(enterprise().replace(before,after))
+    assert result['layout']['data_start']==4
+    assert result['layout']['data_end']==5
+    assert any(i.startswith('invalid_original_row:') for i in result['issues'])
+    assert 'original_control_mismatch:row_count' in result['issues']

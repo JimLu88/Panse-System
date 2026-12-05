@@ -360,11 +360,22 @@ inserted into absent official summary cells to manufacture a successful control.
     if enterprise:columns.pop('amount',None)
     for key in ('transaction_no','date','kind'):
         if key not in columns:raise ValueError('original_required_column_missing:'+key)
-    no_col=columns['transaction_no']-1
     data_indices=[]
     for i in range(header_index+1,len(grid)):
         row=grid[i]
-        if len(row)>no_col and re.fullmatch(r'\d+',row[no_col].strip()):data_indices.append(i)
+        # XLSX pads footer cells to the table width. These literal official
+        # summary/separator labels still belong outside the transaction region.
+        first_cell=str(row[0]).strip() if row else ''
+        if re.match(r'^[#\s]*(?:-{3,}|账务明细列表结束|(?:共计|总共|总计|共)\s*\d+\s*(?:笔|条)|(?:已收入|已支出|待收入|待支出|收入合计|支出合计|期初余额|期末余额|起始余额|结束余额|导出时间)\s*[:：])',first_cell):
+            continue
+        # Official business IDs may contain |, _R, or letters. Bound the data
+        # region by the complete row shape, not a numeric-only ID: otherwise
+        # valid first/last rows disappear before validation and reconciliation.
+        # Keep malformed identities/dates inside the region so the parser above
+        # reports them instead of silently turning an invalid row into no row.
+        if len(row)>=max(columns.values()) and any(
+                str(row[columns[key]-1]).strip() for key in ('transaction_no','date','kind')):
+            data_indices.append(i)
     first=data_indices[0]+1 if data_indices else header_index+2
     last=data_indices[-1]+1 if data_indices else first-1
     layout={'data_start':first,'data_end':last,'columns':columns,'controls':{},'expense_column_magnitude':enterprise}
