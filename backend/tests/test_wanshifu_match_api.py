@@ -113,3 +113,33 @@ def test_patch_404_for_missing_and_rejects_unauthenticated():
         assert r2.status_code in (401, 403)
     finally:
         app.dependency_overrides.clear()
+
+
+def test_review_get_filters_before_limit_and_preserves_old_binding():
+    from datetime import datetime
+    from decimal import Decimal
+    client, token, wid = _setup()
+    try:
+        provider = app.dependency_overrides[get_db]()
+        session = next(provider)
+        bill = session.get(WanshifuOrder, wid)
+        bill.matched_order_no, bill.match_method = _NO, "name_unique"
+        bill.created_time = datetime(2026, 3, 5)
+        bill.finished_time = datetime(2026, 3, 6)
+        order = session.query(Order).filter_by(order_no=_NO).one()
+        order.actual_install = Decimal("428")
+        session.add(WanshifuOrder(wsf_order_no="newer-manual", created_time=datetime(2026, 12, 1),
+                                 match_method="manual", matched_order_no=_NO))
+        session.commit()
+        result = client.get("/api/finance/wanshifu-orders?review_only=true&limit=1", headers=_auth(token))
+        assert result.status_code == 200
+        data = result.json()
+        assert len(data) == 1 and data[0]["id"] == wid
+        assert data[0]["match_review"]["state"] == "pending_review"
+        assert any("晚于" in reason for reason in data[0]["match_review"]["reasons"])
+        session.expire_all()
+        assert bill.matched_order_no == _NO and bill.match_method == "name_unique"
+        assert order.actual_install == Decimal("428")
+        provider.close()
+    finally:
+        app.dependency_overrides.clear()

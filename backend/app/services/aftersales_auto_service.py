@@ -35,6 +35,7 @@ def create_from_wanshifu(db: Session) -> int:
     """
     from app.models.order import Order
     from app.services import field_change_service
+    from app.services.wanshifu_order_service import review_match
 
     existing_marks = {
         r for r in db.execute(
@@ -47,17 +48,19 @@ def create_from_wanshifu(db: Session) -> int:
             WanshifuOrder.matched_order_no.isnot(None),
         )
     ).scalars().all()
+    by_no = {o.order_no: o for o in db.execute(select(Order).where(
+        Order.order_no.in_({w.matched_order_no for w in rows}))).scalars().all()}
     n = 0
     for w in rows:
+        order = by_no.get(w.matched_order_no)
+        if not review_match(w, order)["allow_cost_write"]:
+            continue
         fee = Decimal(w.service_fee or 0)
         if fee <= 0:
             continue
         mark = f"自动:万师傅单 {w.wsf_order_no}"
         is_install = "安装" in (w.service_type or "")
         if is_install:
-            order = db.execute(
-                select(Order).where(Order.order_no == w.matched_order_no)
-            ).scalar_one_or_none()
             # 只填空缺: 已有安装费 (导入/人工) 不覆盖
             if order is None or order.install_fee is not None:
                 continue

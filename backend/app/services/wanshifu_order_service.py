@@ -8,7 +8,8 @@
     D track        物流单号
     C1 name_city   收货姓名全等 + 订单地址含 区名或市名
     C2 name_unique 收货姓名在订单库唯一
-唯一命中 → matched_order_no; 多候选 → match_method='multi' + 候选写 match_note;
+候选通过日期、订单状态和身份检查后唯一命中 → matched_order_no;
+仅同名/同城不能自动配对，需相同详细收货地址。多候选 → match_method='multi';
 全不中 → match_method='none' + 原因写 match_note (2025年单/姓名不存在等)。
 幂等: wsf_order_no 唯一, 重导按新值更新非空字段, 配对结果保留人工改过的不覆盖。
 """
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
@@ -32,6 +33,7 @@ METHOD_CN = {
     "name_city": "姓名+城市", "name_unique": "姓名唯一",
     "multi": "多候选待人工", "none": "未匹配", "manual": "人工指定",
     "closed": "交易关闭不配对",
+    "needs_review": "匹配证据待核",
 }
 
 # 万师傅「常用备注」列常直接填淘宝订单号 (用户的"合并单号匹配") — 提取这串数字
@@ -308,20 +310,120 @@ def _is_closed(status: Optional[str]) -> bool:
     return "关闭" in (status or "")
 
 
+_AUTO_METHODS = {"phone_full", "phone_base", "track", "name_city", "name_unique"}
+_CN_TZ = timezone(timedelta(hours=8))
+
+
+def _phone_parts(value):
+    """Only a complete mobile number is comparable; masked/unknown text is not a conflict."""
+    value = re.sub(r"\s+", "", value or "")
+    match = re.fullmatch(r"(?:\+?86)?(1\d{10})(?:[-转](\d+))?", value)
+    return match.groups() if match else None
+
+
+def _compact(value):
+    return re.sub(r"[\s,，。;；、]+", "", value or "")
+
+
+def _detail_address(w, order):
+    left, right = _compact(w.address).removeprefix("中国"), _compact(order.customer_address).removeprefix("中国")
+    # Compare complete detailed addresses after removing the same known region prefix.
+    for region, suffix in ((w.province, "省"), (w.city, "市"), (w.district, "")):
+        if not region:
+            continue
+        bare = region.removesuffix(suffix) if suffix else region
+        tokens = sorted({region, bare, bare + suffix}, key=len, reverse=True)
+        for token in tokens:
+            left = left.removeprefix(token)
+            right = right.removeprefix(token)
+    return left, right
+
+
+def _region_conflict(w, order):
+    address = _compact(order.customer_address).removeprefix("中国")
+    province = re.match(r"^([\u4e00-\u9fff]{2,3})省", address)
+    if province:
+        if w.province and w.province.removesuffix("省") != province[1]:
+            return True
+        address = address[province.end():]
+    # Autonomous regions and renamed districts have aliases; do not guess a conflict.
+    city = re.match(r"^([^省市区县]{2,7})市", address)
+    return bool(city and w.city and w.city.removesuffix("市") != city[1])
+
+
+def review_match(w: WanshifuOrder, order: Optional[Order], *, method=None) -> dict:
+    """Pure review: never unbind an old record or rewrite its money.
+
+    Explicit manual/remark references keep their established authority. Unlabelled
+    historical links retain their old policy; they are not reported as verified.
+    All known heuristic links must pass the same checks as a new match.
+    """
+    method = w.match_method if method is None else method
+    if _is_closed(w.status):
+        return {"state": "closed", "allow_cost_write": False, "reasons": ["万师傅交易已关闭"]}
+    if method in {"manual", "remark"}:
+        return {"state": "explicit_reference", "allow_cost_write": True, "reasons": []}
+    if not method and w.matched_order_no:
+        return {"state": "legacy_preserved", "allow_cost_write": True,
+                "reasons": ["历史绑定未记录匹配方式，保留原口径，未视为重新核验通过"]}
+    if not w.matched_order_no and method not in _AUTO_METHODS:
+        return {"state": "pending_review" if method == "needs_review" else "unmatched",
+                "allow_cost_write": False,
+                "reasons": [w.match_note or "尚未匹配淘宝订单"]}
+    reasons = []
+    if order is None:
+        reasons.append("未找到对应淘宝订单")
+    elif method in _AUTO_METHODS:
+        dates = [t.astimezone(_CN_TZ).date() if t.tzinfo else t.date()
+                 for t in (w.created_time, w.finished_time) if t]
+        if not dates or not order.order_date:
+            reasons.append("缺下单或服务日期，不能自动确认先后顺序")
+        elif order.order_date > min(dates):
+            reasons.append("淘宝下单晚于安装下单或完工日期")
+        if order.status in {"cancelled", "canceled", "closed"} or any(
+                word in (order.status or "") for word in ("取消", "关闭")):
+            reasons.append("淘宝订单已取消或关闭")
+        if re.search(r"木样|样块|小样|色板", (order.product_name or "") + " " + (order.sku or "")):
+            reasons.append("木样/样块订单不能自动承接家具服务费用")
+        wp, op = _phone_parts(w.customer_phone), _phone_parts(order.customer_phone)
+        if wp and op and wp != op:
+            # Different extensions may be different recipients behind one virtual number.
+            reasons.append("完整电话或虚拟号分机不一致")
+        left, right = _detail_address(w, order)
+        # A precise street/building and number on both sides is evidence; a city alone is not.
+        left_numbers = set(re.findall(r"\d+(?:-\d+)?号", left))
+        right_numbers = set(re.findall(r"\d+(?:-\d+)?号", right))
+        if left_numbers and right_numbers and left_numbers.isdisjoint(right_numbers):
+            reasons.append("双方详细地址含不同门牌，需核对")
+        if _region_conflict(w, order):
+            reasons.append("地址省市不一致")
+        if method == "phone_full" and not (wp and wp == op):
+            reasons.append("原完整电话匹配依据已不成立")
+        elif method == "track" and not (w.tracking_no and w.tracking_no.strip() == (order.tracking_no or "").strip()):
+            reasons.append("原物流单号匹配依据已不成立")
+        elif method in {"name_city", "name_unique", "phone_base"}:
+            if not (w.customer_name and w.customer_name.strip() == (order.customer_name or "").strip()
+                    and len(left) >= 6 and left == right and re.search(r"\d", left)):
+                reasons.append("仅同名/同城/电话主段不足，缺相同详细收货地址")
+    else:
+        reasons.append("尚无可确认的自动匹配依据")
+    return {"state": "pending_review" if reasons else "verified_auto",
+            "allow_cost_write": not reasons, "reasons": list(dict.fromkeys(reasons))}
+
+
 def match_orders(db: Session, *, only_unmatched: bool = True) -> dict:
-    """给档案里的万师傅单配淘宝订单。返回 {matched, multi, none} 计数。"""
-    orders = db.query(Order.order_no, Order.customer_name, Order.customer_phone,
-                      Order.customer_address, Order.tracking_no).all()
-    by_phone_full: dict[str, set] = {}
+    """给未绑定档案配单；only_unmatched=False还复核旧绑定，不自动迁移旧费用。"""
+    orders = db.execute(select(Order)).scalars().all()
+    by_no = {o.order_no: o for o in orders}
+    by_phone_full: dict[tuple, set] = {}
     by_phone_base: dict[str, set] = {}
     by_track: dict[str, set] = {}
     by_name: dict[str, list] = {}
     for o in orders:
-        if o.customer_phone:
-            by_phone_full.setdefault(o.customer_phone.strip(), set()).add(o.order_no)
-            b = _base_phone(o.customer_phone)
-            if b:
-                by_phone_base.setdefault(b, set()).add(o.order_no)
+        phone = _phone_parts(o.customer_phone)
+        if phone:
+            by_phone_full.setdefault(phone, set()).add(o.order_no)
+            by_phone_base.setdefault(phone[0], set()).add(o.order_no)
         if o.tracking_no:
             by_track.setdefault(o.tracking_no.strip(), set()).add(o.order_no)
         if o.customer_name:
@@ -330,7 +432,8 @@ def match_orders(db: Session, *, only_unmatched: bool = True) -> dict:
     # 交易关闭不占淘宝订单 (用户 2026-07-11): 服务未发生(自动关单/重发单)。自愈: 先配上、
     # 重导后状态推进成关闭的旧配对, 每轮解绑 —— 含人工指定/人工校对的(用户同日裁定一并解绑,
     # 关闭优先级最高; 原单号留在批注可追溯)。
-    counts = {"matched": 0, "multi": 0, "none": 0, "closed": 0, "closed_cleared": 0}
+    counts = {"matched": 0, "multi": 0, "none": 0, "closed": 0, "closed_cleared": 0,
+              "pending_review": 0, "preserved": 0}
     for w in db.execute(select(WanshifuOrder).where(
             WanshifuOrder.matched_order_no.isnot(None))).scalars().all():
         if _is_closed(w.status):
@@ -353,11 +456,19 @@ def match_orders(db: Session, *, only_unmatched: bool = True) -> dict:
                 w.match_note = "交易关闭, 不参与配对"
             counts["closed"] += 1
             continue
+        # A requested recheck must not silently move a historical fee to another order.
+        # Imported/manual exact references and old automatic bindings remain traceable.
+        if w.matched_order_no or w.match_method == "manual":
+            counts["preserved"] += 1
+            if w.matched_order_no and not review_match(w, by_no.get(w.matched_order_no))["allow_cost_write"]:
+                counts["pending_review"] += 1
+            continue
         method, nos = None, set()
-        if w.customer_phone and w.customer_phone in by_phone_full:
-            method, nos = "phone_full", by_phone_full[w.customer_phone]
+        phone = _phone_parts(w.customer_phone)
+        if phone and phone in by_phone_full:
+            method, nos = "phone_full", by_phone_full[phone]
         if not method:
-            b = _base_phone(w.customer_phone)
+            b = phone[0] if phone else None
             if b and b in by_phone_base:
                 method, nos = "phone_base", by_phone_base[b]
         if not method and w.tracking_no and w.tracking_no in by_track:
@@ -371,6 +482,15 @@ def match_orders(db: Session, *, only_unmatched: bool = True) -> dict:
                 method, nos = "name_city", ac
             elif len(nc) == 1:
                 method, nos = "name_unique", {nc[0].order_no}
+        if method:
+            checked = {no: review_match(w, by_no[no], method=method) for no in nos}
+            nos = {no for no, review in checked.items() if review["allow_cost_write"]}
+            if not nos:
+                w.match_method = "needs_review"
+                w.match_note = "；".join(sorted({reason for review in checked.values()
+                                               for reason in review["reasons"]}))
+                counts["pending_review"] += 1
+                continue
         if method and len(nos) == 1:
             w.matched_order_no = next(iter(nos))
             w.match_method = method
@@ -401,10 +521,12 @@ def build_annotated_workbook(db: Session):
     ws.title = "万师傅订单匹配"
     headers = ["万师傅单号", "状态", "商品类别", "客户姓名", "客户手机号",
                "省", "市", "区", "详细地址", "净额", "服务费", "下单时间",
-               "匹配订单号", "匹配方式", "批注"]
+               "匹配订单号", "匹配方式", "批注", "匹配复核状态", "匹配复核说明"]
     ws.append(headers)
+    by_no = {o.order_no: o for o in db.execute(select(Order)).scalars().all()}
     for w in db.execute(select(WanshifuOrder).order_by(
             WanshifuOrder.created_time.desc().nullslast())).scalars().all():
+        review = review_match(w, by_no.get(w.matched_order_no))
         ws.append([
             w.wsf_order_no, w.status, w.product_category, w.customer_name,
             w.customer_phone, w.province, w.city, w.district, w.address,
@@ -414,5 +536,9 @@ def build_annotated_workbook(db: Session):
             w.matched_order_no,
             METHOD_CN.get(w.match_method or "", w.match_method),
             w.match_note,
+            {"pending_review": "待复核", "verified_auto": "自动匹配证据通过",
+             "explicit_reference": "人工或备注指定", "legacy_preserved": "历史绑定保留未复核",
+             "closed": "交易关闭", "unmatched": "未配对"}[review["state"]],
+            "；".join(review["reasons"]),
         ])
     return wb

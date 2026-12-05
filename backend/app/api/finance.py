@@ -550,15 +550,25 @@ async def import_wanshifu_orders(file: UploadFile = File(...), db: Session = Dep
 @router.get("/wanshifu-orders")
 def list_wanshifu_orders(
     only_unmatched: bool = Query(False),
+    review_only: bool = Query(False),
     limit: int = Query(500, le=2000),
     db: Session = Depends(get_db),
 ):
     from app.models.finance import WanshifuOrder
-    from app.services.wanshifu_order_service import METHOD_CN
+    from app.services.wanshifu_order_service import METHOD_CN, review_match
+    from app.models.order import Order
     stmt = select(WanshifuOrder)
     if only_unmatched:
         stmt = stmt.where(WanshifuOrder.matched_order_no.is_(None))
-    stmt = stmt.order_by(WanshifuOrder.created_time.desc().nulls_last()).limit(limit)
+    stmt = stmt.order_by(WanshifuOrder.created_time.desc().nulls_last())
+    if not review_only:
+        stmt = stmt.limit(limit)
+    rows = db.execute(stmt).scalars().all()
+    by_no = {o.order_no: o for o in db.execute(select(Order).where(
+        Order.order_no.in_({w.matched_order_no for w in rows if w.matched_order_no}))).scalars().all()}
+    if review_only:
+        # Review before pagination, so older suspicious matches cannot disappear behind recent imports.
+        rows = [w for w in rows if review_match(w, by_no.get(w.matched_order_no))["state"] == "pending_review"][:limit]
     return [{
         "id": w.id, "wsf_order_no": w.wsf_order_no, "status": w.status,
         "service_type": w.service_type,
@@ -572,7 +582,8 @@ def list_wanshifu_orders(
         "matched_order_no": w.matched_order_no,
         "match_method": METHOD_CN.get(w.match_method or "", w.match_method),
         "match_note": w.match_note,
-    } for w in db.execute(stmt).scalars().all()]
+        "match_review": review_match(w, by_no.get(w.matched_order_no)),
+    } for w in rows]
 
 
 class WanshifuMatchUpdate(BaseModel):
@@ -618,7 +629,7 @@ def update_wanshifu_match(
 
 @router.post("/wanshifu-orders/match")
 def match_wanshifu_orders(
-    rematch_all: bool = Query(False, description="true=全部重配 (人工指定的除外)"),
+    rematch_all: bool = Query(False, description="true=同时复核已有匹配，不自动改绑旧单"),
     db: Session = Depends(get_db),
 ):
     from app.services import wanshifu_order_service as wsf
