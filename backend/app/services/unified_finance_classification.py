@@ -42,6 +42,7 @@ _RULES = (
     ('refund_in', '收到退款', 'evidence', '冲回原付款或费用；反向支出需核实'),
     ('refund_out', '付出退款', 'evidence', '关联原订单退款；不能仅凭分类当作已核销'),
     ('refill_compensation', '历史补单支出', 'evidence', '核对原历史明细和付款，不重复列支，不执行交易'),
+    ('historical_commission', '历史佣金', 'evidence', '原明细逐项计费；精确付款只核销，不重复扣除'),
     ('', '未分类', 'evidence', '必须列入待核明细，不默认为零、不静默跳过'),
 )
 RULES = {code: {'id': code or 'unclassified', 'code': code, 'name': category,

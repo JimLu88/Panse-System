@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-05T04:46:40.599801+00:00",
+  "reviewed_at": "2026-12-05T05:55:21.398616+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "89c8d952eabb01743c6ec9e68ba82c93db612d85cb161705c7a2f0e4d50bb462",
+    "backend/app/services/business_relationship_catalog.py": "d305ce40c9a4926c8a851366c270f6910122ae968f3eeabe333b4cb2a0e93f56",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -171,11 +171,11 @@
     "backend/app/services/unified_finance_notes.py": "eaad49377ffcabefd2dac30c05d47c166ba73fe88fc01e367bd3f76aaba29aa3",
     "backend/app/services/unified_finance_source_catalog.py": "3122ff41f6e772dba79e1bae29ed7fe88dd0d2b5aef47adfe95b26df328bb406",
     "backend/app/services/unified_finance_store.py": "497419585fad8a3b78e5239e4b55dca830fc58c26b385e10b7b414991eeaa270",
-    "backend/app/services/unified_finance_source.py": "ff821ac74e1c5f65e74df570713bd6a54183ac232fcd386389a639ecd8a88c92",
+    "backend/app/services/unified_finance_source.py": "998a04b47a2815fba386f065678e13f21ccc3154ebdaf51f0cda74992b1193c3",
     "backend/app/models/unified_finance.py": "1bfc48cdcb3fe0cf1abcf7115140c994b1dfe81917205b3228de8ad47d3ad672",
     "backend/app/services/unified_finance_projection.py": "a5a0231c2d3600e7a29cee06af868e75444174125fc4a72b31b226315dc663cf",
     "backend/app/page_permissions.py": "01944025362613d15139eb34b8f97fd4760c6b2ba3323d09d3b87352420a0098",
-    "backend/app/services/unified_finance_pipeline.py": "e2f1fe4429a637e402794cdf4131d353384b115b00d6fa85188e7870c3d779a5",
+    "backend/app/services/unified_finance_pipeline.py": "83832ffa053716fd7a55a0ab0ad08690b8890e598c623de797b510d913ae7305",
     "backend/app/services/unified_finance_runtime.py": "ece6a2c8148f988c58104c8ae64dbb51f73d5f5a2ffa17867059678c6c24a400",
     "backend/app/services/unified_finance_price_formulas.py": "5e1ae579b7222d9992338a965a8824a8a47f5fda50bd755ec83c10dcbe9150a4",
     "backend/app/services/unified_finance_catalog_data.json": "b6764fe96868728ef1b6ff9496add702673b5ded9fea42ffdfbc4695ae33ff24",
@@ -203,7 +203,7 @@
     "backend/app/services/supplier_bill_ocr.py": "3d84e8d8de436cff5a0b01f522b6dcd8336bf56a6b978eba102191e0fa8bd28b",
     "backend/app/api/supplier_bills.py": "4a5aacb4e37d15eff44b35f1242c94ceaa99509dc018d3ebf6bd0eb9c374c076",
     "backend/app/services/unified_finance_settlement_evidence.py": "769eb80cb03f3cc66df62a433c463f330ae309fb90245481d8b76f8f5f1f2531",
-    "backend/app/services/unified_finance_classification.py": "dbb1db8a08178c23424749105abcb7d475ff116a9c3ed32514f6ff1cad25ebe0",
+    "backend/app/services/unified_finance_classification.py": "1c3b4b33510250b04250cfb555136e5bad8f8322cecc00653d8cab362e31db63",
     "backend/app/services/unified_finance_calculation_center.py": "46bce0c41b97fce1d79c1ec4b5d8ae2e5f5dd04832ea80a1b24d28bfe889f27a",
     "backend/app/services/accessory_checklist_service.py": "5f8b188215d5959281bf71e3d8c33c533fbbb213f826c501777ccd4dd545ca97",
     "backend/app/api/purchases.py": "41c4daad770c50e09bcbf3f966176277a7c3d4a9466eb16f1eb7598376c6d55d",
@@ -211,12 +211,14 @@
     "backend/app/services/purchase_cost_link_service.py": "92f7aea327dfc4f21f3d06a8b5cc0c17e593e16437485795770d31bf76bf139b",
     "backend/app/services/unified_finance_purchase_evidence.py": "e2004ea1d8782b9b7827ed2ac086cdc16edca121c6573eb08a2ba8a97e1f2b14",
     "backend/app/services/unified_finance_purchase_formulas.py": "3f59cdcb0ea30f76c7d514f651b3c43457166b826da07bdaba4b9b58c2e2112e",
-    "backend/app/services/unified_finance_cost_tables.py": "d0e497f844a1c88b3e9a1de2be44f914cdf10ff89721efd16f00ac128c165cac",
+    "backend/app/services/unified_finance_cost_tables.py": "33613cc04567e4dbf7d8494d93a0969a6d5ece6ad4af65bdf4db5921c0b36090",
     "backend/app/services/unified_finance_custom_estimate.py": "c5ac310f501ca54edb2bfa7af56cda7c249462f4dfe2e3edf2c45234409a6449",
     "backend/app/api/finance.py": "f340e639357c95ac7f0e166c3d789a356902cd81a2c2cb3e33c5152152920f22",
     "backend/app/services/order_fee_actual_service.py": "85a52a6f5c74c853581e360a96eb8527ee5e47d4fa67516a8a387a2e1d00a749",
     "backend/app/services/wanshifu_order_service.py": "759fabe009ced6ca366cbfcaab23b7d9f443f538836fc7cd08c5a25d9b11fd5e",
-    "backend/app/services/unified_finance_cash_direction.py": "39c847ff02eeed3be68b8202bbea764122198093747156ac9b94a9c801782f9c"
+    "backend/app/services/unified_finance_cash_direction.py": "39c847ff02eeed3be68b8202bbea764122198093747156ac9b94a9c801782f9c",
+    "backend/app/services/unified_finance_historical_expenses.py": "51d1c053bd29c414b98cd4af01cdb4d55a53a35007f228be7f9fd5633767c5f8",
+    "backend/app/services/unified_finance_platform_extras.py": "89cefd214a529b3749eb0232963748d3efc4dbef6b7d24d9052a165a801810bf"
   },
   "scoped_review_20261116": {
     "paths": [

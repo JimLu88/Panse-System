@@ -56,6 +56,7 @@ SETTING_KEYS = {
     "fin_fixed_cost_items", "fin_outsourcing_monthly", "fin_platform_activity_rate",
     "fin_platform_activity_since", "fin_platform_activity_until",
     "fin_platform_handling_rate", "fin_tax_rate", "fin_custom_cost_v2",
+    "refill_freight_default",
 }
 PRIVATE_FIELDS = {
     "account_no", "customer_name", "customer_phone", "customer_address",
@@ -753,7 +754,7 @@ class _Normalizer:
             action='保留整单预估，按对应订单及费用范围核实后覆盖')
         return True
 
-    def platform_and_tax(self, o, oid, month, gross):
+    def platform_and_tax(self, o, oid, month, gross, *, period_key=None, extra_basis=None):
         from decimal import Decimal, ROUND_HALF_UP
         state = o.get("platform_field_state") or {}
         window=self.coupon_window(o)
@@ -781,13 +782,25 @@ class _Normalizer:
                 self.gap("invalid_fee_rate", "费率缺失或无效", key=f"{oid}:{category}", blocking=True)
             actual = self.amount(o, "platform_fee" if category == "platform" else "tax", oid)
             confirmed = category == "platform" and state.get("platform_fee_basis") == "confirmed_amount"
-            self.component(oid, month, category, estimate,
+            basis = {"rate_key": rate_key, "gross_cents": gross, "actual_candidate_cents": actual,
+                    **({'coupon_policy_id':self.coupon_policy['id'],'coupon_window':copy.deepcopy(window)}
+                       if window and category=='platform' else {}), **(extra_basis or {})}
+            if period_key and estimate is not None:
+                numerator, denominator = rate.as_integer_ratio()
+                formula_id = f'{period_key}:{category}:formula'
+                self.n['price_formula_rows'].append({'id': formula_id, 'order_id': oid,
+                    'component_id': f'{period_key}:{category}', 'month': month, 'category': category,
+                    'unit_amount_cents': fee_base if numerator else 0,
+                    'quantity_numerator': numerator or 1, 'quantity_denominator': denominator,
+                    'amount_cents': estimate, 'source_version': 'existing_platform_tax_rate_v1',
+                    'formula_description': f'原订单净金额×原{category}费率{rate}；本金不计营业收入',
+                    'effective_on': iso_day(o.get('order_date'))})
+                basis['estimate_formula_id'] = formula_id
+            self.component(None if period_key else oid, month, category, estimate,
                 reserve=max(v for v in (estimate, actual) if v is not None) if estimate is not None or actual is not None else None,
                 actual=actual if confirmed else None,
                 evidence={"source": "orders.platform_field_state", "basis": "confirmed_amount"} if confirmed else None,
-                source_basis={"rate_key": rate_key, "gross_cents": gross, "actual_candidate_cents": actual,
-                    **({'coupon_policy_id':self.coupon_policy['id'],'coupon_window':copy.deepcopy(window)}
-                       if window and category=='platform' else {})})
+                source_basis=basis, key=f'{period_key}:{category}' if period_key else None)
 
     def normalize_fixed(self):
         try:
@@ -1618,6 +1631,10 @@ class _Normalizer:
         self.normalize_flow_expenses()
         self.normalize_receivables()
         self.deduplicate_platform_fee_aftersales()
+        from app.services.unified_finance_historical_expenses import normalize as historical_expenses
+        historical_expenses(self)
+        from app.services.unified_finance_platform_extras import normalize as platform_extras
+        platform_extras(self)
         self.add_source_coverage()
         from app.services.unified_finance_classification import rule_rows
         self.n['classification_rules'] = rule_rows(self.n['cash_events'])

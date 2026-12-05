@@ -616,6 +616,8 @@ next(n for n in NODES if n['id']=='finance.unified_adapter')['sources'] += [sour
 NODES[-2]['sources'] += [source('main.py','app.include_router(unified_finance_api.router)'),source('page_permissions.py')]
 NODES += [
     node('finance.unified_calculation_center','分类费用与实际公式清单','finance','每月分类/预估替换/实际/待核销/实际安装公式','services/unified_finance_calculation_center.py','def attach','唯一费用组件加总；待核付款单列不再叠加成本，未核金额明确显示；公式清单从实际安装表达式生成。'),
+    node('finance.unified_historical_expenses','历史费用分项与本金分离','finance','历史原明细/原费率/唯一付款/跨月核销','services/unified_finance_historical_expenses.py','def normalize','原佣金、快递及平台税费逐项进入同一费用组件；原导入快递默认与原费率以飞书公式显示，总额和本金不再相加，不执行交易。'),
+    node('finance.unified_platform_extras','原件额外平台服务费用','finance','原备注精确单号/额外服务扣费/付款/退款待配','services/unified_finance_platform_extras.py','def normalize','明确消费者体验服务费单列，不冲掉原消费券预估；已有确认整项、镜像或费用引用须先核覆盖；未配返还保留原扣款预留。'),
     node('finance.unified_cost_tables','分类费用覆盖独立表','finance','同一费用段/原预估/实账/替换范围','services/unified_finance_cost_tables.py','def attach','14类独立表逐行引用同一费用公式；付款不再次计费，未知类别单列，缺金额保留未知。'),
     node('finance.unified_inventory','库存原件与精确领用成本','finance','期初数量价值/批次分位/退回/晚到实价','services/unified_finance_inventory.py','def calculate_inventory','缺期初不拿现价倒造；同范围实账只替换一次，晚到成本保留调整。'),
     node('finance.unified_settlement_evidence','已有费用与付款去重','finance','原账单/供应商结算批次/分次付款/税费期间/已确认归主单','services/unified_finance_settlement_evidence.py','def settlement_cash_evidence','现金付款不再作为付款月新费用；逐单未分配不伪造已付，保留原预估及未核差额。'),
@@ -628,6 +630,11 @@ NODES += [
 ]
 EDGES += [
     edge('finance.unified_engine','finance.unified_calculation_center','唯一费用组件投影分类月表','逐项原预估与实账已验证','不另外生成一套费用，待核付款独立列示','services/unified_finance_engine.py','def finish'),
+    edge('finance.unified_source','finance.unified_historical_expenses','已保存历史费用归一化','唯一原记录、有效订单和原账期','本金不作为销售；原费用合计与分项不能同时扣；缺明细沿原已存在预估规则','services/unified_finance_source.py','def run'),
+    edge('finance.unified_historical_expenses','finance.unified_engine','费用与付款分开进入唯一组件','分项原额与唯一付款组完全相符','真实双账户划转和已有专用费用不改绑；跨月只核销原费用','services/unified_finance_historical_expenses.py','def normalize'),
+    edge('finance.unified_historical_expenses','finance.unified_price_formula','原快递及平台税费预估显示为公式','原配置或原导入默认值和原费率','不发明新费率，不将预估标为实付','services/unified_finance_source.py','def platform_and_tax'),
+    edge('finance.unified_source','finance.unified_platform_extras','原件额外平台费用','明确备注单号且对应唯一有效销售','既有镜像、费用引用和整项确认不擅自重复列支','services/unified_finance_source.py','def run'),
+    edge('finance.unified_platform_extras','finance.unified_engine','额外服务费独立组件','原件单笔金额和付款身份','费用归原订单月，付款不另扣；退款未配不释放预留','services/unified_finance_platform_extras.py','def normalize'),
     edge('finance.unified_calculation_center','finance.unified_cost_tables','逐费用覆盖段分表','同批同组件同数量范围','每段仅进入一个类别表；不改原始凭据或费用','services/unified_finance_calculation_center.py','def attach'),
     edge('finance.unified_cost_tables','finance.unified_adapter','独立表引用原公式','批次与计算行编号完全匹配','逐字段回读与Python核对；付款核销不混入利润','services/unified_finance_cost_tables.py','def install_formulas'),
     edge('finance.unified_calculation_center','finance.unified_adapter','飞书分类公式和实际公式注册','按同批次月份类别读取原组件公式','逐字段回读与Python对照；缺金额不展示假0','services/unified_finance_calculation_center.py','def install_formulas'),
@@ -676,7 +683,8 @@ EDGES += [
     edge('finance.unified_runtime','finance.unified_notes','轻量读取飞书人工备注','每15分钟且无同一工作区写者','仅记录编号、批次、备注；完整分页，清空备注也保留版本','services/unified_finance_runtime.py','def poll_feishu_notes_job'),
 ]
 FLOWS += [{'id':'unified_finance','name':'统一财务并行核对','steps':[
-    'finance.unified_source','finance.unified_price','finance.unified_inventory','finance.unified_engine','finance.unified_formula',
+    'finance.unified_source','finance.unified_price','finance.unified_historical_expenses','finance.unified_platform_extras',
+    'finance.unified_inventory','finance.unified_engine','finance.unified_formula',
     'finance.unified_adapter','finance.unified_store','finance.unified_cases','finance.unified_period','finance.unified_api']}]
 
 NODES += [node('finance.recognized_period','已核实日常费用','finance',

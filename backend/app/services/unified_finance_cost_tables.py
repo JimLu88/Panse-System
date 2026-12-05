@@ -16,7 +16,7 @@ GROUPS = {
     'tax': ('税费', ('tax', '税费')),
     'rent': ('房租', ('rent', '房租')),
     'salary': ('人工费用', ('salary', '人工费用')),
-    'marketing': ('营销推广', ('marketing', '营销推广')),
+    'marketing': ('营销推广', ('marketing', '营销推广', 'historical_commission')),
     'software': ('AI与软件', ('ai_software', 'AI与软件')),
     'samples': ('样品开发', ('sample_development', '样品开发')),
     'aftersales': ('售后', ('aftersales', '售后')),
@@ -106,6 +106,13 @@ def build_rows(calc, result):
         if item.get('source_basis', {}).get('rule') == 'erp_custom_fallback_85_20260617_missing_cost_v1':
             row['费用项目'] = '定制整单预估'
             row['覆盖依据'] = item['source_basis']['formula_description'] + '；' + item['treatment']
+        if item.get('source_basis', {}).get('rule') == 'saved_historical_expense_detail_v1':
+            row['费用项目'] = item['source_basis']['expense_label']
+            row['订单编号'] = item['source_basis']['historical_order_id']
+            row['覆盖依据'] = '原费用分项；总额与本金不再相加；' + item['treatment']
+        if item.get('source_basis', {}).get('rule') == 'explicit_platform_extra_original_v1':
+            row['费用项目'] = item['source_basis']['expense_label']
+            row['覆盖依据'] = '原件额外服务费；原平台费和消费券预估保留；' + item['treatment']
         rows['coverage_'+item['group']].append(row)
     return rows
 
