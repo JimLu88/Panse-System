@@ -149,6 +149,7 @@ interface WanshifuOrderRow {
   matched_order_no: string | null;
   match_method: string | null;
   match_note: string | null;
+  match_review?: { state: string; allow_cost_write: boolean; reasons: string[] };
 }
 
 // 安装订单档案: 万师傅后台「订单导出」xlsx (38列, 2026-06 起默认格式)。
@@ -156,10 +157,12 @@ interface WanshifuOrderRow {
 function WanshifuOrdersTab() {
   const qc = useQueryClient();
   const [importing, setImporting] = useState(false);
-  const [filter, setFilter] = useState<'all' | 'unmatched'>('all');
+  const [filter, setFilter] = useState<'all' | 'unmatched' | 'review'>('all');
   const { data = [], isLoading } = useQuery<WanshifuOrderRow[]>({
-    queryKey: ['wanshifu-orders'],
-    queryFn: () => api.get('/api/finance/wanshifu-orders').then(r => r.data),
+    queryKey: ['wanshifu-orders', filter === 'review'],
+    queryFn: () => api.get('/api/finance/wanshifu-orders', {
+      params: { review_only: filter === 'review', limit: 2000 },
+    }).then(r => r.data),
   });
 
   // 方案2: 逐行人工指定匹配订单号 (manual=最高权威, 重配/重导都不覆盖), 留痕
@@ -190,7 +193,7 @@ function WanshifuOrdersTab() {
       message.success(
         `导入完成: 解析 ${r.data.parsed} 单, 新增 ${r.data.inserted}, 更新 ${r.data.updated}; ` +
         `按「校对后匹配」列落库 ${r.data.verified_matched ?? 0} 单; ` +
-        `自动配对 ${m.matched ?? 0}, 多候选 ${m.multi ?? 0}, 未匹配 ${m.none ?? 0}`,
+        `自动配对 ${m.matched ?? 0}, 多候选 ${m.multi ?? 0}, 未匹配 ${m.none ?? 0}, 证据待核 ${m.pending_review ?? 0}`,
         6,
       );
       qc.invalidateQueries({ queryKey: ['wanshifu-orders'] });
@@ -221,7 +224,7 @@ function WanshifuOrdersTab() {
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
       <Alert type="info" showIcon
-        message="万师傅表里没有淘宝订单号, 系统按 手机号 → 物流单号 → 姓名+城市 自动配对; 对不上的靠人工校对。"
+        message="自动配对会检查日期、电话、地址和订单状态，仅同名或同城不会直接配上。待核匹配保留原记录和费用，请按实际凭据确认。"
         description="① 人工落库两种方式: (a) 在导出表加「校对后匹配」列填好订单号重新导入, 或 (b) 在下方「匹配订单号」列直接点笔逐行改 —— 人工指定=最高权威, 重新配对/重导都不覆盖。② 万师傅的旺旺号/常用备注列多为空, 自动配对率有限, 故以人工校对为准; 校对号即便订单库暂无(早期单/未导入)也照记, 批注会提示。③ 配对成功的交易成功单自动分流: 安装费进订单(固定成本), 维修/换件进售后表(变动成本)。" />
       <Space wrap>
         <Upload accept=".xlsx" showUploadList={false} beforeUpload={handleImport}>
@@ -229,7 +232,7 @@ function WanshifuOrdersTab() {
         </Upload>
         <Button icon={<SyncOutlined />} onClick={async () => {
           const r = await api.post('/api/finance/wanshifu-orders/match');
-          message.success(`重新配对: 配上 ${r.data.matched}, 多候选 ${r.data.multi}, 未匹配 ${r.data.none}`);
+          message.success(`重新配对: 配上 ${r.data.matched}, 多候选 ${r.data.multi}, 未匹配 ${r.data.none}, 证据待核 ${r.data.pending_review ?? 0}`);
           qc.invalidateQueries({ queryKey: ['wanshifu-orders'] });
         }}>
           重新配对
@@ -237,10 +240,11 @@ function WanshifuOrdersTab() {
         <Button icon={<DownloadOutlined />} onClick={exportAnnotated}>导出批注表</Button>
         <Segmented
           value={filter}
-          onChange={(v) => setFilter(v as 'all' | 'unmatched')}
+          onChange={(v) => setFilter(v as 'all' | 'unmatched' | 'review')}
           options={[
-            { label: `全部 (${data.length})`, value: 'all' },
-            { label: `未配对 (${data.length - matched})`, value: 'unmatched' },
+            { label: '全部', value: 'all' },
+            { label: '未配对', value: 'unmatched' },
+            { label: '待核匹配', value: 'review' },
           ]}
         />
         {data.length > 0 && (
@@ -293,11 +297,21 @@ function WanshifuOrdersTab() {
                 }}
               >
                 {v
-                  ? <a href={`/orders?q=${v}`}><Tag color="green" style={{ fontFamily: 'monospace' }}>{v}</Tag></a>
+                  ? <a href={`/orders?q=${v}`}><Tag color={row.match_review?.state === 'pending_review' ? 'orange' : 'green'} style={{ fontFamily: 'monospace' }}>{v}</Tag></a>
                   : <Tag>未配对</Tag>}
               </Typography.Text>
             ) },
           { title: '方式', dataIndex: 'match_method', width: 100 },
+          { title: '匹配复核', key: 'match_review', width: 280,
+            render: (_: unknown, row: WanshifuOrderRow) => {
+              const review = row.match_review;
+              if (!review) return '-';
+              if (review.state === 'pending_review') return <><Tag color="orange">待核匹配</Tag>{review.reasons.join('；')}</>;
+              if (review.state === 'legacy_preserved') return '历史绑定保留，尚未复核';
+              if (review.state === 'verified_auto') return '自动匹配证据通过';
+              if (review.state === 'explicit_reference') return '人工或备注指定';
+              return '-';
+            } },
           { title: '批注', dataIndex: 'match_note', ellipsis: true },
         ]}
       />

@@ -214,11 +214,15 @@ def sync_fee_components(db: Session, *, order_nos: Optional[list[str]] = None,
     # 订单自身 install_fee/upstairs_fee 都空时, 用万师傅逐单档案(已配对+交易成功+非维修)最早一单的净额
     # 作实际安装费。只取首装不含返修(与"核对表L=首装, 返修属售后"的 2026-07-11 裁定一致); 恒只填空。
     from app.models.finance import WanshifuOrder
+    from app.services.wanshifu_order_service import review_match
+    order_by_no = {o.order_no: o for o in orders}
     ws_first: dict[str, tuple] = {}    # order_no -> (created_time, net_amount)
     for w in db.execute(select(WanshifuOrder).where(
             WanshifuOrder.matched_order_no.isnot(None),
             WanshifuOrder.status == "交易成功")).scalars().all():
         if w.net_amount is None or "维修" in (w.service_type or ""):
+            continue
+        if not review_match(w, order_by_no.get(w.matched_order_no))["allow_cost_write"]:
             continue
         prev = ws_first.get(w.matched_order_no)
         key_t = w.created_time

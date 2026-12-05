@@ -4,6 +4,7 @@
 自愈: 先配上、重导后状态推进成关闭的旧配对每轮解绑(人工指定除外)。
 (zz_ 前缀绕开既有 SQLite 连接污染排序坑。)"""
 from decimal import Decimal as D
+from datetime import date, datetime
 
 from app.models.finance import WanshifuOrder
 from app.models.order import Order
@@ -12,6 +13,7 @@ from app.services import wanshifu_order_service as svc
 
 def _tb(db, no, phone="13800000001"):
     db.add(Order(platform="淘宝", order_no=no, qty=1, status="signed",
+                 order_date=date(2026, 3, 1),
                  paid_amount=D("3000"), customer_name="测试客", customer_phone=phone,
                  customer_address="浙江省 杭州市 西湖区 文一路1号"))
 
@@ -51,6 +53,7 @@ def test_success_row_still_matches(db_session):
     """交易成功的照常配对(回归)。"""
     _tb(db_session, "T3", phone="13800000003")
     db_session.add(WanshifuOrder(wsf_order_no="W4", status="交易成功",
+                                 created_time=datetime(2026, 3, 5),
                                  customer_phone="13800000003", customer_name="测试客"))
     db_session.flush()
     svc.match_orders(db_session)
