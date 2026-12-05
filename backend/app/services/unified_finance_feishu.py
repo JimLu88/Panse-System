@@ -191,6 +191,14 @@ class ShadowFeishu:
                 # A write may already have happened. Its caller owns exact-ID
                 # reconciliation; never replay a write at the transport layer.
                 raise fc.FeishuError(f'飞书财务请求网络失败: {exc}') from exc
+            # Observed GET 502/504 responses are gateway failures, often HTML.
+            # Retry only reads within the existing shared four-request budget.
+            # Writes remain unknown and must be reconciled by their caller.
+            if read_only and response.status_code in (502, 503, 504):
+                if attempt < 3:
+                    time.sleep(2**attempt)
+                    continue
+                raise fc.FeishuError('飞书读取网关失败，已完成有界重试', code=response.status_code)
             if read_only and response.status_code == 429:
                 if attempt < 3:
                     time.sleep(2**attempt)

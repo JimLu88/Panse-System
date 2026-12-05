@@ -179,7 +179,7 @@
     "backend/app/services/unified_finance_runtime.py": "ece6a2c8148f988c58104c8ae64dbb51f73d5f5a2ffa17867059678c6c24a400",
     "backend/app/services/unified_finance_price_formulas.py": "5e1ae579b7222d9992338a965a8824a8a47f5fda50bd755ec83c10dcbe9150a4",
     "backend/app/services/unified_finance_catalog_data.json": "678314782c1b6ec4aad260e3c17cd5a05b330e07ad9a3dc418c395099bb31ae8",
-    "backend/app/services/unified_finance_feishu.py": "7439c882e5d12d3eb06765440b4a1dd5d4519eed60c5cc993d62a2ca99b0e521",
+    "backend/app/services/unified_finance_feishu.py": "7e039a12aca7bb87f27e787e477923a7260ecd8045dd896714e5aab87fc6fa98",
     "backend/app/services/unified_finance_formulas.py": "31f104a33d61d862e90635f91347a7c3beaef56013f9e8b0fa11dc8fdc700345",
     "backend/app/services/unified_finance_schema.py": "a3938da39e8bf0ee31ab37b62e78baf95183f47276f536ccbc059facb51ee110",
     "backend/app/services/unified_finance_adapter.py": "b6b193b90695b76b7642221f2a942420c4de6621fc55b4473c061ee5dc119920",

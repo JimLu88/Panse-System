@@ -63,3 +63,65 @@ def test_batch_get_refreshes_invalid_credential_once(monkeypatch):
     with client, pytest.raises(module.fc.FeishuError):
         client.request('POST', READ_PATH)
     assert len(calls) == 2 and refreshes == [True]
+
+
+@pytest.mark.parametrize('method,path', [('GET', '/bitable/v1/apps'), ('POST', READ_PATH)])
+@pytest.mark.parametrize('status', [502, 503, 504])
+def test_gateway_read_recovers_without_changing_request(monkeypatch, method, path, status):
+    calls = []; waits = []
+    monkeypatch.setattr(module.time, 'sleep', waits.append)
+    def handler(request):
+        calls.append((request.method, str(request.url), request.content))
+        return (httpx.Response(status, text='<html>gateway timeout</html>') if len(calls) < 3
+                else httpx.Response(200, json={'code': 0, 'data': {'records': []}}))
+    client, _ = http_remote(monkeypatch, handler)
+    with client:
+        assert client.request(method, path, json={'record_ids': ['rec1']}) == {'records': []}
+    assert len(calls) == 3 and calls[0] == calls[1] == calls[2]
+    assert waits == [1, 2]
+
+
+@pytest.mark.parametrize('status', [502, 503, 504])
+def test_persistent_gateway_failure_stops_after_four_reads(monkeypatch, status):
+    calls = []; waits = []
+    monkeypatch.setattr(module.time, 'sleep', waits.append)
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(status, text='gateway error')
+    client, _ = http_remote(monkeypatch, handler)
+    with client, pytest.raises(module.fc.FeishuError) as error:
+        client.request('GET', '/bitable/v1/apps')
+    assert error.value.code == status
+    assert len(calls) == 4 and waits == [1, 2, 4]
+
+
+@pytest.mark.parametrize('method,path', [
+    ('POST', READ_PATH.replace('batch_get', 'batch_update')),
+    ('POST', READ_PATH.replace('batch_get', 'batch_create')),
+    ('POST', READ_PATH + '/other'), ('POST', READ_PATH + '?write=1'),
+    ('PATCH', '/bitable/v1/apps/app_a/tables/tbl_b/records/rec1'),
+    ('DELETE', '/bitable/v1/apps/app_a/tables/tbl_b/records/rec1')])
+@pytest.mark.parametrize('status', [502, 503, 504])
+def test_gateway_failure_never_replays_write(monkeypatch, method, path, status):
+    calls = []
+    monkeypatch.setattr(module.time, 'sleep', lambda _: pytest.fail('must not replay write'))
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(status, text='gateway error')
+    client, _ = http_remote(monkeypatch, handler)
+    with client, pytest.raises(module.fc.FeishuError):
+        client.request(method, path)
+    assert len(calls) == 1
+
+
+def test_gateway_and_rate_limit_share_one_budget(monkeypatch):
+    calls = []; waits = []
+    monkeypatch.setattr(module.time, 'sleep', waits.append)
+    def handler(request):
+        calls.append(request)
+        return httpx.Response([504, 429, 502, 503][len(calls)-1], text='temporarily unavailable')
+    client, _ = http_remote(monkeypatch, handler)
+    with client, pytest.raises(module.fc.FeishuError) as error:
+        client.request('POST', READ_PATH, json={'record_ids': ['rec1']})
+    assert error.value.code == 503
+    assert len(calls) == 4 and waits == [1, 2, 4]
