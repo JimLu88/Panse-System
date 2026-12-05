@@ -193,6 +193,11 @@ class _Normalizer:
         self.payment_ids = set()
         self.budget_cash_ids = set()
         self.components_by_id = {}
+        from app.services.unified_finance_cash_direction import repayment_corrections
+        self.cash_direction_overrides, direction_gaps = repayment_corrections(
+            self.tables, source.get('cash_direction_evidence'))
+        for key in direction_gaps:
+            self.gap('cash_direction_evidence_stale', '手机还款原件与当前流水不一致，保留原值并核对', key=key)
         from app.services.unified_finance_settlement_evidence import service_bills, installation_match_reviews
         installation_reviews = installation_match_reviews(self.tables, source.get('installation_match_evidence'))
         self.service_bill_index = service_bills(self.tables, self.as_of, installation_reviews=installation_reviews)
@@ -918,6 +923,9 @@ class _Normalizer:
             amount = self.amount(row, "amount", f"flow:{row.get('id')}")
             if amount is None:
                 continue
+            correction = self.cash_direction_overrides.get(str(row.get('id')))
+            if correction:
+                amount = correction['amount_cents']
             account = ACCOUNT_ALIASES.get(row.get("account"), row.get("account"))
             identity = (account, row.get("transaction_no"), row.get("transaction_type"),
                         amount, self.amount(row, "balance", f"flow:{row.get('id')}"),
@@ -927,6 +935,8 @@ class _Normalizer:
                 continue
             seen.add(identity)
             recon = str(row.get("reconciliation_type") or "")
+            if correction:
+                recon = correction['source_category']
             kind = "internal_transfer" if rule_for(recon)['route'] == 'transfer' else "unclassified"
             event = {"id": f"alipay:{row.get('id')}",
                 "name": str(row.get('remark') or row.get('counterparty') or row.get('transaction_type') or f"流水{row.get('id')}"),
@@ -936,6 +946,10 @@ class _Normalizer:
                 "source_id": f"alipay_flows:{row.get('id')}", "related_order_id": row.get("related_order_no")}
             if row.get("id") in self.cash_date_overrides:
                 event["date_basis"] = copy.deepcopy(self.cash_date_overrides[row["id"]])
+            if correction:
+                event['direction_basis'] = copy.deepcopy(correction)
+                self.n['manual_decisions'].append({'cash_event_id': event['id'],
+                    'decision': correction['reason'], **copy.deepcopy(correction)})
             self.n["cash_events"].append(event)
             self.cash_by_id[event["id"]] = event
             linked_order = str(row.get("platform_order_no") or "")
@@ -1248,7 +1262,7 @@ class _Normalizer:
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
             if not event or event["amount_cents"] >= 0 or event["id"] in self.claimed_expense_flows:
                 continue
-            recon = row.get("reconciliation_type")
+            recon = event.get('source_category')
             rule = rule_for(recon)
             if event['id'] in refund_covered:
                 self.claimed_expense_flows.add(event['id'])
@@ -1638,7 +1652,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
                    fixed_cost_rules: Mapping | None = None,
                    financial_history_start_year: int | None = None,
                    date_evidence: Mapping | None = None,
-                   product_lineage_evidence: Mapping | None = None) -> dict:
+                   product_lineage_evidence: Mapping | None = None,
+                   cash_direction_evidence: Mapping | None = None) -> dict:
     """Normalize a clean SQLAlchemy Session OR saved audit JSON, without writes."""
     from app.services.unified_finance_source_catalog import (
         SOURCE_TABLES as CATALOG_SOURCE_TABLES, build_catalog_sources,
@@ -1650,6 +1665,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         raise ValueError("an explicit Session or frozen snapshot is required")
     raw = (snapshot_from_session(db) if db is not None else
            copy.deepcopy(dict(source)) if source is not None else _load(snapshot_path))
+    if cash_direction_evidence is not None:
+        raw['cash_direction_evidence'] = copy.deepcopy(dict(cash_direction_evidence))
     extra = copy.deepcopy(dict(supplements or _load(supplements_path)))
     tables = dict(raw.get("tables") or {})
     for name, rows in (extra.get("tables") or {}).items():
@@ -1679,6 +1696,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
                             product_lineage_evidence=product_lineage_evidence if product_lineage_evidence is not None else raw.get('product_lineage_evidence'))
     normalized = normalizer.run()
     source_identity = {"tables": raw["tables"], "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
+                           "cash_direction_evidence": raw.get('cash_direction_evidence'),
                            "installation_match_evidence": raw.get('installation_match_evidence'),
                            "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
                            "date_evidence": normalizer.date_evidence,
@@ -1687,6 +1705,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         source_identity['catalog_status_aggregates'] = status_evidence
     fingerprint = _digest(source_identity)
     financial_fingerprint = _digest({"tables": financial_tables({name: raw["tables"].get(name) for name in SOURCE_TABLES}),
+                                     "cash_direction_evidence": raw.get('cash_direction_evidence'),
                                      "installation_match_evidence": raw.get('installation_match_evidence'),
                                      "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
                                      "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
@@ -1706,6 +1725,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
             "tables": raw["tables"], "settings": raw["settings"], "normalized": normalized,
             "purchase_cost_evidence": _jsonable(raw.get('purchase_cost_evidence', [])),
             "installation_match_evidence": _jsonable(raw.get('installation_match_evidence')),
+            "cash_direction_evidence": _jsonable(raw.get('cash_direction_evidence')),
             "read_only": True, "business_writes": False,
             "source_counts": catalog_record_counts(raw),
             "consistency": raw.get("consistency", "frozen_files"),

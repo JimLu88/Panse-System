@@ -55,9 +55,12 @@ def test_inventory_evidence_is_reread_without_changing_saved_policy(tmp_path):
     assert second['inventory_evidence']==proof
 
 
-def test_each_live_and_final_capture_rereads_product_file_and_keeps_account_evidence(runtime_env,monkeypatch):
+@pytest.mark.parametrize('filename,argument', [
+    ('product-price-lineage-evidence.json', 'product_lineage_evidence'),
+    ('cash-direction-evidence.json', 'cash_direction_evidence')])
+def test_each_live_and_final_capture_rereads_product_file_and_keeps_account_evidence(runtime_env,monkeypatch,filename,argument):
     env=runtime_env;calls=[];snapshots=[]
-    path=env.root/'product-price-lineage-evidence.json'
+    path=env.root/filename
     runtime.write_json(path,{'marker':'first'})
     def capture(**kwargs):
         calls.append(kwargs)
@@ -72,7 +75,7 @@ def test_each_live_and_final_capture_rereads_product_file_and_keeps_account_evid
     adapter,_=local_adapter()
     result=run_runtime(env,adapter,as_of='2026-12-03')
     assert result['state']=='captured'
-    assert [c['product_lineage_evidence']['marker'] for c in calls]==['first','changed-before-final-capture']
+    assert [c[argument]['marker'] for c in calls]==['first','changed-before-final-capture']
     assert all('account_control_evidence' in s for s in snapshots)
     assert snapshots[0]['inventory_policy']==snapshots[1]['inventory_policy']
 

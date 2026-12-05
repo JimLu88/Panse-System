@@ -48,7 +48,7 @@ def read_activation(root):
 
 
 def capture_live(*, as_of, year, session_factory=None,fixed_cost_rules=None,
-                 financial_history_start_year=None,date_evidence=None,product_lineage_evidence=None):
+                 financial_history_start_year=None,date_evidence=None,product_lineage_evidence=None,cash_direction_evidence=None):
     # A new transaction for every capture: rereading one REPEATABLE READ
     # transaction would conceal financial changes made during remote syncing.
     if session_factory is None:
@@ -58,7 +58,8 @@ def capture_live(*, as_of, year, session_factory=None,fixed_cost_rules=None,
         try:
             return build_snapshot(db=source, as_of=as_of, year=year,
                 fixed_cost_rules=fixed_cost_rules,financial_history_start_year=financial_history_start_year,
-                date_evidence=date_evidence,product_lineage_evidence=product_lineage_evidence)
+                date_evidence=date_evidence,product_lineage_evidence=product_lineage_evidence,
+                cash_direction_evidence=cash_direction_evidence)
         finally:
             source.rollback()
 
@@ -245,9 +246,11 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
                 date_evidence=json.loads(date_path.read_text(encoding='utf-8')) if date_path.is_file() else None
                 product_path=root/'product-price-lineage-evidence.json'
                 product_evidence=json.loads(product_path.read_text(encoding='utf-8')) if product_path.is_file() else None
+                direction_path=root/'cash-direction-evidence.json'
+                direction_evidence=json.loads(direction_path.read_text(encoding='utf-8')) if direction_path.is_file() else None
                 snapshot=capture_live(as_of=as_of,year=year,session_factory=source_factory,
                     fixed_cost_rules=fixed_rules,financial_history_start_year=history_start,date_evidence=date_evidence,
-                    product_lineage_evidence=product_evidence)
+                    product_lineage_evidence=product_evidence,cash_direction_evidence=direction_evidence)
                 supplied=snapshot.get('fixed_cost_rules')
                 if supplied is not None:
                     if fixed_rules is not None and supplied!=fixed_rules:

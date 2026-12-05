@@ -34,6 +34,7 @@ _RULES = (
     ('platform_deposit', '平台保证金', 'balance', '保证金本金属于资产往来，不计营业费用'),
     ('deposit', '往来款/押金', 'balance', '本金不计营业费用，扣罚另按凭据列费用'),
     ('personal', '个人往来', 'balance', '沿用已确认个人往来分类，不计营业费用'),
+    ('credit_repayment', '信用卡还款', 'balance', '账户余额偿还信用卡本金；保留资金流出，原消费费用不重复扣'),
     ('opening', '期初', 'evidence', '核对期初来源，不重复增加当期收支'),
     ('platform_fee', '平台费用', 'evidence', '核对逐单实际扣费与预留；消费券往来和费用分开'),
     ('customer_payment', '客户付款', 'evidence', '核对原订单收款；支出须核实退款或券款性质'),
@@ -201,6 +202,10 @@ def outflow_audit(normalized, result, *, settlement_links=None):
             parts.append('付款性质已确认，逐单核销待完成')
         if identity in unverified_budgets:
             parts.append('预算发放及退回明细待核')
+        if event.get('direction_basis'):
+            proof = event['direction_basis']
+            parts.append(f"原导入{proof['original_amount_cents']/100:.2f}元，按手机原账单核为{event['amount_cents']/100:.2f}元；信用卡还款不重复扣费用")
+            evidence.append('phone-statement:' + proof['document_sha256'])
         row = {**deepcopy(event), 'id': identity, 'name': event.get('name') or identity, 'category': rule['category'],
             'direction': '支出',
             'amount_cents': event['amount_cents'], 'outflow_cents': amount,

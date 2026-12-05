@@ -3,7 +3,7 @@
 Keep stable IDs. Sources are repository-relative metadata, never customer data.
 Every edge describes a checkable contract rather than inferred import lineage.
 """
-VERSION = '2026-12-05.installation-match-review'
+VERSION = '2026-12-05.phone-repayment-direction'
 DOMAINS = [
     ('npd', '新品研发', '产品'), ('product', '商品与规格', '产品'),
     ('bom', '物料与BOM', '产品'), ('price', '定价与版本', '价格'),
@@ -717,6 +717,16 @@ NODES += [
     node('finance.unified_purchase_formula','采购逐单分摊公式表','finance','calculation_11 / foundation_13',
         'services/unified_finance_purchase_formulas.py','def install',
         '飞书按原额原量、向下取整及最大余数分尾差；实际费用引用分摊公式，Python独立复核。'),
+]
+NODES += [node('finance.unified_cash_direction','手机原账单还款方向依据','finance',
+    'cash_direction_evidence / normalized.cash_events.direction_basis',
+    'services/unified_finance_cash_direction.py','def repayment_corrections',
+    '只认账户余额成功还信用卡原件；账户、流水号、金额、时间唯一相符。仅更正规范化资金方向，原表不改，非费用本金不再扣利润。')]
+EDGES += [
+    edge('finance.unified_cash_direction','finance.unified_source','原件更正资金方向','逐笔原交易身份及原件hash一致',
+        '旧金额和更正依据同时保留，身份变化待核，未将全部不计收支变成零','services/unified_finance_source.py','def build_snapshot'),
+    edge('finance.unified_runtime','finance.unified_cash_direction','每批读取当前原件凭据','cash-direction-evidence.json',
+        '文件变动参与来源指纹与发布前复核，不存解压密码','services/unified_finance_runtime.py','def capture_live'),
 ]
 EDGES += [
     edge('finance.purchase_snapshot','finance.unified_source','冻结真实采购证据','与四张采购来源表在同一只读事务',
