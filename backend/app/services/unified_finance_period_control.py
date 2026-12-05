@@ -134,7 +134,9 @@ No control is inferred from transaction rows. Missing controls are reported.
             text = content.decode('gb18030')
         grid = list(csv.reader(io.StringIO(text)))
     issues, controls, rows = [], {}, []
-    for key in ('coverage_start', 'coverage_end') + CONTROL_FIELDS:
+    statistics = layout.get('basis') == 'transaction_statistics'
+    required = CONTROL_FIELDS[:3] if statistics else CONTROL_FIELDS
+    for key in ('coverage_start', 'coverage_end') + required:
         try:
             value = _cell(grid, layout.get('controls', {}).get(key))
             if key.startswith('coverage_'):
@@ -169,6 +171,24 @@ No control is inferred from transaction rows. Missing controls are reported.
             if not number or number.startswith('='):
                 raise ValueError('invalid_transaction_identity')
             when = _stamp(get('date')).isoformat()
+            if statistics:
+                # This export describes transactions, not wallet movements.
+                # Its refund column already reduces the original purchase;
+                # neutral refund records must not reduce the summary twice.
+                amount, refund = _cents(get('amount')), _cents(get('refund'))
+                direction = str(get('direction')).strip()
+                if amount < 0 or not 0 <= refund <= amount or direction not in ('收入', '支出', '不计收支'):
+                    raise ValueError('invalid_transaction_statistics')
+                if direction in ('收入', '支出') and str(get('fund_status')).strip() != '已'+direction:
+                    raise ValueError('unsettled_transaction_statistics')
+                rows.append({'transaction_no': number, 'kind': _kind(get('kind')),
+                    'timestamp': when, 'original_amount_cents': amount,
+                    'refund_cents': refund, 'direction': direction,
+                    'status': str(get('status')).strip(), 'fund_status': str(get('fund_status')).strip(),
+                    'statistics_income_cents': amount-refund if direction == '收入' else 0,
+                    'statistics_expense_cents': amount-refund if direction == '支出' else 0,
+                    'original_row': row_number})
+                continue
             if 'amount' in columns:
                 amount = _cents(get('amount'))
                 if 'direction' in columns:
@@ -194,8 +214,9 @@ No control is inferred from transaction rows. Missing controls are reported.
                 'original_row': row_number})
         except (ValueError, TypeError):
             issues.append('invalid_original_row:' + str(row_number))
-    measured = {'row_count': len(rows), 'income_cents': sum(max(r['amount_cents'], 0) for r in rows),
-        'expense_cents': sum(max(-r['amount_cents'], 0) for r in rows)}
+    measured = {'row_count': len(rows),
+        'income_cents': sum(r['statistics_income_cents'] if statistics else max(r['amount_cents'], 0) for r in rows),
+        'expense_cents': sum(r['statistics_expense_cents'] if statistics else max(-r['amount_cents'], 0) for r in rows)}
     for key, value in measured.items():
         # A missing original total is already reported as missing. It is not
         # evidence of a conflicting amount and must not create a second alarm.
@@ -211,6 +232,13 @@ No control is inferred from transaction rows. Missing controls are reported.
     result = {'schema': 'unified.statement-evidence.v1', 'account': account, 'filename': filename,
         'sha256': sha, 'layout': copy.deepcopy(layout), 'controls': controls, 'measured': measured,
         'rows': rows, 'issues': sorted(set(issues)), 'ok': not issues}
+    if statistics:
+        signatures=[digest({k:v for k,v in r.items() if k!='original_row'}) for r in rows]
+        if len(set(signatures)) != len(signatures):
+            result['issues']=sorted(set(result['issues']+['duplicate_rows_inside_original']))
+            result['ok']=False
+        result.update(basis='transaction_statistics', cash_statement_verified=False,
+            statistics_formula='收入/支出分别按原交易金额减该行成功退款；不计收支行保留原金额，不重复加减统计')
     result['evidence_hash'] = digest(result)
     return result
 
@@ -244,7 +272,7 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
             cutoff = cutoff.replace(hour=23,minute=59,second=59)
         target = min(target,cutoff)
     if target.date()<first:raise ValueError('cutoff_before_requested_month')
-    issues, accepted, source = [], [], None
+    issues, accepted, source, statistics = [], [], None, []
     for document in documents:
         if document.get('account') != account:
             continue
@@ -256,6 +284,10 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
         except (KeyError, ValueError, TypeError):
             issues.append('statement_coverage_missing'); continue
         if begin.date() != first or begin.time() != time() or end != target:
+            continue
+        if document.get('basis') == 'transaction_statistics':
+            statistics.append({'sha256':document['sha256'], 'ok':document.get('ok') is True,
+                'issues':list(document.get('issues', [])), 'controls':c, 'measured':document['measured']})
             continue
         if not document.get('ok') or document.get('issues'):
             issues.extend(document.get('issues') or ['statement_not_verified'])
@@ -269,6 +301,8 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
         accepted.append(document)
     if not accepted:
         issues.append('full_month_original_statement_missing')
+        if statistics:
+            issues.append('transaction_statistics_not_cash_statement')
     observed, projections, seen_ids = [], [], set()
     for row in cash_rows:
         if row.get('account') != account:
@@ -308,6 +342,8 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
         'erp_controls': totals, 'missing_rows': sum(missing.values()) if source is not None else None,
         'extra_rows': sum(extra.values()) if source is not None else None,
         'cash_digest': cash_digest(projections), 'cash_ids': sorted(seen_ids)}
+    if statistics:
+        result['transaction_statistics'] = statistics
     result['movements_verified'] = bool(accepted) and not missing and not extra and all(
         c.get(k)==v for k,v in totals.items()) and not any(
         x.startswith(('invalid_original_row','statement_evidence_changed','conflicting_','duplicate_','invalid_or_')) for x in issues)
@@ -351,7 +387,8 @@ inserted into absent official summary cells to manufacture a successful control.
     aliases={'transaction_no':('业务流水号',) if enterprise else ('交易号','交易订单号','交易流水号'),
         'date':('发生时间','交易创建时间','交易时间'),'kind':('业务类型','交易类型','类型','交易分类'),
         'amount':('收支金额','金额（元）','金额(元)','金额'),'income':('收入金额',),
-        'expense':('支出金额',),'direction':('收/支',),'balance':('账户余额','余额')}
+        'expense':('支出金额',),'direction':('收/支',),'balance':('账户余额','余额'),
+        'refund':('成功退款（元）','成功退款(元)'), 'status':('交易状态',), 'fund_status':('资金状态',)}
     columns={}
     for key,labels in aliases.items():
         for label in labels:
@@ -379,6 +416,8 @@ inserted into absent official summary cells to manufacture a successful control.
     first=data_indices[0]+1 if data_indices else header_index+2
     last=data_indices[-1]+1 if data_indices else first-1
     layout={'data_start':first,'data_end':last,'columns':columns,'controls':{},'expense_column_magnitude':enterprise}
+    if not enterprise and 'balance' not in columns and all(k in columns for k in ('direction','refund','status','fund_status')):
+        layout['basis'] = 'transaction_statistics'
     outside=[(r+1,c+1,str(value)) for r,row in enumerate(grid) for c,value in enumerate(row)
         if r<header_index or r+1>last]
     date_pattern=r'(20\d{2}(?:-\d{2}-\d{2}|年\d{2}月\d{2}日)(?:[ T]\d{2}:\d{2}:\d{2})?)'
@@ -490,12 +529,22 @@ proofs based on import counters or account_balances' legacy default zeros.
     canonical_by_id={str(r.get('source_id')):r for r in canonical or []}
     normalization_issues={}
     recovered={}
+    direction_recovered={}
+    from app.services.unified_finance_cash_direction import repayment_corrections
+    corrections, _ = repayment_corrections(tables, source.get('cash_direction_evidence'))
     for row in cash:
         event=canonical_by_id.get('alipay_flows:'+str(row.get('id')))
         if not event:continue
         account=row['account']
         def problem(code):normalization_issues.setdefault(account,set()).add(code)
         try:
+            correction=corrections.get(str(row.get('id')))
+            if correction and event.get('direction_basis') == correction and event.get('amount_cents') == correction['amount_cents']:
+                # Only this private comparison copy follows revalidated original
+                # evidence. The imported row and its wrong sign remain archived.
+                row['amount']=str(Decimal(correction['amount_cents'])/100)
+                direction_recovered.setdefault(account,[]).append({'source_id':event['source_id'],
+                    'date':event['date'], 'direction_basis':copy.deepcopy(correction)})
             if _cents(row.get('amount'))!=event.get('amount_cents') or event.get('account_id')!='account:'+account:
                 problem('raw_normalized_cash_identity_or_amount_conflict');continue
             if not row.get('transaction_time'):
@@ -534,6 +583,7 @@ proofs based on import counters or account_balances' legacy default zeros.
             if raw_digest!=bound_digest:issues.add('raw_normalized_cash_scope_difference')
             control.update(raw_cash_digest=raw_digest,cash_digest=bound_digest,
                 date_recoveries=[r for r in recovered.get(a,[]) if r['date_basis']['transaction_time'][:7]==m],
+                direction_recoveries=[r for r in direction_recovered.get(a,[]) if r['date'][:7]==m],
                 issues=sorted(issues),ok=not issues)
             if normalization_issues.get(a) or raw_digest!=bound_digest:control['movements_verified']=False
             control['control_hash']=digest({k:v for k,v in control.items() if k!='control_hash'})

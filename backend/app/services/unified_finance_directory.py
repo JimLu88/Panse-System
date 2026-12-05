@@ -243,15 +243,31 @@ normalizer. Publication is supplied evidence, never inferred from can_publish.
         output['foundation_01'] = [_status_row('foundation_01', specs['foundation_01']['name'],
             '本批没有提供来源表覆盖清单，未宣称文件导出完整。', batch_id)]
     evidence=snapshot.get('account_control_evidence') or {}
+    if 'control_08' in specs:
+        output['control_08'] = []
     for document in evidence.get('documents',[]):
         # Preserve exact document identity/control facts without copying every
         # source transaction a second time into a single Feishu text cell.
-        row={k:deepcopy(document.get(k)) for k in ('archive_id','filename','sha256','account','controls','issues','ok','evidence_hash')}
+        row={k:deepcopy(document.get(k)) for k in ('archive_id','filename','sha256','account','controls','measured','basis','issues','ok','evidence_hash')}
         row['name']=str(document.get('filename') or document.get('sha256'))
         row['category']='原始账单'
         label='原件已读取，按账户月份另行核对。' if document.get('ok') else '原件已读取，控制合计仍待补齐。'
+        if document.get('basis') == 'transaction_statistics':
+            row['category']='交易统计原件'
+            label=('交易统计已对上' if document.get('ok') else '交易统计有差异')+'；账户资金另行核对。'
+            original=document['controls']; measured=document['measured']
+            money=lambda v: str(Decimal(v)/100) if type(v) is int else '待补'
+            detail=label+' 原件/重算收入 '+money(original.get('income_cents'))+'/'+money(measured.get('income_cents'))
+            detail+='，支出 '+money(original.get('expense_cents'))+'/'+money(measured.get('expense_cents'))
+            detail+='；'+document['statistics_formula']
+            if 'control_08' in specs:
+                output['control_08'].append(_fields(row,'control_08',batch_id,
+                    identity='statistics:'+str(document.get('archive_id') or document['sha256']),source_label=detail))
         output['foundation_01'].append(_fields(row,'foundation_01',batch_id,
             identity='document:'+str(document.get('archive_id') or document['sha256']),source_label=label))
+    if 'control_08' in specs and not output['control_08']:
+        output['control_08']=[_status_row('control_08', specs['control_08']['name'],
+            '本批没有交易统计类原件，账户资金仍按资金流水核对。',batch_id,status='connected_empty')]
     for control in evidence.get('controls',[]):
         row={**deepcopy(control),'name':str(control['account'])+' / '+str(control['month']),
              'category':'账户月核对'}

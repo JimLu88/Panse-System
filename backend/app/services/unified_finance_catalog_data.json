@@ -5257,6 +5257,15 @@
       },
       "read_only": true,
       "allowed_note": false
+    },
+    {
+      "table_key": "control_08",
+      "name": "交易统计原件核对（非资金余额）",
+      "catalog_group": "control",
+      "base_key": "finance_calculation",
+      "dataset": null,
+      "read_only": true,
+      "allowed_note": false
     }
   ],
   "base_limits": [
@@ -5274,7 +5283,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 6,
-      "planned_total": 58
+      "planned_total": 59
     },
     {
       "base_key": "business_sources",
