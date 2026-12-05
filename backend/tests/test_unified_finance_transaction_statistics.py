@@ -45,6 +45,20 @@ def test_bad_original_cells_and_pending_funds_are_not_silently_counted(old, new,
     assert not d['ok'] and any(x.startswith(issue) for x in d['issues'])
 
 
+def test_unpaid_family_payment_request_counts_as_record_but_not_paid_expense():
+    body = content().replace('共4笔记录'.encode(),
+        ('E,2026-07-06 10:00:00,即时到账交易,380,支出,已申请代付,0,待支出\n共5笔记录').encode())
+    d = parse(body)
+    assert d['ok'], d['issues']
+    assert d['measured'] == {'row_count': 5, 'income_cents': 10000, 'expense_cents': 4000}
+    pending = d['rows'][-1]
+    assert pending['original_amount_cents'] == pending['pending_expense_cents'] == 38000
+    assert pending['statistics_income_cents'] == pending['statistics_expense_cents'] == 0
+    assert 'amount_cents' not in pending and not d['cash_statement_verified']
+    inconsistent = body.replace('已申请代付,0,待支出'.encode(), '已申请代付,1,待支出'.encode())
+    assert not parse(inconsistent)['ok']
+
+
 def test_transaction_statistics_never_claim_cash_reconciliation_or_conflict_with_cash_document():
     stats = parse()
     result = pc.reconcile_account_month(account='主力号', month='2026-07', documents=[stats], cash_rows=[])

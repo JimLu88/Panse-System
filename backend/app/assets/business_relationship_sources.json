@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-05T06:12:57.390762+00:00",
+  "reviewed_at": "2026-12-05T06:23:24.566796+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "c595540533b99d8e682d058eb49eec3427c4456703aad1ea7c50b60a7e74f712",
+    "backend/app/services/business_relationship_catalog.py": "5b9458ad77cf678077629f03662d1b6e761c0bc0f4956e9ed581da37737ab36c",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -185,7 +185,7 @@
     "backend/app/services/unified_finance_adapter.py": "b6b193b90695b76b7642221f2a942420c4de6621fc55b4473c061ee5dc119920",
     "backend/app/services/unified_finance_pricing.py": "d99939ab52cee51637f411f91dd8e4efd380e9c6cf71e631482eac5312083e59",
     "backend/app/services/unified_finance_inventory.py": "4c1a0e0dee8d6adec050923491766b4672e1e83d0e9337f0e2a921467ab056ec",
-    "backend/app/services/unified_finance_period_control.py": "0909e4807686993ba4c5145110069d87c3292b83e0aa7d5e962e4bb19a858ff5",
+    "backend/app/services/unified_finance_period_control.py": "b122590e99b341d405493e9233f91ead1fda2bfbf3c60776f717db2c8cc0da1f",
     "backend/app/services/unified_finance_cases.py": "d5f9479bd055b635a5fcb4310c773f2dbadfc0fd0591b7550c14251b7d993a0f",
     "backend/app/services/unified_finance_hash.py": "28a74149adc1cfd16ebd2d665d34e1bf197623e5c0d945cd02e7d0b8d42fe346",
     "backend/app/services/unified_finance_checkpoint.py": "54b92744597b919831e47e06835c865f3a0b537916c0662a66bdb915550fe8b9",

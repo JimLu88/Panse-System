@@ -177,17 +177,22 @@ No control is inferred from transaction rows. Missing controls are reported.
                 # neutral refund records must not reduce the summary twice.
                 amount, refund = _cents(get('amount')), _cents(get('refund'))
                 direction = str(get('direction')).strip()
+                status, fund_status = str(get('status')).strip(), str(get('fund_status')).strip()
                 if amount < 0 or not 0 <= refund <= amount or direction not in ('收入', '支出', '不计收支'):
                     raise ValueError('invalid_transaction_statistics')
-                if direction in ('收入', '支出') and str(get('fund_status')).strip() != '已'+direction:
+                pending_request = (direction == '支出' and fund_status == '待支出'
+                                   and status == '已申请代付' and refund == 0)
+                if direction in ('收入', '支出') and fund_status != '已'+direction and not pending_request:
                     raise ValueError('unsettled_transaction_statistics')
                 rows.append({'transaction_no': number, 'kind': _kind(get('kind')),
                     'timestamp': when, 'original_amount_cents': amount,
                     'refund_cents': refund, 'direction': direction,
-                    'status': str(get('status')).strip(), 'fund_status': str(get('fund_status')).strip(),
+                    'status': status, 'fund_status': fund_status,
                     'statistics_income_cents': amount-refund if direction == '收入' else 0,
-                    'statistics_expense_cents': amount-refund if direction == '支出' else 0,
+                    'statistics_expense_cents': amount-refund if direction == '支出' and not pending_request else 0,
                     'original_row': row_number})
+                if pending_request:
+                    rows[-1]['pending_expense_cents'] = amount
                 continue
             if 'amount' in columns:
                 amount = _cents(get('amount'))
@@ -239,6 +244,10 @@ No control is inferred from transaction rows. Missing controls are reported.
             result['ok']=False
         result.update(basis='transaction_statistics', cash_statement_verified=False,
             statistics_formula='收入/支出分别按原交易金额减该行成功退款；不计收支行保留原金额，不重复加减统计')
+        pending = [r for r in rows if 'pending_expense_cents' in r]
+        if pending:
+            result['statistics_formula'] += ('；已申请代付待支出'+str(len(pending))+'笔，'
+                +str(Decimal(sum(r['pending_expense_cents'] for r in pending))/100)+'元，仅计交易笔数，未计已付支出')
     result['evidence_hash'] = digest(result)
     return result
 
