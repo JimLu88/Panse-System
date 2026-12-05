@@ -78,7 +78,46 @@ def settlement_cash_links(snapshot, result):
         if receipt['id'] in verified_receipts:
             for ref in receipt.get('evidence', {}).get('source_ids', []):
                 used[ref] = receipt['order_id']
-    return exact_settlement_mirrors(snapshot.get('tables', {}), used)
+    links = exact_settlement_mirrors(snapshot.get('tables', {}), used)
+    # Some original customer refunds are consumed directly because the legacy
+    # statement importer never created a mirrored OrderSettlement row. Their
+    # exact source reference is already part of the computed net receipt; do
+    # not ask staff to classify or deduct that same refund again.
+    tables = snapshot.get('tables', {})
+    normalized = snapshot.get('normalized', {})
+    flows, events, owners = defaultdict(list), defaultdict(list), defaultdict(list)
+    for row in tables.get('alipay_flows', []):
+        flows['alipay_flows:' + str(row.get('id'))].append(row)
+    for event in normalized.get('cash_events', []):
+        events[event.get('source_id')].append(event)
+    for receipt in normalized.get('receivables', []):
+        actual = verified_receipts.get(receipt['id'])
+        if (not actual or actual['received_cents'] != receipt.get('received_cents')
+                or actual.get('order_id') != receipt['order_id']
+                or actual.get('evidence') != receipt.get('evidence')):
+            continue
+        for ref in set(receipt.get('evidence', {}).get('source_ids', [])):
+            owners[ref].append(receipt['order_id'])
+    for ref, order_ids in owners.items():
+        if len(order_ids) != 1 or len(flows[ref]) != 1 or len(events[ref]) != 1:
+            continue
+        row, event = flows[ref][0], events[ref][0]
+        try:
+            amount = money_cents(row.get('amount'))
+        except (ValueError, TypeError):
+            continue
+        if (row.get('account') != '企业号' or row.get('reconciliation_type') != 'refund'
+                or str(row.get('platform_order_no') or '') != order_ids[0]
+                or type(amount) is not int or amount >= 0
+                or event.get('id') != f"alipay:{row['id']}"
+                or event.get('account_id') != 'account:企业号'
+                or event.get('source_category') != 'refund'
+                or event.get('kind') == 'internal_transfer'
+                or event.get('amount_cents') != amount):
+            continue
+        links[event['id']] = {'source_id': ref, 'amount_cents': -amount,
+                             'order_id': order_ids[0]}
+    return links
 
 
 def exact_settlement_mirrors(tables, consumed_sources):

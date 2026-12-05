@@ -175,3 +175,76 @@ def test_budget_funding_is_not_mislabeled_as_current_expense_or_reserve():
     n['gaps'] = [{'id': 'voucher_use_unverified:C', 'code': 'voucher_use_unverified'}]
     rows, _ = outflow_audit(n, {'datasets': {'budgets': [{'id': 'budget', 'funded_cents': 100}]}})
     assert rows[0]['needs_review']
+
+
+def direct_refund_evidence():
+    raw = flow(account='企业号', amount='-100', reconciliation_type='refund',
+               platform_order_no='O1', transaction_type='交易退款')
+    event = {'id': 'alipay:1', 'source_id': 'alipay_flows:1', 'amount_cents': -10000,
+             'account_id': 'account:企业号', 'source_category': 'refund', 'date': '2026-07-02'}
+    receipt = {'id': 'R', 'order_id': 'O1', 'received_cents': 90000,
+               'evidence': {'source_ids': ['alipay_flows:1']}}
+    return {'tables': {'alipay_flows': [raw]}, 'normalized': {
+        'cash_events': [event], 'receivables': [receipt]}}, {
+        'datasets': {'receivables': [deepcopy(receipt)]}}
+
+
+def test_direct_consumed_refund_clears_coverage_without_creating_expense():
+    snapshot, result = direct_refund_evidence()
+    saved = deepcopy((snapshot, result))
+    links = settlement_cash_links(snapshot, result)
+    rows, checks = outflow_audit(snapshot['normalized'], result, settlement_links=links)
+    assert rows[0]['settled_cents'] == 10000 and rows[0]['pending_cents'] == 0
+    assert not rows[0]['needs_review'] and not rows[0]['issues']
+    assert rows[0]['allocated_cents'] == rows[0]['cleared_cents'] == 0
+    assert checks[0]['passed']
+    assert (snapshot, result) == saved
+
+
+@pytest.mark.parametrize('bad', ['other_order', 'other_account', 'other_category', 'positive',
+    'amount_changed', 'missing_event', 'duplicate_flow', 'duplicate_event', 'multiple_owners',
+    'unconsumed', 'unknown_receipt', 'different_receipt'])
+def test_direct_refund_requires_unique_consumed_original_and_matching_cash(bad):
+    snapshot, result = direct_refund_evidence()
+    row = snapshot['tables']['alipay_flows'][0]
+    normalized = snapshot['normalized']
+    if bad == 'other_order': row['platform_order_no'] = 'O2'
+    elif bad == 'other_account': row['account'] = '主力号'
+    elif bad == 'other_category': row['reconciliation_type'] = 'aftersales'
+    elif bad == 'positive': row['amount'] = '100'
+    elif bad == 'amount_changed': normalized['cash_events'][0]['amount_cents'] = -9999
+    elif bad == 'missing_event': normalized['cash_events'] = []
+    elif bad == 'duplicate_flow': snapshot['tables']['alipay_flows'].append(deepcopy(row))
+    elif bad == 'duplicate_event': normalized['cash_events'].append(deepcopy(normalized['cash_events'][0]))
+    elif bad == 'multiple_owners':
+        r = {**normalized['receivables'][0], 'id': 'R2', 'order_id': 'O2'}
+        normalized['receivables'].append(r)
+        result['datasets']['receivables'].append(deepcopy(r))
+    elif bad == 'unconsumed': normalized['receivables'][0]['evidence']['source_ids'] = []
+    elif bad == 'unknown_receipt': result['datasets']['receivables'][0]['received_cents'] = None
+    elif bad == 'different_receipt': result['datasets']['receivables'][0]['received_cents'] = 99999
+    assert settlement_cash_links(snapshot, result) == {}
+
+
+def test_full_source_cross_month_refund_coverage_does_not_change_financial_totals(monkeypatch):
+    import app.services.unified_finance_classification as module
+    oid = '3308577528169000998'
+    raw = source(orders=[order(order_no=oid, refund_amount='100')], alipay_flows=[
+        flow(id=1, account='企业号', platform_order_no=oid, amount='1000', transaction_no='RECEIPT',
+             transaction_type='交易付款', reconciliation_type='customer_payment', transaction_time='2026-06-02T10:00:00+08:00'),
+        flow(id=2, account='企业号', platform_order_no=oid, amount='-100', transaction_no='REFUND',
+             transaction_type='交易退款', reconciliation_type='refund')])
+    saved = deepcopy(raw)
+    snapshot = build_snapshot(source=raw)
+    after = calculate(snapshot)
+    with monkeypatch.context() as m:
+        m.setattr(module, 'settlement_cash_links', lambda *args: {})
+        before = calculate(snapshot)
+    assert after['totals'] == before['totals']
+    for key in ('months', 'components', 'cash_events', 'accounts', 'receivables'):
+        assert after['datasets'].get(key) == before['datasets'].get(key)
+    row = next(r for r in after['datasets']['cash_treatment'] if r['id'] == 'alipay:2')
+    assert row['settled_cents'] == 10000 and row['pending_cents'] == 0
+    assert not any(e['code'] == 'cash_outflow_coverage_unresolved' and e['source_id'] == 'alipay:2'
+                   for e in after['datasets']['exceptions'])
+    assert raw == saved

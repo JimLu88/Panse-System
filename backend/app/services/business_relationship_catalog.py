@@ -619,7 +619,7 @@ NODES += [
     node('finance.unified_cost_tables','分类费用覆盖独立表','finance','同一费用段/原预估/实账/替换范围','services/unified_finance_cost_tables.py','def attach','14类独立表逐行引用同一费用公式；付款不再次计费，未知类别单列，缺金额保留未知。'),
     node('finance.unified_inventory','库存原件与精确领用成本','finance','期初数量价值/批次分位/退回/晚到实价','services/unified_finance_inventory.py','def calculate_inventory','缺期初不拿现价倒造；同范围实账只替换一次，晚到成本保留调整。'),
     node('finance.unified_settlement_evidence','已有费用与付款去重','finance','原账单/供应商结算批次/分次付款/税费期间/已确认归主单','services/unified_finance_settlement_evidence.py','def settlement_cash_evidence','现金付款不再作为付款月新费用；逐单未分配不伪造已付，保留原预估及未核差额。'),
-    node('finance.unified_classification','分类规则与逐笔支出去向','finance','分类/核销/费用预留/非费用本金/待对应金额','services/unified_finance_classification.py','def outflow_audit','同一分类注册表控制支出路由和独立飞书规则表；按账户月份检查支出覆盖，未知分类与重复覆盖不能静默通过。'),
+    node('finance.unified_classification','分类规则与逐笔支出去向','finance','分类/核销/费用预留/非费用本金/待对应金额','services/unified_finance_classification.py','def outflow_audit','同一分类注册表控制支出路由和独立飞书规则表；订单净收款已消费的企业号原退款按唯一原流水、订单、金额核销，历史缺镜像行不重复交人工；未知分类与重复覆盖不能静默通过。'),
     node('finance.unified_inventory_bridge','库存公式接入订单成本','finance','原领用ID/明确覆盖组件/库存公式结果','services/unified_finance_inventory_bridge.py','def bind_inventory_actuals','精确凭据覆盖后才替换预估；原有人工实账只核对不重加。'),
     node('finance.unified_period','原件月核对与正式关账','finance','账户月控制合计/原报/重述/版本','services/unified_finance_period_control.py','def record_account_controls','原件逐笔和控制总额全部核实才关账；重述保留原报告且不改旧账。'),
     node('finance.unified_cases','异常逐项处理进度','finance','原问题锚点/重查/处理结果/关联凭据','services/unified_finance_cases.py','','源记录消失不自动结案；只按本问题和直接关联事实重新核对。'),

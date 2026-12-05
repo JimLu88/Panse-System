@@ -203,7 +203,7 @@
     "backend/app/services/supplier_bill_ocr.py": "3d84e8d8de436cff5a0b01f522b6dcd8336bf56a6b978eba102191e0fa8bd28b",
     "backend/app/api/supplier_bills.py": "4a5aacb4e37d15eff44b35f1242c94ceaa99509dc018d3ebf6bd0eb9c374c076",
     "backend/app/services/unified_finance_settlement_evidence.py": "769eb80cb03f3cc66df62a433c463f330ae309fb90245481d8b76f8f5f1f2531",
-    "backend/app/services/unified_finance_classification.py": "2dcb690a47b8cddc12fa2611bfa80ac385146d7b20621f502d950de720e669d4",
+    "backend/app/services/unified_finance_classification.py": "dbb1db8a08178c23424749105abcb7d475ff116a9c3ed32514f6ff1cad25ebe0",
     "backend/app/services/unified_finance_calculation_center.py": "46bce0c41b97fce1d79c1ec4b5d8ae2e5f5dd04832ea80a1b24d28bfe889f27a",
     "backend/app/services/accessory_checklist_service.py": "5f8b188215d5959281bf71e3d8c33c533fbbb213f826c501777ccd4dd545ca97",
     "backend/app/api/purchases.py": "41c4daad770c50e09bcbf3f966176277a7c3d4a9466eb16f1eb7598376c6d55d",
