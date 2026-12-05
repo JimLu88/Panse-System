@@ -254,7 +254,7 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
     { title: '规则版本', dataIndex: 'version', width: 230 },
   ] : table.table_key === 'calculation_10' ? [
     { title: '月份', dataIndex: 'month', width: 110 },
-    { title: '分类', dataIndex: 'category', width: 120 },
+    { title: '分类', width: 120, render: (_, row) => CATEGORY_LABELS[String(row.category)] || display(row.category) },
     ...[['原预估','estimate_cents'],['替换预估','replaced_estimate_cents'],['实际费用','actual_cents'],['应扣费用','cost_cents'],['待核销款项','pending_cents']].map(([title,key]) =>
       ({ title, width: 135, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
     { title: '计算方式', dataIndex: 'formula', width: 330 },
@@ -268,7 +268,7 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
   ] : table.table_key === 'foundation_25' ? [
     { title: '付款 / 账单月份', dataIndex: 'month', width: 140 },
     { title: '内容', dataIndex: 'name', width: 240 },
-    { title: '分类', dataIndex: 'category', width: 120 },
+    { title: '分类', width: 120, render: (_, row) => CATEGORY_LABELS[String(row.category)] || display(row.category) },
     { title: '待核销金额', align: 'right', width: 140, render: (_, row) => formatFinanceCents(row.pending_cents) },
     { title: '处理结果', dataIndex: 'treatment', width: 300 },
   ] : table.table_key === 'calculation_11' ? [
