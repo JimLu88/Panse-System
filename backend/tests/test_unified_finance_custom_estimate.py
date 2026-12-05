@@ -81,6 +81,28 @@ def test_partial_actual_not_added_to_whole_estimate_or_misrepresented_as_complet
     assert next(r for r in calculate(snap)['datasets']['components'] if r['id'] == c['id'])['cost_cents'] == 605000
 
 
+@pytest.mark.parametrize('child_sku,applies', [('小件家具定制', True), ('标准餐椅', False), ('', False)])
+def test_imported_children_must_all_be_generic_custom_furniture(child_sku, applies):
+    snap = snapshot(raw_order(paid_amount='8580', qty=3), order_details=[
+        {'id': 1, 'source': 'import', 'order_no': '3316400114216008964', 'sku_name': '大件家具定制', 'qty': 1, 'amount': '5940'},
+        {'id': 2, 'source': 'import', 'order_no': '3316400114216008964', 'sku_name': child_sku, 'qty': 2, 'amount': '2640'}])
+    assert any('custom_whole' in f['id'] for f in snap['normalized']['price_formula_rows']) is applies
+    if applies:
+        assert whole(snap)['estimate_cents'] == 729300
+
+
+@pytest.mark.parametrize('child_amount,applies', [('2640', True), ('2600', False)])
+def test_real_import_parent_summary_is_ignored_only_when_child_receipts_close(child_amount, applies):
+    oid = '3316400114216008964'
+    snap = snapshot(raw_order(paid_amount='8580', qty=3), order_details=[
+        {'id': 1, 'source': 'import', 'order_no': oid, 'sub_order_no': oid, 'sku_name': None, 'qty': 3, 'amount': '8580'},
+        {'id': 2, 'source': 'import', 'order_no': oid, 'sub_order_no': 'child1', 'sku_name': '大件家具定制', 'qty': 1, 'amount': '5940'},
+        {'id': 3, 'source': 'import', 'order_no': oid, 'sub_order_no': 'child2', 'sku_name': '小件家具定制', 'qty': 2, 'amount': child_amount}])
+    assert any('custom_whole' in f['id'] for f in snap['normalized']['price_formula_rows']) is applies
+    if applies:
+        assert whole(snap)['estimate_cents'] == 729300
+
+
 def test_confirmed_physical_return_is_processed_before_custom_fallback():
     snap = snapshot(after_sales=[{'platform_order_no': '3316400114216008964', 'second_inbound_confirmed': '已确认'}])
     assert not any('custom_whole' in f['id'] for f in snap['normalized']['price_formula_rows'])

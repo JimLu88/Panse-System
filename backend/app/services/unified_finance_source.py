@@ -660,6 +660,19 @@ class _Normalizer:
 
     def missing_custom_estimate(self, o, oid, month, price, values):
         from app.services.unified_finance_custom_estimate import missing_custom_formula
+        children = [r for r in self.tables.get('order_details', [])
+                    if str(r.get('order_no')) == oid and r.get('source') == 'import'
+                    and not r.get('bom_material_code')]
+        if any(issue in price.get('issues', []) for issue in
+               ('conflicting_exact_sub_order', 'child_receipts_do_not_close_to_parent')):
+            return False
+        if price.get('child_price_snapshots'):
+            # Pricing has already proved that unique child amounts sum to the
+            # parent receipt. Its blank main-order summary is not a fourth item.
+            children = [r for r in children if not (str(r.get('sub_order_no')) == oid
+                        and not r.get('sku_name') and not r.get('sku_code'))]
+        if any(str(r.get('sku_name') or '').strip() not in {'大件家具定制', '小件家具定制'} for r in children):
+            return False  # A mixed/unknown child cannot inherit the generic parent's rule.
         formula = missing_custom_formula(o, oid, month, price, values)
         if formula is None:
             return False
