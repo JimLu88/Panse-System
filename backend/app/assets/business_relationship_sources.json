@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-05T06:30:44.874848+00:00",
+  "reviewed_at": "2026-12-05T08:21:13.152668+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -160,7 +160,7 @@
     "backend/app/services/gallery_curation.py": "3006de9b1070563a59b7308e9c80e6d78fa9a64c13106a7f9761618a842397e1",
     "backend/app/main.py": "03f463ea546e12e77b78b234e840fec2e7cfce4f2bf45a2ed11d1b579eb19007",
     "backend/app/services/unified_finance_database.py": "43cdefbc738cbabf0f38208ec3b538b58263c34f751a23791084041c2e78baf8",
-    "backend/app/services/unified_finance_engine.py": "26e6f46ceef87ef7fa7dcd9a899ff60564d524a88b7c3340f6ff92bd874c9613",
+    "backend/app/services/unified_finance_engine.py": "51a863180c58d575073920645bd1708c62e4af340e0604c1a95578a25eb6f1d2",
     "backend/app/services/unified_finance_rolling.py": "8fd0f298e294a94fa7c50f3fb7d9bc2280a661bf96802c2c94d891928e47c54d",
     "backend/app/services/unified_finance_triggers.py": "92e4828413ef9d8301fd22902c44889fa84cecdaa3ff70cb97e34ac2168f253b",
     "backend/app/services/unified_finance_directory.py": "d8305455a82567da6540140d9509ac0dce10b344b9310ab5314174819cd210c7",
@@ -171,7 +171,7 @@
     "backend/app/services/unified_finance_notes.py": "eaad49377ffcabefd2dac30c05d47c166ba73fe88fc01e367bd3f76aaba29aa3",
     "backend/app/services/unified_finance_source_catalog.py": "3122ff41f6e772dba79e1bae29ed7fe88dd0d2b5aef47adfe95b26df328bb406",
     "backend/app/services/unified_finance_store.py": "497419585fad8a3b78e5239e4b55dca830fc58c26b385e10b7b414991eeaa270",
-    "backend/app/services/unified_finance_source.py": "bf0c7c0ef2163faf3115e927f9378c45758ca387b684ff927f8937dde3363eac",
+    "backend/app/services/unified_finance_source.py": "866855ff62f6108982805acda153816366f4a598eadcf7af7a2d9e2ce0e0f59d",
     "backend/app/models/unified_finance.py": "1bfc48cdcb3fe0cf1abcf7115140c994b1dfe81917205b3228de8ad47d3ad672",
     "backend/app/services/unified_finance_projection.py": "a5a0231c2d3600e7a29cee06af868e75444174125fc4a72b31b226315dc663cf",
     "backend/app/page_permissions.py": "01944025362613d15139eb34b8f97fd4760c6b2ba3323d09d3b87352420a0098",

@@ -662,7 +662,7 @@ EDGES += [
     edge('finance.unified_sharding','finance.unified_topology','新增来源片重编译','固定身份路由和独立公式代次','来源CurrentValue与目标字段分别绑定，不能只读取首片','services/unified_finance_formulas.py','class FormulaCalculation'),
     edge('finance.unified_sharding','finance.unified_notes','全片拉取唯一备注列','逐物理所有权与逻辑行身份都一致','保留原片与旧游标；重复、失联和并发冲突不能静默覆盖','services/unified_finance_notes.py','def _partition_note_records'),
     edge('finance.unified_sharding','finance.unified_partition_directory','全部分片入口可见','每片当前计划行数和已验表身份','同页所有片统一核算；留存备注不会因当前行退出而消失','services/unified_finance_partition_directory.py'),
-    edge('finance.unified_source','finance.unified_engine','原始账生成费用组件','同一时点快照；费用转移说明区分转出单与接收主单','不把缺失、布尔确认或未付当零；备注明确其他已存在原单归入本单时保留接收方成本，缺原单、自指或转出方实际费用冲突仍待核','services/unified_finance_source.py','def build_snapshot'),
+    edge('finance.unified_source','finance.unified_engine','原始账生成费用组件','同一时点快照；费用转移说明区分转出单与接收主单','缺收款时保留订单及独立成本，收入和依赖收入的费率金额仍未知；不把缺失、布尔确认或未付当零；备注明确其他已存在原单归入本单时保留接收方成本，缺原单、自指或转出方实际费用冲突仍待核','services/unified_finance_source.py','def build_snapshot'),
     edge('finance.unified_catalog_source','finance.unified_directory','各页面来源可见','白名单采样','来源资料不等于已核算的费用','services/unified_finance_directory.py','def foundation_rows'),
     edge('finance.unified_price','finance.unified_price_formula','真实产品操作数进入公式','历史版本与件数有据','每分比对、实际物件与购买计价单位分开','services/unified_finance_price_formulas.py'),
     edge('finance.unified_source','finance.unified_custom_estimate','识别缺失整单成本','通用家具定制且无已有整项/材料成本或专门备注金额规则','不得修改旧订单、使用商品营销名称猜定制或把预估作实际','services/unified_finance_source.py','def missing_custom_estimate'),

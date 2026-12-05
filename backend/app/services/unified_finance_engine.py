@@ -655,10 +655,15 @@ class _Calculation:
         for item in self.facts["orders"]:
             try:
                 month = _month(item.get("month"))
-                amount = integer(item.get("gross_cents"), minimum=0)
+                unknown = item.get("receipt_amount_unknown") is True and item.get("gross_cents") is None
+                amount = None if unknown else integer(item.get("gross_cents"), minimum=0)
                 orders[item["id"]] = {"id": item["id"], "month": month, "gross_cents": amount,
                                       "refund_cents": 0, "revenue_cents": amount,
                                       "cost_cents": 0, "profit_cents": amount}
+                if unknown and not any(g.get('code') == 'missing_order_receipt' and g.get('id') == f"missing_order_receipt:{item['id']}"
+                                       for g in self.facts['gaps']):
+                    self.error('missing_order_receipt', item['id'], '订单实付未知，保留已有成本，不虚构收入',
+                               incomplete=True, month=month)
             except (ValueError, TypeError) as exc:
                 self.error("invalid_order", item["id"], str(exc), incomplete=True)
         refunds = []
@@ -674,7 +679,9 @@ class _Calculation:
             except (ValueError, TypeError) as exc:
                 self.error("invalid_refund", item["id"], str(exc), incomplete=True)
         for order in orders.values():
-            if order["refund_cents"] > order["gross_cents"]:
+            if order["gross_cents"] is None:
+                order["revenue_cents"] = None
+            elif order["refund_cents"] > order["gross_cents"]:
                 self.error("refund_exceeds_revenue", order["id"], "订单退款超过实际收入", incomplete=True)
                 order["revenue_cents"] = None
             else:

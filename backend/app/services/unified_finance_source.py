@@ -397,13 +397,15 @@ class _Normalizer:
             if gross is None:
                 if o.get("status") not in {"pending_payment", "cancelled", "closed"}:
                     self.gap("missing_order_receipt", "订单实付未知，未虚构收入", key=oid, blocking=True, month=month)
-                continue
-            if gross <= 0:
+            if gross is not None and gross <= 0:
                 continue
             refund = self.amount(o, "refund_amount", oid)
-            gross, gross_evidence = self.verified_refunded_gross(o, gross, refund)
+            gross_evidence = None
+            if gross is not None:
+                gross, gross_evidence = self.verified_refunded_gross(o, gross, refund)
             self.active_orders[oid] = o
             self.n["orders"].append({"id": oid, "month": month, "gross_cents": gross,
+                **({"receipt_amount_unknown": True} if gross is None else {}),
                 "status": o.get("status"), "order_date": iso_day(o.get("order_date")),
                 "ship_date": iso_day(o.get("ship_date")), "sku_code": o.get("sku_code"),
                 "quantity": positive_quantity(o.get("qty")), "is_custom": bool(o.get("is_custom")),
@@ -413,7 +415,7 @@ class _Normalizer:
                 self.n["refunds"].append({"id": f"order:{oid}:refund", "order_id": oid,
                     "month": month, "amount_cents": refund, "event_date": iso_day(o.get("refund_date")),
                     "source_basis": "stored_order_refund; order-month operating view"})
-            if refund is not None and refund > gross:
+            if gross is not None and refund is not None and refund > gross:
                 self.gap("refund_exceeds_receipt", "退款超过原实付，保留原数待核", key=oid, reserve=refund, month=month)
             price = resolve_order_pricing(o, self.source, lineage_index=self.price_lineage)
             lineages=[price['source_lineage']]
@@ -445,7 +447,7 @@ class _Normalizer:
                     "issues": override["issues"], "source_id": f"orders:{o.get('id')}:parts_override"})
             if self.manual_physical(o, oid, month, override):
                 pass
-            elif oid in returned and refund is not None and refund >= gross:
+            elif oid in returned and gross is not None and refund is not None and refund >= gross:
                 # Only confirmed physical return removes recovered goods. Service
                 # losses remain even when payment/refund makes revenue zero.
                 for category, estimate_field, actual_field in COMPONENTS[2:]:
@@ -792,7 +794,9 @@ class _Normalizer:
                 estimate = int((Decimal(fee_base) * rate).quantize(Decimal(1), rounding=ROUND_HALF_UP))
             except Exception:
                 estimate = None
-                self.gap("invalid_fee_rate", "费率缺失或无效", key=f"{oid}:{category}", blocking=True)
+                self.gap("missing_fee_base" if gross is None else "invalid_fee_rate",
+                         "订单收入待补，按收入计算的费用保留待核" if gross is None else "费率缺失或无效",
+                         key=f"{oid}:{category}", blocking=True, month=month)
             actual = self.amount(o, "platform_fee" if category == "platform" else "tax", oid)
             confirmed = category == "platform" and state.get("platform_fee_basis") == "confirmed_amount"
             basis = {"rate_key": rate_key, "gross_cents": gross, "actual_candidate_cents": actual,
