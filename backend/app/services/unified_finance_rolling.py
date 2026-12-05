@@ -258,6 +258,9 @@ class RollingShadowFeishu(ShadowFeishu):
         remote = self.records(key) if observed_records is None else observed_records
         by_record = {r['record_id']: r for r in remote}
         if owned['pending']:
+            if owned['pending'].get('retirement_recovery') and len(by_record)!=len(remote):
+                raise ValueError('retirement_recovery_duplicate_readback')
+            self._recover_rejected_retirement(key, owned['pending'], by_record)
             self._adopt(key, owned['pending'], by_record)
         # Earlier versions journaled creates by full batch identity only.
         # Do not let changing the batch prefix bypass such an unresolved write.
@@ -336,10 +339,22 @@ class RollingShadowFeishu(ShadowFeishu):
             pending = {'kind': 'update', 'items': copy.deepcopy(chunk)}
             owned['pending'] = pending
             self._checkpoint(key)
-            response=self.request('POST', self.table_path(key) + '/records/batch_update',
-                         json={'records': [{'record_id': r['record_id'],
-                            'fields':changed_managed_fields(by_record[r['record_id']]['fields'],r['after'])}
-                            for r in chunk]})
+            patches=[{'record_id': r['record_id'],
+                'fields':changed_managed_fields(by_record[r['record_id']]['fields'],r['after'])}
+                for r in chunk]
+            try:
+                response=self.request('POST', self.table_path(key) + '/records/batch_update',
+                    json={'records': patches})
+            except Exception as exc:
+                # Only this observed rejection of two retirement labels gets
+                # one future, fresh-read recovery. Financial writes, creates,
+                # timeouts and unclassified outcomes retain the existing gate.
+                if (getattr(exc,'code',None)==1254002 and all(r.get('retired') for r in chunk)
+                        and all(set(p['fields'])=={'批次','记录编号'}
+                            and p['fields']['批次']==RETIRED_BATCH for p in patches)):
+                    pending['retirement_recovery']={'code':1254002,'attempts':0,'patch_hash':digest(patches)}
+                    self._checkpoint(key)
+                raise
             returned=response.get('records') or []
             current={r['record_id']:r for r in returned}
             if len(current)!=len(chunk) or len(returned)!=len(chunk) or set(current)!={r['record_id'] for r in chunk}:
@@ -384,6 +399,39 @@ class RollingShadowFeishu(ShadowFeishu):
         if retired:
             self._checkpoint(key)
         return ids
+
+    def _recover_rejected_retirement(self,key,pending,actual):
+        marker=pending.get('retirement_recovery')
+        if not marker:return
+        items=pending.get('items',[])
+        if all(r.get('record_id') in actual and matches(actual[r['record_id']]['fields'],r['after']) for r in items):
+            return  # The first request succeeded; adopt, never resend.
+        if (marker.get('code')!=1254002 or marker.get('attempts')!=0
+                or pending.get('kind')!='update' or not items or len(items)>500
+                or len({r.get('record_id') for r in items})!=len(items)):
+            raise ValueError('retirement_recovery_requires_review')
+        patches=[];owned=self._owned(key)
+        for item in items:
+            prior=owned['rows'].get(item.get('logical_id'));record=actual.get(item.get('record_id'))
+            if (not item.get('retired') or not prior or not record
+                    or item['record_id']!=prior['record_id'] or item['batch_id']!=prior['batch_id']
+                    or set(item['after'])!=set(prior['names'])
+                    or signature(record['fields'],prior['names'],prior['numeric'])!=prior['signature']):
+                raise ValueError('retirement_recovery_original_changed')
+            patch=changed_managed_fields(record['fields'],item['after'])
+            if patch!={'批次':RETIRED_BATCH,'记录编号':RETIRED_BATCH+':'+item['logical_id']}:
+                raise ValueError('retirement_recovery_not_labels_only')
+            self._archive_previous(key,prior,record)
+            patches.append({'record_id':item['record_id'],'fields':patch})
+        if digest(patches)!=marker['patch_hash']:
+            raise ValueError('retirement_recovery_patch_changed')
+        marker['attempts']=1
+        self._checkpoint(key)  # Durable bound before any external write.
+        self.request('POST',self.table_path(key)+'/records/batch_update',json={'records':patches})
+        fresh=self.records_by_ids(key,[r['record_id'] for r in items])
+        if len(fresh)!=len(items) or {r['record_id'] for r in fresh}!={r['record_id'] for r in items}:
+            raise ValueError('retirement_recovery_incomplete_readback')
+        actual.update({r['record_id']:r for r in fresh})
 
     def named_view(self,key,name):
         views = self.page_all(self.table_path(key)+'/views')

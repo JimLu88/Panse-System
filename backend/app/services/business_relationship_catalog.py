@@ -653,7 +653,7 @@ EDGES += [
     edge('finance.unified_directory','finance.unified_api','交易统计结果回显ERP','同一批原件控制结果进入transaction_statistics数据集','复用飞书原件说明；空数据集明确无记录，不新增现金费用或重复核算','services/unified_finance_directory.py','def transaction_statistics_results'),
     edge('finance.unified_period','finance.unified_api','月结原报与重述','同一已验批次/CAS修订/明确说明','重试同一请求ID；不自动关账','api/unified_finance.py'),
     edge('finance.unified_pipeline','finance.unified_cases','完整复核后更新异常状态','相关事实凭据变化','金额未知、记录消失或规则改变不能自动认定问题解决','services/unified_finance_cases.py'),
-    edge('finance.unified_rolling','finance.unified_checkpoint','外部写入意图和结果耐久','单写锁与原子清单','不因优化省略未知写入回读','services/unified_finance_checkpoint.py'),
+    edge('finance.unified_rolling','finance.unified_checkpoint','外部写入意图和结果耐久','单写锁与原子清单；拒绝后的归档文字更新须先持久化一次恢复额度','1254002仅限两个归档文字字段且原记录全部未变；未知或部分成功不重发，金额和人工备注不写入','services/unified_finance_rolling.py','def _recover_rejected_retirement'),
     edge('finance.unified_rolling','finance.unified_status_history','更新前保存运行状态','只限control_04且原字段hash一致','其他费用和利润行仍必须有真实批次归档','services/unified_finance_rolling.py','def _archive_previous',kind='protect'),
     edge('finance.unified_store','finance.unified_backup','完整保存新库和所有权','同序单写锁和SQLite在线备份','未提交事务、文件损坏、跨目录覆盖不能通过','cli/unified_finance_backup.py','def create_backup',kind='protect'),
     edge('finance.unified_status_history','finance.unified_backup','运行状态随新库备份','原始内容hash匹配','不能只恢复金额而丢失失败与待核状态','cli/unified_finance_backup.py','def verify_backup'),
