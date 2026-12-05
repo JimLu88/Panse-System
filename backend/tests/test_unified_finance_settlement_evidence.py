@@ -194,6 +194,32 @@ def test_explicit_socket_cost_does_not_receive_cabinet_estimates():
     assert any(c['category'] == 'wood' for c in build_snapshot(source=raw)['normalized']['components'])
 
 
+@pytest.mark.parametrize('instruction', [
+    '用户确认：补差价订单223456789012全部履约成本归主订单123456789012；补差价单实际履约成本为0。',
+    '用户要求原退单223456789012全部成本账单归入重拍主单123456789012。',
+])
+def test_receiver_copy_of_transfer_note_keeps_costs_without_false_conflict(instruction):
+    raw = source(orders=[order(order_no='123456789012', actual_cost='200'),
+                         order(id=2, order_no='223456789012')])
+    before = build_snapshot(source=raw)['normalized']
+    raw['tables']['orders'][0]['remark'] = instruction
+    original = deepcopy(raw)
+    after = build_snapshot(source=raw)['normalized']
+    assert after['components'] == before['components']
+    assert after['cash_events'] == before['cash_events']
+    assert not any(g['code'] == 'primary_cost_transfer_conflict' for g in after['gaps'])
+    assert raw == original
+
+
+@pytest.mark.parametrize('donor', ['123456789012', '999456789012'])
+def test_self_transfer_or_missing_donor_remains_explicit_conflict(donor):
+    raw = source(orders=[order(order_no='123456789012',
+        remark=f'用户要求原退单{donor}全部成本账单归入重拍主单123456789012。')])
+    n = build_snapshot(source=raw)['normalized']
+    assert any(g['code'] == 'primary_cost_transfer_conflict' for g in n['gaps'])
+    assert not any(c['category'] == 'transferred_product_cost' for c in n['components'])
+
+
 def test_sales_tax_payment_only_consumes_existing_same_period_provision():
     raw = source(orders=[order()], alipay_flows=[flow(amount='-15', reconciliation_type='tax', remark='第二季度无票税额'),
         flow(id=2, transaction_no='TX2', amount='-10', reconciliation_type='tax', remark='6月开票税费')])

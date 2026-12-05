@@ -278,6 +278,12 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
     ...[['原票金额','amount_cents'],['本单分摊','allocated_cents'],['替换预估','replaced_estimate_cents']].map(([title,key]) =>
       ({ title, width: 130, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
     { title: '处理结果', width: 280, render: (_, row) => row.status === 'applied' ? '已替换对应预估，付款已核销' : display(row.reason || '待核') },
+  ] : table.table_key === 'control_08' ? [
+    { title: '原件截止日期', dataIndex: 'date', width: 120 },
+    { title: '账单原件', dataIndex: 'name', width: 280 },
+    { title: '交易统计', width: 120, render: (_, row) => row.statistics_verified === true ? '已对上' : '待核对' },
+    { title: '账户资金', width: 140, render: (_, row) => row.cash_verified === true ? '已核对' : '另行核对' },
+    { title: '核对明细', dataIndex: 'treatment', width: 460 },
   ] : table.table_key === 'control_07' ? [
     { title: '项目', dataIndex: 'name', width: 160 },
     { title: '计算公式', dataIndex: 'formula', width: 400 },

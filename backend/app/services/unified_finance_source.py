@@ -524,7 +524,17 @@ class _Normalizer:
         # Preserve already confirmed main/top-up ownership. Old generic SKU
         # estimates on the top-up must not recreate a second piece of furniture.
         parent_match = re.search(r"(?:成本(?:归|计入)|全部成本账单归入)(?:新|重拍)?(?:主订单|主单)\s*(\d{12,30})", note)
-        if parent_match and any(token in note for token in (
+        # A receiving main order may repeat the donor's transfer instruction.
+        # It must keep its own costs, without being mistaken for a donor trying
+        # to transfer to itself. Only an explicit, different existing donor in
+        # the same instruction proves this; a generic self-reference still fails.
+        incoming_match = re.search(
+            r"(?:补差价订单|原退单)\s*(\d{12,30})\s*(?:全部履约成本归|全部成本账单归入)"
+            r"(?:新|重拍)?(?:主订单|主单)\s*(\d{12,30})", note)
+        incoming_transfer = bool(parent_match and incoming_match
+            and parent_match.group(1) == incoming_match.group(2) == oid
+            and incoming_match.group(1) != oid and incoming_match.group(1) in self.orders)
+        if parent_match and not incoming_transfer and any(token in note for token in (
                 "无独立成本", "无独立商品成本", "实际履约成本为0", "全部履约成本归", "全部成本账单归入", "用户裁定")):
             parent_id = parent_match.group(1)
             if parent_id in self.orders and parent_id != oid and not any(
