@@ -5263,7 +5263,7 @@
       "name": "交易统计原件核对（非资金余额）",
       "catalog_group": "control",
       "base_key": "finance_calculation",
-      "dataset": null,
+      "dataset": "transaction_statistics",
       "read_only": true,
       "allowed_note": false
     }

@@ -1043,6 +1043,8 @@ def _attach_account_controls(result, snapshot):
             "source_id": str(issue.get("file_id", "archive")), "message": "已归档原件尚未通过解析核查",
             "action": "核对原文件身份和格式", "blocking": True, "details": copy.deepcopy(issue)})
     result["datasets"]["account_controls"] = controls
+    from app.services.unified_finance_directory import transaction_statistics_results
+    result["datasets"]["transaction_statistics"] = transaction_statistics_results(snapshot)
     result["datasets"]["exceptions"].extend(failures)
     result["datasets"]["checks"].append({"id": "account-original-control", "passed": not any(r["blocking"] for r in failures),
         "verified_months": sum(r["verification_status"] == "verified" for r in controls),

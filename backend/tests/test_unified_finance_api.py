@@ -107,6 +107,33 @@ def get_result(workspace, batch_id, key='reports_monthly', **params):
         params={'table_key': key, **params}, headers=workspace.headers())
 
 
+@pytest.mark.parametrize('has_document', [True, False])
+def test_statistics_real_engine_stage_and_results_share_feishu_evidence(workspace, has_document):
+    from tests.test_unified_finance_engine import snapshot
+    from tests.test_unified_finance_transaction_statistics import parse
+    from app.services.unified_finance_engine import calculate
+    from app.services.unified_finance_directory import foundation_rows
+    source=snapshot()
+    source['account_control_evidence']={'controls':[], 'documents':[parse()] if has_document else []}
+    original=copy.deepcopy(source)
+    calculated=calculate(source)
+    with Session(workspace.shadow) as db:
+        batch=store.stage(db,source,calculated); bid=batch.id; db.commit()
+    response=get_result(workspace,bid,'control_08').json()
+    assert response['status']=='draft'
+    assert response['total']==int(has_document)
+    assert response['dataset']=='transaction_statistics'
+    assert response['totals']=={} and source==original
+    if has_document:
+        row=response['rows'][0]
+        feishu=foundation_rows(source,calculated,bid)['control_08'][0]
+        assert row['treatment']==feishu['处理结果']
+        assert row['original_controls']['expense_cents']==row['recomputed_controls']['expense_cents']==4000
+        assert not row['cash_verified'] and 'amount_cents' not in row
+    else:
+        assert response['rows']==[]
+
+
 def test_classification_filters_apply_to_whole_dataset_before_pagination(workspace):
     batch = workspace.seed(datasets={'cash_treatment': [
         {'id': 'first', 'category': '配件', 'date': '2026-06-01', 'needs_review': True},

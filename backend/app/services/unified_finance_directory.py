@@ -187,6 +187,28 @@ FOUNDATION_BINDINGS = {
 }
 
 
+def _statistics_description(document):
+    label=('交易统计已对上' if document.get('ok') else '交易统计有差异')+'；账户资金另行核对。'
+    original=document['controls']; measured=document['measured']
+    money=lambda v: str(Decimal(v)/100) if type(v) is int else '待补'
+    return (label+' 原件/重算收入 '+money(original.get('income_cents'))+'/'+money(measured.get('income_cents'))
+        +'，支出 '+money(original.get('expense_cents'))+'/'+money(measured.get('expense_cents'))
+        +'；'+document['statistics_formula'])
+
+
+def transaction_statistics_results(snapshot):
+    """The same frozen document controls as Feishu; never new cash or cost."""
+    documents=(snapshot.get('account_control_evidence') or {}).get('documents',[])
+    return [{'id':'statistics:'+str(d.get('archive_id') or d['sha256']),
+        'name':str(d.get('filename') or d['sha256']), 'category':'交易统计原件',
+        'date':str(d.get('controls',{}).get('coverage_end') or '')[:10],
+        'treatment':_statistics_description(d), 'original_controls':deepcopy(d['controls']),
+        'recomputed_controls':deepcopy(d['measured']), 'issues':deepcopy(d.get('issues',[])),
+        'original_sha256':d['sha256'],'statistics_verified':d.get('ok') is True,
+        'cash_verified':False}
+        for d in documents if d.get('basis')=='transaction_statistics']
+
+
 def foundation_rows(snapshot, result, batch_id, *, publication=None, catalog=None):
     """Return 23 non-formula-owned support tables, including honest state rows.
 
@@ -255,11 +277,7 @@ normalizer. Publication is supplied evidence, never inferred from can_publish.
         if document.get('basis') == 'transaction_statistics':
             row['category']='交易统计原件'
             label=('交易统计已对上' if document.get('ok') else '交易统计有差异')+'；账户资金另行核对。'
-            original=document['controls']; measured=document['measured']
-            money=lambda v: str(Decimal(v)/100) if type(v) is int else '待补'
-            detail=label+' 原件/重算收入 '+money(original.get('income_cents'))+'/'+money(measured.get('income_cents'))
-            detail+='，支出 '+money(original.get('expense_cents'))+'/'+money(measured.get('expense_cents'))
-            detail+='；'+document['statistics_formula']
+            detail=_statistics_description(document)
             if 'control_08' in specs:
                 output['control_08'].append(_fields(row,'control_08',batch_id,
                     identity='statistics:'+str(document.get('archive_id') or document['sha256']),source_label=detail))

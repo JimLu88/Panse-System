@@ -649,6 +649,7 @@ EDGES += [
     edge('finance.unified_inventory_bridge','finance.unified_formula','实际成本进入统一利润','批次与依赖ID一致','尚未覆盖的预估继续保留','services/unified_finance_formulas.py'),
     edge('finance.unified_source','finance.unified_period','原始账单核对规范化现金','账户月份及真实原件hash匹配','交易统计不冒充余额流水；成功退款只在原行减一次；已申请代付待支出仅计交易笔数，不计已付费用；手机方向凭据重验后用于比较副本；原始金额与日期保留','services/unified_finance_period_control.py'),
     edge('finance.unified_period','finance.unified_directory','交易统计单独投影核对表','control_08保留官方合计与重算结果','原件哈希、原金额及不计收支行保留；统计相符不等于资金已核平','services/unified_finance_directory.py','def foundation_rows'),
+    edge('finance.unified_directory','finance.unified_api','交易统计结果回显ERP','同一批原件控制结果进入transaction_statistics数据集','复用飞书原件说明；空数据集明确无记录，不新增现金费用或重复核算','services/unified_finance_directory.py','def transaction_statistics_results'),
     edge('finance.unified_period','finance.unified_api','月结原报与重述','同一已验批次/CAS修订/明确说明','重试同一请求ID；不自动关账','api/unified_finance.py'),
     edge('finance.unified_pipeline','finance.unified_cases','完整复核后更新异常状态','相关事实凭据变化','金额未知、记录消失或规则改变不能自动认定问题解决','services/unified_finance_cases.py'),
     edge('finance.unified_rolling','finance.unified_checkpoint','外部写入意图和结果耐久','单写锁与原子清单','不因优化省略未知写入回读','services/unified_finance_checkpoint.py'),
