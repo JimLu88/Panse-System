@@ -30,6 +30,7 @@ SCALE = 10000  # native purchases allow four quantity decimals
 MAX_INT = 999_999_999_999_999  # independently observed Feishu numeric bound
 REQUIRED_TABLES = ("part_inventory", "product_inventory", "part_purchases",
     "order_accessory_items", "inventory_lock_ledger", "product_stock_movement", "part_returns")
+INPUT_TABLES = REQUIRED_TABLES + ("orders", "factory_orders")
 
 
 def digest(value):
@@ -206,7 +207,7 @@ def normalize_inventory(snapshot, *, policy=None, evidence=None):
         if name not in tables:
             errors.append(_error("source_missing", name))
     source_rows = {}
-    for name in REQUIRED_TABLES + ("orders", "factory_orders"):
+    for name in INPUT_TABLES:
         for identity, row in _unique(tables.get(name, []), name, errors).items():
             source_rows[f"{name}:{identity}"] = row
     links, bad_links = {}, set()
@@ -446,7 +447,8 @@ def normalize_inventory(snapshot, *, policy=None, evidence=None):
     return {"schema": SCHEMA, "as_of": cutoff, "policy": policy, "groups": list(groups.values()),
         "purchases": purchases, "purchase_allocations": allocations, "events": events,
         "openings": copy.deepcopy(evidence.get("openings", [])), "source_positions": positions,
-        "supplier_returns": returns, "exceptions": errors, "input_hash": digest({"tables": financial_tables(tables),
+        "supplier_returns": returns, "exceptions": errors, "input_hash": digest({"tables": financial_tables(
+            {name: tables[name] for name in INPUT_TABLES if name in tables}),
             "policy": policy, "evidence": evidence, "as_of": cutoff})}
 
 

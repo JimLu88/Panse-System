@@ -665,7 +665,7 @@ EDGES += [
     edge('finance.unified_rolling','finance.unified_hash','替换前低内存校验旧归档','固定排序JSON与原始canonical SHA256一致','不以gzip文件存在或压缩字节hash替代完整财务内容核验','services/unified_finance_hash.py','def archive_digest'),
     edge('finance.unified_hash','finance.unified_source','原件与财务变化版本分开','仅排除配件提醒文字/等级/更新时间','完整原件保留；数量、采购关联、状态及未知字段仍参与财务版本','services/unified_finance_hash.py','def financial_tables'),
     edge('finance.unified_hash','finance.unified_pipeline','发布前财务来源核对','同一窄字段投影','全部财务结果仍须独立重算一致；其他表更新时间不忽略','services/unified_finance_pipeline.py','def financial_freshness_identity'),
-    edge('finance.unified_hash','finance.unified_inventory','库存核算输入版本','配件提醒不参与库存计算输入hash','原始凭据hash继续严格校验；不改变领用和金额','services/unified_finance_inventory.py','def normalize_inventory'),
+    edge('finance.unified_hash','finance.unified_inventory','库存核算输入版本','只绑定实际读取的库存、采购、订单和工厂单；配件提醒不参与计算输入hash','状态页更新不改库存成本版本；实际输入表所有未知列及缺表仍严格，原始凭据hash不放宽','services/unified_finance_inventory.py','def normalize_inventory'),
     edge('finance.unified_runtime','finance.unified_pipeline','每日同一程序运行','畔色shadow已激活且无其他写者','源事务每次新建；API及任务共用唯一新库','services/unified_finance_runtime.py','def synchronize'),
     edge('finance.unified_runtime','finance.unified_api','定时结果可查','无外部通知','失败有本地回执；前端不会切换旧账','services/scheduler.py','def _register_default_jobs'),
     edge('finance.unified_store','finance.unified_api','读取固定历史批次','管理员鉴权','金额只读，唯一备注入口附带乐观版本','api/unified_finance.py','def results'),
