@@ -150,11 +150,16 @@ def snapshot_from_session(db) -> dict:
                 'purchase_cost_events', 'purchased_products')).intersection(missing):
             from app.services.purchase_cost_link_service import snapshot_cost_evidence
             purchase_evidence = _jsonable(snapshot_cost_evidence(db))
+        installation_evidence = {}
+        if tables.get('wanshifu_orders'):
+            from app.services.unified_finance_settlement_evidence import snapshot_installation_reviews
+            installation_evidence = snapshot_installation_reviews(db, tables)
     observed = datetime.now(timezone.utc)
     return {"observed_at": observed.isoformat(),
             "as_of": observed.astimezone(timezone(timedelta(hours=8))).date().isoformat(), "tables": tables,
             "settings": settings, "missing_tables": missing,
             "purchase_cost_evidence": purchase_evidence,
+            "installation_match_evidence": installation_evidence,
             "catalog_status_aggregates": status_evidence,
             "consistency": "repeatable_read_read_only" if dialect == "postgresql" else "caller_transaction",
             "version": {"source": "sqlalchemy_read_only"}}
@@ -188,8 +193,16 @@ class _Normalizer:
         self.payment_ids = set()
         self.budget_cash_ids = set()
         self.components_by_id = {}
-        from app.services.unified_finance_settlement_evidence import service_bills
-        self.service_bill_index = service_bills(self.tables, self.as_of)
+        from app.services.unified_finance_settlement_evidence import service_bills, installation_match_reviews
+        installation_reviews = installation_match_reviews(self.tables, source.get('installation_match_evidence'))
+        self.service_bill_index = service_bills(self.tables, self.as_of, installation_reviews=installation_reviews)
+        for row in self.tables.get('wanshifu_orders', []):
+            review = installation_reviews[str(row['id'])]
+            if row.get('matched_order_no') and review['state'] == 'pending_review':
+                self.gap('installation_order_match_review',
+                    '安装费用归属待核：' + '；'.join(review['reasons']),
+                    key=f'wanshifu_orders:{row["id"]}', reserve=self.amount(row, 'net_amount'),
+                    action='核对原安装单与订单身份后精确确认归属；原金额和现金保留，不重复扣费')
         self.factory = defaultdict(list)
         for row in self.tables.get("factory_orders", []):
             if not row.get("voided_at") and row.get("factory_cost_type") != "same_order_topup":
@@ -1666,6 +1679,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
                             product_lineage_evidence=product_lineage_evidence if product_lineage_evidence is not None else raw.get('product_lineage_evidence'))
     normalized = normalizer.run()
     source_identity = {"tables": raw["tables"], "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
+                           "installation_match_evidence": raw.get('installation_match_evidence'),
                            "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
                            "date_evidence": normalizer.date_evidence,
                            "product_lineage_evidence":normalizer.product_lineage_evidence}
@@ -1673,6 +1687,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         source_identity['catalog_status_aggregates'] = status_evidence
     fingerprint = _digest(source_identity)
     financial_fingerprint = _digest({"tables": financial_tables({name: raw["tables"].get(name) for name in SOURCE_TABLES}),
+                                     "installation_match_evidence": raw.get('installation_match_evidence'),
                                      "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
                                      "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
                                      "date_evidence": normalizer.date_evidence,
@@ -1690,6 +1705,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
             "source_code_version": raw.get("version"), "source_mode": "session" if db is not None else "frozen",
             "tables": raw["tables"], "settings": raw["settings"], "normalized": normalized,
             "purchase_cost_evidence": _jsonable(raw.get('purchase_cost_evidence', [])),
+            "installation_match_evidence": _jsonable(raw.get('installation_match_evidence')),
             "read_only": True, "business_writes": False,
             "source_counts": catalog_record_counts(raw),
             "consistency": raw.get("consistency", "frozen_files"),

@@ -5,8 +5,11 @@ before every order/credit allocation is known; keep that allocation open rather
 than manufacture an expense in the payment month.
 """
 import re
+import hashlib
+import json
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 
 from app.services.unified_finance_pricing import money_cents, iso_day
 
@@ -106,9 +109,78 @@ def refund_covered_aftersales(tables, cash_events):
     return result
 
 
-def service_bills(tables, cutoff):
+def _installation_identity(row, order):
+    return hashlib.sha256(json.dumps({'bill': row, 'order': order}, sort_keys=True,
+        ensure_ascii=False, separators=(',', ':'), default=str).encode()).hexdigest()
+
+
+def snapshot_installation_reviews(db, tables):
+    """Capture only conclusions in the same source transaction; keep contact data private."""
+    from sqlalchemy import select
+    from app.models.order import Order
+    from app.models.finance import WanshifuOrder
+    from app.services.wanshifu_order_service import review_match
+    raw_orders = {str(r.get('order_no')): r for r in tables.get('orders', [])}
+    raw_bills = {str(r['id']): r for r in tables.get('wanshifu_orders', [])}
+    bills = db.execute(select(WanshifuOrder).where(WanshifuOrder.id.in_([int(k) for k in raw_bills]))).scalars().all()
+    orders = {o.order_no: o for o in db.execute(select(Order).where(
+        Order.order_no.in_({w.matched_order_no for w in bills if w.matched_order_no}))).scalars().all()}
+    return {str(w.id): {'source_sha256': _installation_identity(raw_bills[str(w.id)], raw_orders.get(w.matched_order_no)),
+        'review': review_match(w, orders.get(w.matched_order_no))} for w in bills}
+
+
+def installation_match_reviews(tables, evidence=None):
+    """Replay the shared match review against frozen rows, without a DB session."""
+    from app.services.wanshifu_order_service import review_match
+
+    def timestamp(value):
+        if isinstance(value, datetime):
+            return value
+        try:
+            return datetime.fromisoformat(str(value)) if value else None
+        except ValueError:
+            return None
+
+    raw_orders = {str(r.get('order_no')): r for r in tables.get('orders', [])}
+    orders = {}
+    for row in tables.get('orders', []):
+        order = SimpleNamespace(**{key: row.get(key) for key in (
+            'order_no', 'status', 'product_name', 'sku', 'customer_name',
+            'customer_phone', 'customer_address', 'tracking_no')})
+        day = timestamp(row.get('order_date'))
+        order.order_date = day.date() if day else None
+        orders[str(row.get('order_no'))] = order
+    reviews = {}
+    for row in tables.get('wanshifu_orders', []):
+        if evidence is not None:
+            raw_order = raw_orders.get(str(row.get('matched_order_no')))
+            proof = evidence.get(str(row['id']), {})
+            if proof.get('source_sha256') == _installation_identity(row, raw_order):
+                reviews[str(row['id'])] = proof['review']
+            else:
+                reviews[str(row['id'])] = {'state': 'pending_review', 'allow_cost_write': False,
+                    'reasons': ['安装匹配核验证据与本批原记录不一致']}
+            continue
+        if row.get('match_method') in {'phone_full', 'phone_base', 'track', 'name_city', 'name_unique'} and 'customer_phone' not in row:
+            reviews[str(row['id'])] = {'state': 'legacy_snapshot_unreviewed', 'allow_cost_write': True,
+                'reasons': ['旧快照未保存匹配核验结果，保留原口径，未视为重新核验通过']}
+            continue
+        record = SimpleNamespace(**{key: row.get(key) for key in (
+            'status', 'match_method', 'matched_order_no', 'match_note', 'address',
+            'province', 'city', 'district', 'customer_name', 'customer_phone', 'tracking_no')})
+        record.created_time = timestamp(row.get('created_time'))
+        record.finished_time = timestamp(row.get('finished_time'))
+        reviews[str(row['id'])] = review_match(record, orders.get(str(record.matched_order_no)))
+    return reviews
+
+
+def service_bills(tables, cutoff, *, installation_reviews=None):
     """Only original detail with an exact order identity; totals never qualify."""
     result = defaultdict(list)
+    if installation_reviews is None:
+        installation_reviews = installation_match_reviews(tables)
+    uncertain_orders = {str(r.get('matched_order_no')) for r in tables.get('wanshifu_orders', [])
+        if installation_reviews[str(r['id'])]['state'] == 'pending_review'}
     for table, field, amount, category, day in (
         ('packing_bills', 'matched_order_no', 'packing_fee', 'packing', 'row_date'),
         ('logistics_bills', 'order_no', 'freight_amount', 'logistics', 'bill_date'),
@@ -126,6 +198,10 @@ def service_bills(tables, cutoff):
                 continue
             if table == 'wanshifu_orders' and row.get('status') not in ('交易成功', '已完成'):
                 continue
+            if table == 'wanshifu_orders' and not installation_reviews[str(row['id'])]['allow_cost_write']:
+                continue
+            if table == 'wanshifu_orders' and oid in uncertain_orders:
+                continue  # A valid subset cannot prove the whole saved installation amount.
             # A zero placeholder is not proof that a service was free.
             if value == 0:
                 continue
