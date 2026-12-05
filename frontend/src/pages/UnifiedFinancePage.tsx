@@ -41,6 +41,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   platform: '平台费用', platform_fee: '平台费用', tax: '税费', aftersales: '售后', rent: '房租', salary: '人员工资',
   personnel: '人员工资', promotion: '营销推广', software: 'AI与软件', ai_software: 'AI与软件',
   sample: '样品开发', development: '样品开发', cash: '现金账户', restricted: '受限资金', investment: '理财投资',
+  non_product_charge: '非商品款项',
 };
 const FIELD_LABELS: Record<string, string> = {
   next_recheck_at: '下次自动复核', next_action: '下一步处理', responsibility: '处理入口',
