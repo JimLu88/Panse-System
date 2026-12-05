@@ -7,6 +7,105 @@ from app.services.unified_finance_engine import calculate
 from tests.test_unified_finance_settlement_evidence import source,flow
 
 
+def legacy_rows(category='personal'):
+    values=rows()
+    for row in values:
+        row.update(account='佳宝号',platform_order_no='1234567890123456789',
+                   related_order_no='T200P1234567890123456789')
+    values[0]['reconciliation_type']=category
+    values[1].update(transaction_no=values[0]['transaction_no']+'_1234567890123456789_R1',
+                     transaction_type='退款',reconciliation_type='customer_payment')
+    return values
+
+
+def legacy_run(values=None,**tables):
+    raw=source(alipay_flows=legacy_rows() if values is None else values,**tables)
+    before=deepcopy(raw)
+    snapshot=build_snapshot(source=raw,as_of='2026-08-31')
+    result=calculate(snapshot)
+    assert raw==before
+    return snapshot,result
+
+
+@pytest.mark.parametrize('category',['personal','other'])
+def test_legacy_purchase_credit_is_refund_not_customer_income(category):
+    snapshot,result=legacy_run(legacy_rows(category))
+    assert not any(e['code']=='unmatched_cash_order' for e in result['datasets']['exceptions'])
+    assert [r['amount_cents'] for r in result['datasets']['cash_events']]==[-10000,10000]
+    assert result['datasets']['payments'][0]['refunded_cents']==10000
+    assert result['datasets']['payments'][0]['available_cents']==0
+    assert all(m['revenue_cents']==0 for m in result['datasets']['months'])
+    components=result['datasets']['components']
+    if category=='personal':assert components==[]
+    else:assert len(components)==1 and components[0]['cost_cents']==0
+    assert next(r for r in result['datasets']['cash_treatment'] if r['id']=='alipay:1')['excess_cents']==0
+    assert '不另记营业收入' in next(r for r in result['datasets']['cash_treatment'] if r['id']=='alipay:2')['treatment']
+    treatment=next(r for r in result['datasets']['cash_treatment'] if r['id']=='alipay:2')
+    assert treatment['category']=='收到退款' and treatment['source_category']=='customer_payment'
+    assert snapshot['normalized']['payments'][0]['full_refund']['legacy_purchase_refund']
+
+
+@pytest.mark.parametrize('mutation',[
+    {'amount':'99'},{'amount':'101'},{'transaction_type':'转账'},
+    {'platform_order_no':'1234567890123456790'},{'account':'主力号'},
+    {'counterparty':'另一个人'},{'related_order_no':'T200P9999999999999'},
+    {'remark':'转账'},{'transaction_time':'2026-06-01T10:00:00+08:00'},
+    {'transaction_no':'2026072304200133001076970810_9999999999999'},
+])
+def test_legacy_refund_conflicts_keep_missing_order_case(mutation):
+    values=legacy_rows();values[1].update(mutation)
+    _,result=legacy_run(values)
+    assert not result['datasets']['payments']
+    assert any(e['code']=='unmatched_cash_order' for e in result['datasets']['exceptions'])
+
+
+def test_legacy_sales_order_or_duplicate_payment_cannot_be_purchase_refund():
+    from tests.test_unified_finance_settlement_evidence import order
+    _,result=legacy_run(orders=[order(order_no='1234567890123456789')])
+    assert not result['datasets']['payments']
+    values=legacy_rows();values.append({**values[0],'id':3})
+    _,result=legacy_run(values)
+    assert not result['datasets']['payments']
+
+
+@pytest.mark.parametrize('category',['personal','other'])
+def test_legacy_refund_cases_close_with_proof_and_reopen_when_reversed(category):
+    from app.services.unified_finance_cases import plan_cases
+    snapshot,result=legacy_run(legacy_rows(category))
+    # Simulate the old rule reporting the actual stored customer_payment row.
+    old_result=deepcopy(result)
+    old_result['datasets']['exceptions'].append({'code':'unmatched_cash_order',
+        'source_id':'unmatched_cash_order:alipay:2','message':'缺订单'})
+    old=deepcopy(snapshot);old['implementation_hash']='old-rule'
+    before=plan_cases({},old,old_result,batch_id=1,observed_at='2026-08-31T12:00:00+08:00')
+    case=next(c for c in before['cases'].values() if c['code']=='unmatched_cash_order')
+    after=plan_cases(before,snapshot,result,batch_id=2,observed_at='2026-08-31T12:10:00+08:00')
+    assert after['cases'][case['id']]['state']=='resolved'
+    values=legacy_rows(category);values[1]['amount']='99'
+    changed,changed_result=legacy_run(values)
+    again=plan_cases(after,changed,changed_result,batch_id=3,observed_at='2026-08-31T12:20:00+08:00')
+    assert again['cases'][case['id']]['state']=='reopened'
+
+
+@pytest.mark.parametrize('mutation',['raw_changed','missing_payment','payment_partial','proof_missing','conflict'])
+def test_legacy_missing_order_case_never_closes_from_error_disappearance(mutation):
+    from app.services.unified_finance_cases import plan_cases
+    snapshot,result=legacy_run()
+    old=deepcopy(snapshot);old['implementation_hash']='old-rule'
+    old_result=deepcopy(result)
+    old_result['datasets']['exceptions'].append({'code':'unmatched_cash_order',
+        'source_id':'unmatched_cash_order:alipay:2','message':'缺订单'})
+    before=plan_cases({},old,old_result,batch_id=1,observed_at='2026-08-31T12:00:00+08:00')
+    case=next(c for c in before['cases'].values() if c['code']=='unmatched_cash_order')
+    if mutation=='raw_changed':snapshot['tables']['alipay_flows'][1]['counterparty']='不同人'
+    elif mutation=='missing_payment':result['datasets']['payments']=[]
+    elif mutation=='payment_partial':result['datasets']['payments'][0]['refunded_cents']=9900
+    elif mutation=='proof_missing':snapshot['normalized']['payments'][0].pop('full_refund')
+    else:result['datasets']['exceptions'].append({'code':'invalid_payment','source_id':'payment:alipay:1','message':'重复'})
+    after=plan_cases(before,snapshot,result,batch_id=2,observed_at='2026-08-31T12:10:00+08:00')
+    assert after['cases'][case['id']]['state']!='resolved'
+
+
 def rows():
     original=flow(transaction_no='2026072304200133001076970810',amount='-100',
         transaction_type='即时到账交易',reconciliation_type='pending_review',

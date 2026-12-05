@@ -37,14 +37,22 @@ def fully_refunded_pending_purchases(tables, cash_events):
         if '_' in number and f'alipay_flows:{row.get("id")}' in events:
             refunds_by_original[number.split('_',1)[0]].append(row)
     result={}
+    sales_orders={str(r.get('order_no') or '') for r in tables.get('orders',[])}
     def stamp(value):
         parsed=datetime.fromisoformat(str(value).replace('Z','+00:00'))
         return parsed.replace(tzinfo=timezone(timedelta(hours=8))) if parsed.tzinfo is None else parsed
     for original in flows:
         number=str(original.get('transaction_no') or '')
+        platform=str(original.get('platform_order_no') or '')
         event=events.get(f'alipay_flows:{original.get("id")}')
-        if (not event or event['amount_cents']>=0 or event.get('account_id')!='account:主力号'
-                or original.get('reconciliation_type') not in ('pending_review','other')
+        legacy=(event is not None and event.get('account_id')=='account:佳宝号'
+                and original.get('reconciliation_type') in ('personal','other')
+                and re.fullmatch(r'\d{12,30}',platform) is not None
+                and platform not in sales_orders
+                and original.get('related_order_no')=='T200P'+platform)
+        standard=(event is not None and event.get('account_id')=='account:主力号'
+                  and original.get('reconciliation_type') in ('pending_review','other'))
+        if (not event or event['amount_cents']>=0 or not (standard or legacy)
                 or not re.fullmatch(r'\d{12,40}',number) or len(by_number[number])!=1
                 or not original.get('related_order_no') or not original.get('counterparty')):
             continue
@@ -55,7 +63,11 @@ def fully_refunded_pending_purchases(tables, cash_events):
             credit=events[f'alipay_flows:{refund["id"]}']
             try:
                 valid=(len(by_number[str(refund['transaction_no'])])==1
-                    and refund.get('reconciliation_type')=='refund_in'
+                    and (refund.get('reconciliation_type')=='refund_in' if not legacy else
+                         refund.get('reconciliation_type')=='customer_payment'
+                         and refund.get('transaction_type')=='退款'
+                         and str(refund.get('platform_order_no') or '')==platform
+                         and str(refund['transaction_no']).split('_')[1]==platform)
                     and str(refund.get('remark') or '').startswith('退款-')
                     and refund.get('related_order_no')==original['related_order_no']
                     and refund.get('counterparty')==original['counterparty']
@@ -76,6 +88,10 @@ def fully_refunded_pending_purchases(tables, cash_events):
             'refund_source_ids':[r['source_id'] for r in refunds],
             'original_transaction_no':number,'net_cost_cents':0,
             'formula':'原付款金额 - SUM(同原交易已到账退款) = 0'}
+        if legacy:
+            result[event['id']].update(legacy_purchase_refund=True,
+                original_category=original['reconciliation_type'],
+                correction='原分类客户付款实际为同一购买交易的全额退款；不新增销售收入')
     return result
 
 

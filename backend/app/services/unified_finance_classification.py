@@ -165,6 +165,9 @@ def outflow_audit(normalized, result, *, settlement_links=None):
         if type(r.get('refunded_cents')) is int and r['refunded_cents'] > 0}
     refund_uses = {ref:payment.get('cash_event_id') for key,payment in payments.items()
         if key in verified_payments for ref in payment.get('refund_cash_event_ids', [])}
+    legacy_refunds = {ref for key,payment in payments.items() if key in verified_payments
+        and payment.get('full_refund',{}).get('legacy_purchase_refund')
+        for ref in payment.get('refund_cash_event_ids', [])}
     allocations, clearings, candidates = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in normalized.get('allocations', []):
         payment = payments.get(row.get('payment_id'), {})
@@ -183,7 +186,7 @@ def outflow_audit(normalized, result, *, settlement_links=None):
     rows, totals = [], {}
     for event in normalized.get('cash_events', []):
         if event['amount_cents'] >= 0:
-            rule = rule_for(event.get('source_category'))
+            rule = rule_for('refund_in' if event['id'] in legacy_refunds else event.get('source_category'))
             rows.append({**deepcopy(event), 'name': event.get('name') or event['id'], 'category': rule['category'],
                 'direction': '收入', 'rule_version': VERSION,
                 'treatment': ('已关联原付款退款核销；冲回原支出，不另记营业收入'

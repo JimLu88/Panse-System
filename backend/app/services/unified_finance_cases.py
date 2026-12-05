@@ -34,7 +34,39 @@ def _case_source(source):
     # This producer uses its stable gap ID as the exception source. Resolve
     # only its exact known shape, not arbitrary colon-separated user strings.
     match=re.fullmatch(r'expense_category_unverified:(cash-expense:\d+)',source)
+    if match:return match.group(1)
+    match=re.fullmatch(r'unmatched_cash_order:(alipay:\d+)',source)
     return match.group(1) if match else source
+
+
+def _purchase_refund_order_resolved(case,snapshot,result):
+    if case.get('code')!='unmatched_cash_order':return False
+    from app.services.unified_finance_settlement_evidence import fully_refunded_pending_purchases
+    norm=snapshot.get('normalized',{})
+    key=_case_source(case['source_id'])
+    proofs=fully_refunded_pending_purchases(snapshot.get('tables',{}),norm.get('cash_events',[]))
+    matches=[p for p in proofs.values() if p.get('legacy_purchase_refund')
+             and key in p['refund_cash_event_ids']]
+    if len(matches)!=1:return False
+    proof=matches[0];original=proof['payment_cash_event_id']
+    saved=[p for p in norm.get('payments',[]) if p.get('cash_event_id')==original]
+    if len(saved)!=1 or saved[0].get('full_refund')!=proof:return False
+    refs=proof['refund_cash_event_ids']
+    if saved[0].get('refund_cash_event_ids')!=refs:return False
+    payments=[p for p in result.get('datasets',{}).get('payments',[]) if p['id']==saved[0]['id']]
+    if len(payments)!=1:return False
+    paid=payments[0];amount=proof['original_amount_cents']
+    if not (paid.get('paid_cents')==paid.get('refunded_cents')==amount
+            and paid.get('available_cents')==paid.get('unallocated_cents')==paid.get('allocated_cents')==0):return False
+    identities={original,*refs,saved[0]['id'],original.replace('alipay:','cash-expense:')}
+    if any(_case_source(str(e.get('source_id',''))) in identities
+           for e in result.get('datasets',{}).get('exceptions',[])):return False
+    if proof['original_category']=='other':
+        component=next((c for c in result['datasets'].get('components',[])
+                        if c['id']==original.replace('alipay:','cash-expense:')), {})
+        return component.get('cost_cents')==0 and component.get('all_confirmed') is True
+    return not any(c.get('source_basis',{}).get('source_id')==proof['payment_source_id']
+                   for c in norm.get('components',[]))
 
 
 def _full_refund_resolved(case,snapshot,result):
@@ -48,6 +80,9 @@ def _full_refund_resolved(case,snapshot,result):
     amount=proof.get('original_amount_cents')
     if type(amount) is not int or amount<=0:return False
     original=proof.get('payment_cash_event_id')
+    from app.services.unified_finance_settlement_evidence import fully_refunded_pending_purchases
+    verified=fully_refunded_pending_purchases(snapshot.get('tables',{}),norm.get('cash_events',[]))
+    if verified.get(original)!=proof:return False
     refs=proof.get('refund_cash_event_ids',[])
     if not refs or len(refs)!=len(set(refs)) or original in refs:return False
     events={e['id']:e for e in norm.get('cash_events',[])}
@@ -192,11 +227,14 @@ def plan_cases(previous, snapshot, result, *, batch_id, observed_at):
         basis_hash=basis_hashes[source]
         confirmed_refund=(_case_source(source) in present
             and _case_source(source) not in current_source_identities
-            and _full_refund_resolved(row,snapshot,result))
+            and (_full_refund_resolved(row,snapshot,result)
+                 or _purchase_refund_order_resolved(row,snapshot,result)))
         if confirmed_refund:
             # Positive exact payment/refund proof survives a later cutoff or
             # implementation revision; mere disappearance still never does.
-            state='resolved';reason='原支出已由同笔全额退款核销，待核预留已冲回，无需再补用途备注'
+            state='resolved';reason=('购买退款已按同笔原付款全额核销，不是客户付款，无需补销售订单'
+                if row['code']=='unmatched_cash_order' else
+                '原支出已由同笔全额退款核销，待核预留已冲回，无需再补用途备注')
             row['action']='已自动核销；保留原付款、退款及同笔匹配依据供查阅'
             row['retained_amount']=linked_reserve(source,snapshot,result)
         elif row.get('scope_hash')!=current_scope:

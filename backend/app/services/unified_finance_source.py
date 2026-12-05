@@ -1323,6 +1323,36 @@ class _Normalizer:
                 continue
             recon = event.get('source_category')
             rule = rule_for(recon)
+            proof = returned_purchases.get(event['id'])
+            if (proof and rule['route'] in ('period', 'balance')
+                    and event['id'] not in refund_covered
+                    and not used_cash.intersection([event['id'], *proof['refund_cash_event_ids']])
+                    and not self.claimed_expense_flows.intersection(proof['refund_cash_event_ids'])):
+                # A personal purchase stays outside P&L. Only an existing
+                # provisional expense has a cost component to reverse.
+                if rule['route'] == 'period':
+                    self.component(None,event['date'][:7],rule['category'],-event['amount_cents'],
+                        reserve=-event['amount_cents'],actual=0,evidence=proof,
+                        key=f"cash-expense:{row.get('id')}",
+                        source_basis={'source_id':event['source_id'],'management_reserve':True,
+                            'payment_cash_id':event['id'],'full_refund':proof})
+                payment_id=f"payment:{event['id']}"
+                self.n['payments'].append({'id':payment_id,'cash_event_id':event['id'],
+                    'refund_cash_event_ids':proof['refund_cash_event_ids'], 'full_refund':proof})
+                self.payment_ids.add(payment_id)
+                self.n['period_expense_candidates'].append({'id':f'full-refund:{event["id"]}',
+                    'month':event['date'][:7],'category':'原支出已全额退回',
+                    'amount_cents':-event['amount_cents'],'cash_event_id':event['id'],
+                    'source_id':event['source_id'],'deduplication_confirmed':True,
+                    'treatment':('原付款已全额退回，冲回同笔待核预留；不是新增收入'
+                        if rule['route']=='period' else '个人往来款已原路全额退回；不计营业收入或费用'),
+                    'evidence':proof})
+                self.claimed_expense_flows.update([event['id'], *proof['refund_cash_event_ids']])
+                used_cash.update([event['id'], *proof['refund_cash_event_ids']])
+                if proof.get('legacy_purchase_refund'):
+                    resolved={f'unmatched_cash_order:{ref}' for ref in proof['refund_cash_event_ids']}
+                    self.n['gaps']=[g for g in self.n['gaps'] if g['id'] not in resolved]
+                continue
             if event['id'] in refund_covered:
                 self.claimed_expense_flows.add(event['id'])
                 self.n['period_expense_candidates'].append({
@@ -1334,26 +1364,6 @@ class _Normalizer:
                 continue
             if rule['route'] == 'period':
                 key = f"cash-expense:{row.get('id')}"
-                proof = returned_purchases.get(event['id'])
-                if proof and not used_cash.intersection([event['id'], *proof['refund_cash_event_ids']]):
-                    # Preserve the original reserve and show its full replacement
-                    # by zero net spend through the existing component formulas.
-                    self.component(None,event['date'][:7],rule['category'],-event['amount_cents'],
-                        reserve=-event['amount_cents'],actual=0,evidence=proof,key=key,
-                        source_basis={'source_id':event['source_id'],'management_reserve':True,
-                            'payment_cash_id':event['id'],'full_refund':proof})
-                    payment_id=f"payment:{event['id']}"
-                    self.n['payments'].append({'id':payment_id,'cash_event_id':event['id'],
-                        'refund_cash_event_ids':proof['refund_cash_event_ids']})
-                    self.payment_ids.add(payment_id)
-                    self.n['period_expense_candidates'].append({'id':f'full-refund:{event["id"]}',
-                        'month':event['date'][:7],'category':'原支出已全额退回',
-                        'amount_cents':-event['amount_cents'],'cash_event_id':event['id'],
-                        'source_id':event['source_id'],'deduplication_confirmed':True,
-                        'treatment':'原付款已全额退回，冲回同笔待核预留；不是新增收入','evidence':proof})
-                    self.claimed_expense_flows.add(event['id'])
-                    used_cash.update([event['id'], *proof['refund_cash_event_ids']])
-                    continue
                 self.period_reserve(key, event["date"][:7], rule['category'], -event["amount_cents"], event["source_id"], event)
                 if recon in {"pending_review", "other"}:
                     self.gap("expense_category_unverified", "付款内容未核清，按实际支出保守计入待核杂费",
