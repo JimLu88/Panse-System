@@ -2541,6 +2541,43 @@ def finalize_order_pull_after_shipping_password(
     }
 
 
+def _refresh_order_ingest_after_password(db: Session, result: dict) -> None:
+    """Reconcile a stale scan result with this batch's verified callback imports."""
+    ingest = result.get("ingest") or {}
+    if not ingest.get("pending") or ingest.get("errors"):
+        return
+    names = order_pull_artifact_names(result)
+    batch = order_pull_batch_id(result)
+    if not batch or len(names) != ORDER_PULL_EXPECTED_ARTIFACT_COUNT:
+        return
+    pending = [item for item in (ingest.get("files") or [])
+               if item.get("status") in ("pending", "pending_password")
+               and Path(str(item.get("path") or "").replace("\\", "/")).name in names]
+    if not pending:
+        return
+    states = taobao_artifact_states(db, names, order_batch_id=batch)
+    if set(states) != set(names) or any(value != "imported" for value in states.values()):
+        return
+    completion = finalize_order_pull_after_shipping_password(db, resolved_artifacts=names)
+    if not completion.get("completed") or completion.get("order_batch_id") != batch:
+        return
+    # Keep the original scan as evidence; never erase an error or another batch's pending file.
+    result["ingest_before_password_closeout"] = ingest
+    pending_ids = {id(item) for item in pending}
+    result["ingest"] = {
+        **ingest,
+        "pending": max(0, int(ingest["pending"]) - len(pending)),
+        "files": [{**item, "status": "imported", "previous_status": item["status"],
+                   "resolved_by": "verified_shipping_password_closeout"}
+                  if id(item) in pending_ids else item for item in ingest.get("files", [])],
+        "order_artifact_states": states,
+        "pending_password_files": [path for path in ingest.get("pending_password_files", [])
+                                   if Path(str(path).replace("\\", "/")).name not in names],
+        "resolved_after_scan": len(pending),
+    }
+    result["order_pull_completion"] = completion
+
+
 def orchestrate(db: Session, *, force: bool = False, quiet: bool = False,
                 force_orders: bool = False, force_finance: bool = False,
                 orders_only: bool = False,
@@ -2833,6 +2870,13 @@ def _orchestrate_locked(db: Session, *, force: bool = False, quiet: bool = False
             # 继续把它伪装成“待扫码”，否则下一轮会错误暂停整条财务链。
             _remove_pending_scan(db, task_id)
         out["tasks"].append(item)
+        if task_id == "taobao_orders":
+            # Password replies can arrive during ingest or the long historical-order
+            # supplement. Publish the actual export terminal before either starts;
+            # task completion alone still cannot bypass the three-report import gate.
+            _save_json(db, KEY_ORCH_STATE, {**out, "running": True, "current": "artifact_ingest"})
+            _save_json(db, "web_agent_order_receipt_evidence", {**out, "running": True})
+            db.commit()
         if (task_id == "taobao_orders"
                 and status in ("done", "ok", "success")
                 and item.get("artifacts")):
@@ -3011,6 +3055,7 @@ def _orchestrate_locked(db: Session, *, force: bool = False, quiet: bool = False
             db.rollback()
             out["historical_orders"] = {"done": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
 
+    _refresh_order_ingest_after_password(db, out)
     out["finished_at"] = datetime.now().isoformat(timespec="seconds")
     _save_json(db, KEY_ORCH_STATE, {**out, "running": False})
     if out.get("manual_request_key"):
