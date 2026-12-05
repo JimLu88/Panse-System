@@ -35,14 +35,18 @@ def normalize(normalizer):
         matches = orders[oid]
         if not month:
             continue
-        if (id_counts[row.get('id')] != 1 or counts[oid] != 1 or len(matches) != 1 or not matches[0].get('is_refill')
-                or matches[0].get('status') not in {'signed', 'completed', 'shipped'}
-                or amount(matches[0].get('refund_amount') or '0') != 0):
+        standalone = (not matches and bool(row.get('alipay_flow_no'))
+                      and all(amount(row.get(k)) is not None for k in
+                              ('commission', 'refill_freight', 'platform_fee', 'order_amount')))
+        valid_order = (len(matches) == 1 and matches[0].get('is_refill')
+                       and matches[0].get('status') in {'signed', 'completed', 'shipped'}
+                       and amount(matches[0].get('refund_amount') or '0') == 0)
+        if (id_counts[row.get('id')] != 1 or counts[oid] != 1 or not (standalone or valid_order)):
             n.gap('historical_expense_identity_review',
                   '历史费用对应订单状态、退款或唯一身份待核；不套普通商品成本',
                   key=f'refill_records:{row.get("id")}', month=month)
             continue
-        eligible[row['id']] = (row, matches[0], month)
+        eligible[row['id']] = (row, matches[0] if valid_order else None, month)
 
     fee_events, fee_conflicts = defaultdict(list), set()
     for flow in n.tables.get('alipay_flows', []):
@@ -115,6 +119,7 @@ def normalize(normalizer):
                     'source_field': field, 'historical_order_id': oid,
                     'expense_label': label, 'rule': 'saved_historical_expense_detail_v1',
                     'saved_total_not_added': True, 'principal_not_revenue': True,
+                    'sales_order_linked': order is not None,
                     'original_default_freight_used': default_freight})
             if default_freight:
                 formula_id = key + ':formula'
@@ -138,7 +143,7 @@ def normalize(normalizer):
                 n.allocate_payment(event, key, value, key)
                 n.claimed_expense_flows.add(event['id'])
 
-        gross = amount(order.get('paid_amount'))
+        gross = amount(order.get('paid_amount') if order else row.get('order_amount'))
         if gross is None:
             n.gap('historical_expense_amount_missing', '原订单金额缺失，平台税费不能补造',
                   key=f'refill_records:{identity}:rates', month=month, blocking=True)
@@ -146,8 +151,21 @@ def normalize(normalizer):
         prefix = f'historical-expense:{identity}'
         basis = {'source_id': f'refill_records:{identity}', 'historical_order_id': oid,
                  'rule': 'saved_historical_expense_detail_v1',
+                 'sales_order_linked': order is not None,
                  'saved_total_not_added': True, 'principal_not_revenue': True}
-        n.platform_and_tax(order, oid, month, gross, period_key=prefix, extra_basis=basis)
+        if order is not None:
+            n.platform_and_tax(order, oid, month, gross, period_key=prefix, extra_basis=basis)
+        else:
+            # The explicit expense record is a period-cost source, not a
+            # fabricated sales order. Preserve its platform amount; never
+            # apply Taobao's coupon rate to an unidentified other platform.
+            n.component(None, month, 'platform', amount(row.get('platform_fee')), key=prefix+':platform',
+                        source_basis={**basis, 'source_field': 'platform_fee'})
+            n.platform_and_tax({'order_date': row['refill_date']}, oid, month, gross,
+                period_key=prefix, extra_basis={**basis, 'tax_base_source_field': 'order_amount'}, categories=('tax',))
+            n.n['manual_decisions'].append({'source_id': f'refill_records:{identity}',
+                'decision': 'original_period_expense_record_without_sales_order',
+                'sales_order_created': False, 'original_reference': oid})
         component = n.components_by_id[prefix + ':platform']
         component['source_basis']['expense_label'] = '历史平台费用'
         n.components_by_id[prefix + ':tax']['source_basis']['expense_label'] = '历史税费'

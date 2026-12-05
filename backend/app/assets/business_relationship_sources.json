@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-05T05:55:21.398616+00:00",
+  "reviewed_at": "2026-12-05T05:59:32.970760+00:00",
   "sources": {
     "backend/app/api/customization.py": "b12298f908245033c600e52301c29f9968cba3a039726501d11e4aca37260bdc",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
@@ -44,7 +44,7 @@
     "backend/app/services/approval_service.py": "31027a07d4f278ee4926b042bbd473f1c732eb48063708e7b7cd0a2f30380c76",
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
-    "backend/app/services/business_relationship_catalog.py": "d305ce40c9a4926c8a851366c270f6910122ae968f3eeabe333b4cb2a0e93f56",
+    "backend/app/services/business_relationship_catalog.py": "56a8c0178156f81298254ecb06d9425f355882f4673b64837dc8030f19cd38ce",
     "backend/app/services/purchase_table_import.py": "68e92af0ed2fe3a1af4df2bba88bb81336f4e04483b87e9b0043c34d5c955cb8",
     "backend/app/services/cash_flow_service.py": "bd36372efe59d19e856e565485acdaf610675fdce238e4b33c9cdcd34eedd97f",
     "backend/app/services/settlement_import_service.py": "58fac5ba8d0b1656a714d22f64d81402c6549cb9f903cfa20fb4150f869691ab",
@@ -171,7 +171,7 @@
     "backend/app/services/unified_finance_notes.py": "eaad49377ffcabefd2dac30c05d47c166ba73fe88fc01e367bd3f76aaba29aa3",
     "backend/app/services/unified_finance_source_catalog.py": "3122ff41f6e772dba79e1bae29ed7fe88dd0d2b5aef47adfe95b26df328bb406",
     "backend/app/services/unified_finance_store.py": "497419585fad8a3b78e5239e4b55dca830fc58c26b385e10b7b414991eeaa270",
-    "backend/app/services/unified_finance_source.py": "998a04b47a2815fba386f065678e13f21ccc3154ebdaf51f0cda74992b1193c3",
+    "backend/app/services/unified_finance_source.py": "333a2797ac8f54a2dc111b3515c31d84e3e0a929d8bdc860cc602e71baf58c9e",
     "backend/app/models/unified_finance.py": "1bfc48cdcb3fe0cf1abcf7115140c994b1dfe81917205b3228de8ad47d3ad672",
     "backend/app/services/unified_finance_projection.py": "a5a0231c2d3600e7a29cee06af868e75444174125fc4a72b31b226315dc663cf",
     "backend/app/page_permissions.py": "01944025362613d15139eb34b8f97fd4760c6b2ba3323d09d3b87352420a0098",
@@ -211,13 +211,13 @@
     "backend/app/services/purchase_cost_link_service.py": "92f7aea327dfc4f21f3d06a8b5cc0c17e593e16437485795770d31bf76bf139b",
     "backend/app/services/unified_finance_purchase_evidence.py": "e2004ea1d8782b9b7827ed2ac086cdc16edca121c6573eb08a2ba8a97e1f2b14",
     "backend/app/services/unified_finance_purchase_formulas.py": "3f59cdcb0ea30f76c7d514f651b3c43457166b826da07bdaba4b9b58c2e2112e",
-    "backend/app/services/unified_finance_cost_tables.py": "33613cc04567e4dbf7d8494d93a0969a6d5ece6ad4af65bdf4db5921c0b36090",
+    "backend/app/services/unified_finance_cost_tables.py": "45dc3c2012c8da7ce07602c8e39c30f7b76575cc93864d391641d8e9667efdde",
     "backend/app/services/unified_finance_custom_estimate.py": "c5ac310f501ca54edb2bfa7af56cda7c249462f4dfe2e3edf2c45234409a6449",
     "backend/app/api/finance.py": "f340e639357c95ac7f0e166c3d789a356902cd81a2c2cb3e33c5152152920f22",
     "backend/app/services/order_fee_actual_service.py": "85a52a6f5c74c853581e360a96eb8527ee5e47d4fa67516a8a387a2e1d00a749",
     "backend/app/services/wanshifu_order_service.py": "759fabe009ced6ca366cbfcaab23b7d9f443f538836fc7cd08c5a25d9b11fd5e",
     "backend/app/services/unified_finance_cash_direction.py": "39c847ff02eeed3be68b8202bbea764122198093747156ac9b94a9c801782f9c",
-    "backend/app/services/unified_finance_historical_expenses.py": "51d1c053bd29c414b98cd4af01cdb4d55a53a35007f228be7f9fd5633767c5f8",
+    "backend/app/services/unified_finance_historical_expenses.py": "4d0894130e51a60549c04454db7987f426baa8bc42626d24ea226584fdfb5bd2",
     "backend/app/services/unified_finance_platform_extras.py": "89cefd214a529b3749eb0232963748d3efc4dbef6b7d24d9052a165a801810bf"
   },
   "scoped_review_20261116": {

@@ -754,12 +754,15 @@ class _Normalizer:
             action='保留整单预估，按对应订单及费用范围核实后覆盖')
         return True
 
-    def platform_and_tax(self, o, oid, month, gross, *, period_key=None, extra_basis=None):
+    def platform_and_tax(self, o, oid, month, gross, *, period_key=None, extra_basis=None,
+                         categories=('platform', 'tax')):
         from decimal import Decimal, ROUND_HALF_UP
         state = o.get("platform_field_state") or {}
         window=self.coupon_window(o)
         for category, rate_key, default in (("platform", "fin_platform_handling_rate", "0.006"),
                                              ("tax", "fin_tax_rate", "0.02")):
+            if category not in categories:
+                continue
             try:
                 configured = self.settings.get(rate_key)
                 rate = Decimal(str(default if configured in (None, "") else configured))
@@ -788,12 +791,13 @@ class _Normalizer:
             if period_key and estimate is not None:
                 numerator, denominator = rate.as_integer_ratio()
                 formula_id = f'{period_key}:{category}:formula'
+                base_label = '原费用记录金额' if basis.get('tax_base_source_field') else '原订单净金额'
                 self.n['price_formula_rows'].append({'id': formula_id, 'order_id': oid,
                     'component_id': f'{period_key}:{category}', 'month': month, 'category': category,
                     'unit_amount_cents': fee_base if numerator else 0,
                     'quantity_numerator': numerator or 1, 'quantity_denominator': denominator,
                     'amount_cents': estimate, 'source_version': 'existing_platform_tax_rate_v1',
-                    'formula_description': f'原订单净金额×原{category}费率{rate}；本金不计营业收入',
+                    'formula_description': f'{base_label}×原{category}费率{rate}；本金不计营业收入',
                     'effective_on': iso_day(o.get('order_date'))})
                 basis['estimate_formula_id'] = formula_id
             self.component(None if period_key else oid, month, category, estimate,

@@ -120,6 +120,27 @@ def test_shipped_historical_order_keeps_saved_estimates_before_signoff():
     assert not snap['normalized']['orders']
 
 
+def test_complete_original_period_record_does_not_require_sales_order():
+    raw=source();raw['tables']['orders']=[]
+    raw['tables']['refill_records'][0].update(order_no='P000000000000000001\nP000000000000000002',order_amount='100')
+    saved=deepcopy(raw);snap=build_snapshot(source=raw);result=calculate(snap)
+    assert raw==saved and not snap['normalized']['orders']
+    costs=historical(snap)
+    assert len(costs)==4 and sum(c['estimate_cents'] for c in costs)==2260
+    assert all(c['source_basis']['sales_order_linked'] is False for c in costs)
+    assert sum(a['amount_cents'] for a in snap['normalized']['allocations'])==1500
+    assert not any(g['code']=='historical_expense_identity_review' for g in snap['normalized']['gaps'])
+    assert next(c for c in costs if c['category']=='platform')['estimate_cents']==60
+    assert next(c for c in costs if c['category']=='tax')['estimate_cents']==200
+
+
+@pytest.mark.parametrize('field',['alipay_flow_no','order_amount','refill_freight','commission','platform_fee'])
+def test_incomplete_standalone_record_does_not_invent_an_order_or_cost(field):
+    raw=source();raw['tables']['orders']=[];raw['tables']['refill_records'][0].update(order_amount='100')
+    raw['tables']['refill_records'][0][field]=None
+    assert not historical(build_snapshot(source=raw))
+
+
 def test_original_platform_debit_covers_saved_fee_without_summing_both():
     raw = source()
     raw['tables']['alipay_flows'].append({'id': 2, 'account': '企业号', 'transaction_no': 'FEE',

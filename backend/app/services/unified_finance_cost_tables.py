@@ -110,6 +110,8 @@ def build_rows(calc, result):
             row['费用项目'] = item['source_basis']['expense_label']
             row['订单编号'] = item['source_basis']['historical_order_id']
             row['覆盖依据'] = '原费用分项；总额与本金不再相加；' + item['treatment']
+            if item['source_basis'].get('sales_order_linked') is False:
+                row['覆盖依据'] = '原费用记录直接归月，未关联销售订单；' + item['treatment']
         if item.get('source_basis', {}).get('rule') == 'explicit_platform_extra_original_v1':
             row['费用项目'] = item['source_basis']['expense_label']
             row['覆盖依据'] = '原件额外服务费；原平台费和消费券预估保留；' + item['treatment']

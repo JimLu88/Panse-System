@@ -630,7 +630,7 @@ NODES += [
 ]
 EDGES += [
     edge('finance.unified_engine','finance.unified_calculation_center','唯一费用组件投影分类月表','逐项原预估与实账已验证','不另外生成一套费用，待核付款独立列示','services/unified_finance_engine.py','def finish'),
-    edge('finance.unified_source','finance.unified_historical_expenses','已保存历史费用归一化','唯一原记录、有效订单和原账期','本金不作为销售；原费用合计与分项不能同时扣；缺明细沿原已存在预估规则','services/unified_finance_source.py','def run'),
+    edge('finance.unified_source','finance.unified_historical_expenses','已保存历史费用归一化','唯一原记录、有效订单或完整独立费用原记录及原账期','本金不作为销售；完整独立费用记录直接归月，不造销售订单或套淘宝消费券；合计与分项不同时扣','services/unified_finance_source.py','def run'),
     edge('finance.unified_historical_expenses','finance.unified_engine','费用与付款分开进入唯一组件','分项原额与唯一付款组完全相符','真实双账户划转和已有专用费用不改绑；跨月只核销原费用','services/unified_finance_historical_expenses.py','def normalize'),
     edge('finance.unified_historical_expenses','finance.unified_price_formula','原快递及平台税费预估显示为公式','原配置或原导入默认值和原费率','不发明新费率，不将预估标为实付','services/unified_finance_source.py','def platform_and_tax'),
     edge('finance.unified_source','finance.unified_platform_extras','原件额外平台费用','明确备注单号且对应唯一有效销售','既有镜像、费用引用和整项确认不擅自重复列支','services/unified_finance_source.py','def run'),
