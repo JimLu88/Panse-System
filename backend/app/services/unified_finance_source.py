@@ -600,6 +600,30 @@ class _Normalizer:
         actuals = {cat: self.amount(o, af, oid) for cat, _, af in COMPONENTS}
         saved = self.amount(o, "theoretical_cost", oid)
         overrides = normalize_parts_override(o.get("parts_override"))
+        manual_parts_id, manual_parts_delta = None, 0
+        # A saved one-piece itemized override is this order's estimate. Keep
+        # the historical SKU formula separately; it must not overwrite the
+        # explicit order breakdown or reappear as a whole-price remainder.
+        if (positive_quantity(o.get('qty')) == 1 and not price.get('child_price_snapshots')
+                and overrides['amounts_cents'] and not overrides['issues']
+                and sum(overrides['amounts_cents'].values()) == original_values['parts']):
+            total = original_values['parts']
+            manual_parts_delta = total-values['parts'] if values['parts'] is not None else 0
+            values['parts'] = total
+            manual_parts_id = f'price:{oid}:manual_parts'
+            operands = []
+            version = _digest(o.get('parts_override'))
+            common = {'order_id':oid, 'category':'parts', 'source_table':'orders.parts_override',
+                      'source_version':version, 'effective_on':str(o.get('order_date') or '')[:10]}
+            for name, value in sorted(overrides['amounts_cents'].items()):
+                ident = manual_parts_id+':'+_digest(name)[:16]
+                operands.append(ident)
+                self.n['price_formula_rows'].append({**common, 'id':ident, 'unit_amount_cents':value,
+                    'quantity_numerator':1, 'quantity_denominator':1, 'amount_cents':value,
+                    'operand_ids':[], 'formula_description':'本单已保存配件明细：'+name})
+            self.n['price_formula_rows'].append({**common, 'id':manual_parts_id,
+                'operand_ids':operands, 'amount_cents':total,
+                'formula_description':'本单配件明细加总；与已保存预估一致，保留预估性质'})
         confirmed_parts = (overrides["metadata"].get("parts_total_confirmed") is True
             and bool(overrides["amounts_cents"])
             and sum(overrides["amounts_cents"].values()) == actuals["parts"])
@@ -627,13 +651,16 @@ class _Normalizer:
         if (not o.get("is_custom") and price["status"] in {"historical", "current_dated", "composed_children"}
                 and product_whole is not None and price["quantity"] and all(v is not None for v in values.values())):
             computed = sum(values.values())
-            reference = product_whole * price["quantity"]
+            reference = product_whole * price["quantity"] + manual_parts_delta
             if reference != computed:
                 cid = f"order:{oid}:product_formula_adjustment"
                 if reference > computed:
                     self.component(oid, month, "product_formula_adjustment", reference - computed,
                         reserve=reference - computed, key=cid,
-                        source_basis={"price_version": price["version_id"], "historical_total_cents": reference,
+                        source_basis={"price_version": price["version_id"],
+                                      "historical_total_cents": product_whole * price["quantity"],
+                                      **({"manual_parts_adjustment_cents": manual_parts_delta,
+                                          "effective_total_cents": reference} if manual_parts_delta else {}),
                                       "component_sum_cents": computed, "management_reserve": True})
                 self.gap("historical_product_formula_difference", "历史产品总额与五分项不一致，保留较大额并核查原版本",
                     key=oid, reserve=reference - computed if reference > computed else None,
@@ -666,7 +693,7 @@ class _Normalizer:
                            source_basis={"estimate_field": ef, "actual_field": af,
                                          "actual_candidate_cents": actual, "price_version": price["version_id"],
                                          "stored_estimate_cents": original_values[category],
-                                         "estimate_formula_id": f"price:{oid}:{category}" if
+                                         "estimate_formula_id": manual_parts_id if category == 'parts' and manual_parts_id else f"price:{oid}:{category}" if
                                              price["status"] in {"historical", "current_dated", "composed_children"}
                                              and not o.get("is_custom") and price["quantity"]
                                              and price["unit_components_cents"].get(category) is not None
