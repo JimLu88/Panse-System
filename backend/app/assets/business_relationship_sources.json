@@ -171,7 +171,7 @@
     "backend/app/services/unified_finance_notes.py": "d2dc4f501c28f9f7d1206307a3fa195037c1c4bcf08d06d83694a7a2f24ace26",
     "backend/app/services/unified_finance_source_catalog.py": "3122ff41f6e772dba79e1bae29ed7fe88dd0d2b5aef47adfe95b26df328bb406",
     "backend/app/services/unified_finance_store.py": "497419585fad8a3b78e5239e4b55dca830fc58c26b385e10b7b414991eeaa270",
-    "backend/app/services/unified_finance_source.py": "d12e1aa6484d3a70281ea337a5915118e3b58c4d77ecfc0512c8511beeeb2f81",
+    "backend/app/services/unified_finance_source.py": "649eb656d85a97127190692892fdeb5dc79fbf12e5a8f51d1a4a67a24a2c48e4",
     "backend/app/models/unified_finance.py": "1bfc48cdcb3fe0cf1abcf7115140c994b1dfe81917205b3228de8ad47d3ad672",
     "backend/app/services/unified_finance_projection.py": "dfc7aaef08fba6d16334d8ab5ae7b7048ca6ec7bdb6bd5f5f5e8f29ff309bdb0",
     "backend/app/page_permissions.py": "01944025362613d15139eb34b8f97fd4760c6b2ba3323d09d3b87352420a0098",

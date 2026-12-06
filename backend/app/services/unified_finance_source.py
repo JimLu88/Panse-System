@@ -481,7 +481,7 @@ class _Normalizer:
                 self.n["manual_decisions"].append({"order_id": oid,
                     "amounts_cents": override["amounts_cents"], "metadata": safe_meta,
                     "issues": override["issues"], "source_id": f"orders:{o.get('id')}:parts_override"})
-            if self.manual_physical(o, oid, month, override):
+            if self.manual_physical(o, oid, month, override, gross=gross, refund=refund):
                 pass
             elif oid in returned and gross is not None and refund is not None and refund >= gross:
                 # Only confirmed physical return removes recovered goods. Service
@@ -580,15 +580,15 @@ class _Normalizer:
             "operands": base_ops,
         })
 
-    def manual_physical(self, o, oid, month, override):
+    def manual_physical(self, o, oid, month, override, *, gross=None, refund=None):
         from app.services.unified_finance_order_rules import (
             BARTER_MARKER, REFUND_KEEP_COST_MARKERS, detect_primary_order_transfer,
             half_up_cents, is_sample_order, sample_blocks,
         )
-        gross = self.amount(o, "paid_amount", oid)
-        refund = self.amount(o, "refund_amount", oid)
-        if gross is not None:
-            gross, _ = self.verified_refunded_gross(o, gross, refund)
+        if gross is None and o.get("paid_amount") is not None:
+            gross = self.amount(o, "paid_amount", oid)
+        if refund is None and o.get("refund_amount") is not None:
+            refund = self.amount(o, "refund_amount", oid)
         net_paid = None if gross is None else max(0, gross - (refund or 0))
         metadata = override["metadata"]
         if metadata.get("socket_addon_confirmed") or metadata.get("confirmed_socket_qty"):

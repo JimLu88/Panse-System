@@ -383,3 +383,32 @@ def test_manual_mode_override_pull_typo_guard_and_price_change_invalidation(fina
     c02_row_typo = {**c02_row, "人工指定模式": "随便打八五折", "允许人工模式": 1}
     assert eval_feishu_formula(calc.formulas["calculation_02:生效计价模式"], "calculation_02", c02_row_typo, all_rows, calc.formulas) == "常规五分项"
     assert eval_feishu_formula(calc.formulas["calculation_02:异常核查提示"], "calculation_02", c02_row_typo, all_rows, calc.formulas) == "人工指定模式无效待核"
+
+
+def test_verified_refunded_gross_not_duplicated_by_manual_physical():
+    """verified_refunded_gross must only append once to manual_decisions per order."""
+    from app.services.unified_finance_directory import foundation_rows
+    from app.services.unified_finance_rolling import stable_identity
+
+    raw = _base_raw([
+        _order("202607109001", paid_amount="2766.94", refund_amount="2796.94", remark="重拍为主订单202607109002"),
+        _order("202607109002", paid_amount="3000.00"),
+    ])
+    raw["tables"]["alipay_flows"] = [
+        {"id": 1, "account": "企业号", "transaction_type": "交易付款", "reconciliation_type": "customer_payment",
+         "amount": "2796.94", "platform_order_no": "202607109001", "transaction_no": "TX9001", "transaction_time": "2026-07-10 10:00:00"},
+        {"id": 2, "account": "企业号", "transaction_type": "交易退款", "reconciliation_type": "refund",
+         "amount": "-2796.94", "platform_order_no": "202607109001", "transaction_no": "TX9001", "transaction_time": "2026-07-10 12:00:00"},
+    ]
+    raw["tables"]["order_settlements"] = [
+        {"id": 10, "order_no": "202607109001", "entry_type": "交易付款", "income": "2796.94", "expense": "0", "settle_time": "2026-07-10 10:00:00"},
+    ]
+    snap = build_snapshot(source=raw, as_of="2026-07-31")
+    res = calculate(snap)
+    decisions = [d for d in snap["normalized"]["manual_decisions"] if d.get("order_id") == "202607109001"]
+    assert sum(1 for d in decisions if d.get("decision") == "verified_refunded_gross_overrides_legacy_paid") == 1
+    f_rows = foundation_rows(snap, res, 1)
+    for key in ("foundation_23", "control_05"):
+        ids = [stable_identity(r) for r in f_rows[key]]
+        assert len(ids) == len(set(ids))
+
