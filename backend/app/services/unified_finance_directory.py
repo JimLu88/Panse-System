@@ -16,7 +16,7 @@ from app.services.unified_finance_schema import physical_specs
 
 
 FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 12)} | {
-    'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13', 'foundation_14', 'foundation_20', 'foundation_21', 'foundation_25'}
+    'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13', 'foundation_14', 'foundation_19', 'foundation_20', 'foundation_21', 'foundation_25'}
 from app.services.unified_finance_cost_tables import TABLES as COST_TABLES
 FORMULA_OWNED.update(COST_TABLES)
 DIRECTORY_FIELDS = [
@@ -133,7 +133,7 @@ def display_plan(spec, field_names):
     directory = spec.get('key', spec.get('table_key', '')).endswith('_directory')
     monthly = spec.get('dataset') == 'months'
     desired = (['内容/订单', '分类', '表格链接', '记录数', '处理结果', '日期'] if directory else
-               ['月份', '收入', '订单成本', '期间费用', '房租', '利润'] if monthly else
+               ['月份', '收入', '订单成本', '期间费用', '房租', '常规核算利润', '未备注待核支出', '最保守利润', '利润', '待核异常笔数'] if monthly else
                ['内容/订单', '日期', '金额', '分类', '处理结果'])
     if spec.get('key',spec.get('table_key'))=='control_07':
         desired=['内容/订单','分类','计算方式','处理结果']
@@ -179,7 +179,6 @@ FOUNDATION_BINDINGS = {
     'foundation_16': ('source', ('staff_salaries',)),
     'foundation_17': ('normalized', ('price_snapshots',)),
     'foundation_18': ('source', ('bom_lines', 'materials', 'material_price_history')),
-    'foundation_19': ('source', ('pricing_formula_rules',)),
     'foundation_22': ('normalized', ('payables',)),
     'foundation_23': ('normalized', ('manual_decisions',)),
     'foundation_24': ('normalized', ('classification_rules',)),

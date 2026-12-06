@@ -19,7 +19,9 @@ MAIN_KNOWN_FLAGS={
     'calculation_01':{'预估分':'预估已知','实际分':'实际依据已知','核算分':'金额已知','保守预留分':'金额已知'},
     **{key:{'原收入分':'原收入依据已知','退款分':'退款依据已知','收入分':'收入已知',
              '订单成本分':'订单成本依据已知','期间费用分':'期间费用依据已知','成本分':'成本已知',
-             '利润分':'利润已知','实账分':'实账依据已知','保守预留分':'预留依据已知','房租分':'房租依据已知'}
+             '利润分':'利润已知','实账分':'实账依据已知','保守预留分':'预留依据已知','房租分':'房租依据已知',
+             **({'未备注待核支出分':'成本已知','最保守利润分':'成本已知','常规核算利润分':'成本已知'}
+                if key in ('calculation_03','calculation_04') else {})}
        for key in ('calculation_02','calculation_03','calculation_04')},
 }
 
@@ -109,7 +111,7 @@ class FormulaCalculation:
         return created
 
     def initialize(self):
-        for key in ['foundation_04','foundation_06','foundation_12','foundation_13','calculation_01','calculation_02','calculation_03','calculation_04']:
+        for key in ['foundation_04','foundation_06','foundation_12','foundation_13','foundation_19','calculation_01','calculation_02','calculation_03','calculation_04']:
             fields=self.prepare_fields(key)
             for spec in SPECIAL[key]:
                 if spec['field_name'] not in fields:
@@ -249,6 +251,11 @@ class FormulaCalculation:
             self.formula(dest,'保守预留分',self.filtered(key,'保守预留分',dest,matches))
             rent=f'OR({self.ref(key,"分类",True)}="rent",AND({self.ref(key,"固定分摊",True)}=1,CONTAINTEXT({self.ref(key,"分类",True)},"房租")))'
             self.formula(dest,'房租分',self.filtered(key,'核算分',dest,matches,extra=[rent]))
+            if dest in ('calculation_03','calculation_04'):
+                unrem=self.formula(dest,'未备注待核支出分',self.filtered(
+                    key,'核算分',dest,matches,extra=[period_extra[0],f'{self.ref(key,"分类",True)}="待核杂费"']))
+                cons=self.formula(dest,'最保守利润分',f'{net}-{total}')
+                self.formula(dest,'常规核算利润分',f'{cons}+{unrem}')
 
     def base_row(self,row):
         ident=str(row['id'])
@@ -307,8 +314,10 @@ class FormulaCalculation:
             '保守预留分':None if r['cost_cents'] is None else r['cost_cents']-r['actual_cents']} for r in result['formula_rows']}}
         mapping={'原收入分':'gross_cents','退款分':'refund_cents','收入分':'revenue_cents','订单成本分':'order_cost_cents','期间费用分':'period_cost_cents',
                  '成本分':'cost_cents','利润分':'profit_cents','房租分':'rent_cents','实账分':'confirmed_cents','保守预留分':'estimated_cents'}
+        month_mapping={**mapping,'未备注待核支出分':'unremarked_reserve_cents',
+                       '最保守利润分':'conservative_profit_cents','常规核算利润分':'aligned_profit_cents'}
         monthly = result['datasets'].get('historical_months', result['datasets']['months'])
-        expected['calculation_04']={self.batch+':'+r['id']:{name:r[key] for name,key in mapping.items()} for r in monthly}
+        expected['calculation_04']={self.batch+':'+r['id']:{name:r.get(key) for name,key in month_mapping.items()} for r in monthly}
         expected['calculation_03']=expected['calculation_04']
         expected['calculation_02']={self.batch+':'+r['id']:{name:r[key] for name,key in mapping.items() if key not in ('order_cost_cents','period_cost_cents')} for r in result['datasets']['orders']}
         return expected
@@ -346,7 +355,10 @@ class FormulaCalculation:
     def verify(self,result,*,attempts=8,wait_seconds=2,extra_expected=None,known_flags=None):
         from app.services.unified_finance_feishu import read_many
         expected=self.expected_values(result)
-        expected.update(extra_expected or {})
+        for table_key,table_rows in (extra_expected or {}).items():
+            target=expected.setdefault(table_key,{})
+            for rec_id,fields_map in table_rows.items():
+                target.setdefault(rec_id,{}).update(fields_map)
         last=[];observed={}
         for attempt in range(attempts):
             last=[];observed={}

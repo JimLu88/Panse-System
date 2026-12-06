@@ -6,6 +6,7 @@ allocations and exact source references, rather than a claimed flag, prove use.
 from collections import defaultdict
 from copy import deepcopy
 from hashlib import md5
+import re
 from app.services.unified_finance_pricing import money_cents
 
 VERSION = 'cash-classification-20261204-v1'
@@ -55,6 +56,86 @@ def rule_for(code):
     return deepcopy(RULES.get(code, {'id': code, 'code': code, 'name': '未登记分类：' + code,
         'category': '未登记分类', 'route': 'evidence', 'treatment': '规则未登记，逐笔待核，禁止自动跳过',
         'version': VERSION, 'unsupported': True}))
+
+
+_PARTS_KEYWORDS = (
+    '防火板', '美耐板', '鎏金板', '洞洞板', '铝槽', '3M胶', '五金灯带', '灯带采购',
+    '玻璃合页', '柜玻璃', '合页', '静音棉', '木蜡油', '把手螺丝', '挂杆配件',
+    '脚垫', '地脚', '隔板预埋', '插排', '升降桌', '蜜蜡色样块', '蜜蜡样块',
+)
+_WOOD_KEYWORDS = ('榉木采购', '木皮', '软包', '铺板', '雕刻费', '贴皮封边')
+_LOGISTICS_KEYWORDS = ('直达物流', '返货', '快递运费', '顺丰速运', '中通快递')
+_MARKETING_KEYWORDS = ('dsr提分', '问大家', '红薯流水')
+
+
+def infer_remarked_flow_rule(row: dict) -> dict | None:
+    """Classify pending_review/other flows that carry explicit fulfillment/recharge/marketing remarks.
+
+    Bare payment labels ('收钱码收款', '转账', '亲情卡', '代付') without concrete purpose
+    return None so they remain in unremarked 待核杂费 until staff clarify them.
+    """
+    cp = str(row.get('counterparty') or '').strip()
+    rmk = str(row.get('remark') or '').strip()
+    if not cp and not rmk:
+        return None
+
+    # 1. Platform coupon/ad top-up funding (covered by 2% coupon fee / promotion_flows consumption)
+    if '阿里妈妈' in cp and ('充值' in rmk or '加油包' in rmk):
+        return {'id': 'promotion_topup', 'code': 'promotion', 'name': '营销推广',
+                'category': '营销推广', 'route': 'overlap',
+                'treatment': '推广/消费券充值本金归待核销明细，按实际消耗与扣费计入损益，不重复扣减',
+                'version': VERSION}
+
+    # 1b. Historical refill commission batch payment already itemized in refill_records
+    if '晶晶' in cp and re.search(r'\b\d{1,2}\.\d{1,2}-Y\b', rmk):
+        return {'id': 'historical_commission_batch', 'code': 'historical_commission', 'name': '历史佣金',
+                'category': '历史佣金', 'route': 'overlap',
+                'treatment': '历史佣金已按补单明细逐笔计费，批量转账归待核销明细不重复扣减',
+                'version': VERSION}
+
+    # 2. Explicit marketing seeding / review Q&A
+    if any(k in rmk.lower() if k.isascii() else k in rmk for k in _MARKETING_KEYWORDS):
+        return {'id': 'marketing_remark', 'code': 'marketing_remark', 'name': '营销推广',
+                'category': '营销推广', 'route': 'period', 'treatment': '备注明确营销种草支出，计入当月营销推广',
+                'version': VERSION}
+
+    # 3. Packing master settlements & packing materials (covered by order est_packing)
+    if cp.startswith('和国(') or cp == '和国' or any(k in rmk for k in ('打包', '包材', '包才')):
+        return rule_for('packing')
+
+    # 4. Woodworking / raw lumber / upholstery factory payments (covered by order wood cost)
+    if cp in {'金贵(陈金贵)', '杭州合友家私有限公司', '豪盛家具'} or any(k in rmk for k in _WOOD_KEYWORDS):
+        return rule_for('factory_payment')
+
+    # 5. Installation service orders (covered by order est_install / wanshifu)
+    if '万师傅' in rmk or '安装' in rmk or re.search(r'\bP202\d{20,}\b', rmk):
+        return rule_for('install')
+
+    # 6. Logistics / carrier settlements (covered by order est_logistics)
+    if cp.startswith(('小平(', '谢旭波', '李兆金', '速联物流')) or any(k in rmk for k in _LOGISTICS_KEYWORDS):
+        return rule_for('logistics')
+
+    # 7. Explicit aftersales repair / replacement / compensation (no order estimate covers repair)
+    if any(k in rmk for k in ('维修', '换新', '补漆笔')) or re.search(r'\d{15,25}.*退', rmk):
+        return {'id': 'aftersales_remark', 'code': 'aftersales_remark', 'name': '售后',
+                'category': '售后', 'route': 'period', 'treatment': '备注明确售后维修/换新/退赔，计入当月售后费用',
+                'version': VERSION}
+
+    # 8. Parts & accessories procurement (covered by order est_parts)
+    if any(k in rmk for k in _PARTS_KEYWORDS) or ('岩板' in rmk and not any(w in rmk for w in ('维修', '换新', '退'))):
+        return rule_for('parts')
+
+    return None
+
+
+def infer_daily_operation_overlap(row: dict) -> str | None:
+    """Detect fulfillment items recorded in daily_operations under generic '服务费'/'其它'."""
+    text = ' '.join(str(row.get(k) or '') for k in ('category', 'expense_type', 'item', 'item_name', 'remark'))
+    if '万师傅' in text or '安装' in text or re.search(r'\bP202\d{20,}\b', text):
+        return '安装'
+    if any(k in text for k in ('顺丰速运', '中通快递', '快递运费', '散单运费', '物流')):
+        return '物流'
+    return None
 
 
 def rule_rows(cash_events):

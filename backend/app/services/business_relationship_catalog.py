@@ -750,3 +750,15 @@ EDGES += [
     edge('finance.unified_purchase_formula','finance.unified_formula','真实分摊公式参与费用合计','原票金额与分配数量完整，整数分守恒',
         '不能用Python分摊结果冒充飞书计算，不与库存实际重复','services/unified_finance_inventory_bridge.py','def install_inventory_bridge'),
 ]
+
+NODES += [
+    node('finance.unified_order_rules','飞书五模式参数与订单公式表','finance','foundation_19 / calculation_02 / order_rule_rows',
+        'services/unified_finance_order_rules.py','def install_order_rule_formulas',
+        '公开参数表驱动常规五分项、样块插座套餐、比例计价、纯实账及免本体模式；飞书全公式计算与Python逐分双算零差额。'),
+]
+EDGES += [
+    edge('finance.unified_source','finance.unified_order_rules','原始订单事实归一化计价操作数','实付退款、五分项预估与已结清实账一致',
+        '不改旧订单表；价格或退款变动自动暂停旧人工指定模式并提示重审','services/unified_finance_order_rules.py','def build_order_rule_rows'),
+    edge('finance.unified_order_rules','finance.unified_formula_extra','飞书跨表参数公式与回读核对','foundation_19参数集与calculation_02记录一一对应',
+        '不用Python黑盒数覆盖公式列，逐单回读零分差','services/unified_finance_formula_extensions.py','def install_extensions'),
+]

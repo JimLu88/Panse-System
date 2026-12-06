@@ -186,7 +186,11 @@ class UnifiedFinanceFeishuAdapter:
                 inputs=input_rows(calc)
                 client.state['formula_partition_topology']=topology
                 client.checkpoint(client.state)
-        expected=calc.expected_values(result);expected.update(ext.expected_extension_values(calc,result))
+        expected=calc.expected_values(result)
+        for table_key,table_rows in ext.expected_extension_values(calc,result).items():
+            target=expected.setdefault(table_key,{})
+            for rec_id,fields_map in table_rows.items():
+                target.setdefault(rec_id,{}).update(fields_map)
         from app.services.unified_finance_calculation_center import formula_register
         from app.services.unified_finance_directory import _fields
         sealed['control_07'] = working_rows('control_07', [
@@ -396,6 +400,10 @@ class UnifiedFinanceFeishuAdapter:
                 fields=client.fields(physical)
                 visible=({name for name,f in fields.items() if f['type']==2}
                     |calc.visible_formula_names(physical)|{'名称','内容/订单','月份','订单编号','分类'})
+                if key=='calculation_02':
+                    visible|={n for n in ('系统识别模式','人工指定模式','详情') if n in fields}
+                if key=='foundation_19':
+                    visible|={n for n in ('参数集','规则版本') if n in fields}
                 if key in {'calculation_10','foundation_25'}:
                     desired = ({'名称','月份','分类组','计算方式','原预估','替换预估','实际费用','应扣费用','待核销'}
                         if key=='calculation_10' else {'名称','内容/订单','付款月份','分类组','待核金额','处理结果'})

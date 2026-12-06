@@ -473,8 +473,9 @@ class ShadowFeishu:
     def notes_records(self,key):
         """Read only note/identity columns; clearing a note is still observed."""
         result=[];token=None;seen_tokens=set();seen_records=set();expected_total=None
+        human_col='人工指定模式' if key.split('__part_',1)[0]=='calculation_02' else '你的备注'
         for _ in range(1000):
-            params={'page_size':500,'field_names':json.dumps(['记录编号','批次','你的备注'],ensure_ascii=False)}
+            params={'page_size':500,'field_names':json.dumps(['记录编号','批次',human_col],ensure_ascii=False)}
             if token:params['page_token']=token
             response=self.request('GET',self.table_path(key)+'/records',params=params)
             if type(response.get('has_more')) is not bool:

@@ -39,6 +39,11 @@ def _record(db, batch_id, table_key, row_id):
             UnifiedFinanceRow.table_key == "historical_months", UnifiedFinanceRow.row_id == str(row_id)))
         if historical is not None:
             return historical
+    if table_key == "calculation_02":
+        order_row = db.scalar(select(UnifiedFinanceRow).where(UnifiedFinanceRow.batch_id == batch_id,
+            UnifiedFinanceRow.table_key == "orders", UnifiedFinanceRow.row_id == str(row_id)))
+        if order_row is not None:
+            return order_row
     return db.scalar(select(UnifiedFinanceRow).where(UnifiedFinanceRow.batch_id == batch_id,
         UnifiedFinanceRow.table_key == table_key, UnifiedFinanceRow.row_id == str(row_id)))
 
@@ -98,16 +103,22 @@ def save_note(db, *, batch_id, table_key, row_id, note, expected_revision, autho
                 break
     cash_id = _cash_id(component or {}) or _cash_id(payload)
     cash = _record(db, batch_id, "input_cash_events", cash_id) if cash_id else None
+    order_anchor = None
+    if table_key in {"orders", "calculation_02"} and isinstance(payload, dict) and "gross_cents" in payload:
+        order_anchor = {"id": str(row_id), "gross_cents": payload.get("gross_cents"),
+                        "refund_cents": payload.get("refund_cents", 0)}
     context = {"batch_id": batch_id, "table_key": table_key, "row_id": str(row_id),
         "source_version": batch.source_version, "original_row_hash": original.content_hash,
         "component_id": component.get("id") if component else None,
-        "cash_id": cash_id, "cash_anchor": _anchor(cash.payload) if cash else None}
+        "cash_id": cash_id, "cash_anchor": _anchor(cash.payload) if cash else None,
+        "order_anchor": order_anchor}
     row = store.add_note(db, table_key=table_key, row_id=str(row_id), note=note.strip(),
         expected_revision=expected_revision, author=author, origin=origin, force_revision=force_revision)
     existing = store.control(db, f"note_context:{row.id}")
     if existing is None:
         _put_control(db, f"note_context:{row.id}", context, row.revision)
-    elif existing.payload.get("cash_anchor") != context["cash_anchor"]:
+    elif (existing.payload.get("cash_anchor") != context["cash_anchor"]
+          or existing.payload.get("order_anchor") != context.get("order_anchor")):
         # Re-submitting unchanged text is not silent approval of changed money.
         raise ValueError("note_anchor_changed_reaffirm_with_new_revision")
     return row
@@ -164,6 +175,39 @@ def _apply_one(snapshot, note, context):
     if not note.note.strip():
         return {**outcome, "state": "withdrawn", "reason": "备注已撤回，本次按原始来源重新计算。", "action": "需要调整时仍填写同一列。"}
     n = snapshot["normalized"]
+    if note.table_key in {"orders", "calculation_02"} or (context and context.get("order_anchor")):
+        from app.services.unified_finance_order_rules import VALID_MODES, apply_order_mode_override
+        raw_text = note.note.strip()
+        candidate_mode = raw_text.split(":", 1)[1].strip() if raw_text.startswith("模式:") else (
+            raw_text.split("：", 1)[1].strip() if raw_text.startswith("模式：") else raw_text)
+        if note.table_key == "calculation_02" or candidate_mode in VALID_MODES:
+            oid = str(note.row_id)
+            rule_info = next((r for r in n.get("order_rule_rows", []) if str(r.get("order_id")) == oid), None)
+            if note.origin == "feishu" and note.table_key == "calculation_02" and rule_info is not None:
+                rule_info["feishu_manual_mode"] = raw_text
+            if candidate_mode not in VALID_MODES:
+                if rule_info is not None:
+                    rule_info["allow_manual_mode"] = 0
+                return {**outcome, "reason": f"未识别的计价模式「{raw_text}」，保持系统原模式。",
+                        "action": "请填写9种标准模式名称之一（如：片段比例85%、常规五分项、纯实账直取、免商品本体）。"}
+            order_fact = next((o for o in n.get("orders", []) if str(o.get("id")) == oid), None)
+            refund_total = sum(int(r.get("amount_cents") or 0) for r in n.get("refunds", []) if str(r.get("order_id")) == oid)
+            current_anchor = ({"id": oid, "gross_cents": order_fact.get("gross_cents"), "refund_cents": refund_total}
+                              if order_fact else None)
+            if not context or not context.get("order_anchor") or current_anchor != context.get("order_anchor"):
+                if rule_info is not None:
+                    rule_info["allow_manual_mode"] = 0
+                return {**outcome, "state": "stale_source",
+                        "reason": "订单实付或退款金额发生变化，原人工指定模式暂停套用。",
+                        "action": "核对最新实付与退款后重新确认计价模式。"}
+            applied, delta, msg = apply_order_mode_override(
+                n, oid, candidate_mode, origin=note.origin, note_id=note.id)
+            if not applied:
+                if rule_info is not None:
+                    rule_info["allow_manual_mode"] = 0
+                return {**outcome, "reason": msg, "action": "核对该订单已核销分项或补齐实收凭证。"}
+            return {**outcome, "state": "applied_to_preview", "category": candidate_mode,
+                    "cost_change_cents": delta, "reason": msg, "action": "等待新批次飞书公式验算。"}
     if not context or not context.get("cash_anchor"):
         return {**outcome, "reason": "该行没有可绑定的真实付款；保存了备注，但不能据此制造金额或已付状态。",
                 "action": "在对应的原始支出行备注，或补实际付款与订单凭证。"}
@@ -408,9 +452,11 @@ def pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None,
     selected=set(table_keys) if table_keys is not None else set(client.state.get('tables',{}))
     options['table_keys']=selected  # Preserve one-shot selections for the processing pass.
     keys=[]
+    manual_mode_ready = bool(client.state.get('order_manual_mode_field_ready'))
     for spec in specs['tables']+specs['support_tables']:
         table=spec['table_key'];parts=parts_for(client.state,table)
-        if selected.intersection(parts) and catalog.can_write_note(table) and spec.get('dataset'):
+        writable = catalog.can_write_note(table) or (table=='calculation_02' and manual_mode_ready)
+        if selected.intersection(parts) and writable and spec.get('dataset'):
             keys.extend(parts)
     if len(keys)!=len(set(keys)):
         raise ValueError('duplicate_prefetch_note_table')
@@ -439,12 +485,14 @@ def _pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None
     specs = specs["tables"] + specs["support_tables"]
     selected = set(table_keys) if table_keys is not None else set(client.state.get("tables", {}))
     report = {"imported": 0, "unchanged": 0, "conflicts": [], "source_missing": [], "retired_checked": 0, "retired_imported": 0, "unowned_ignored": 0}
+    manual_mode_ready = bool(client.state.get("order_manual_mode_field_ready"))
     for spec in specs:
         table = spec["table_key"]
+        writable = catalog.can_write_note(table) or (table == "calculation_02" and manual_mode_ready)
         if (not selected.intersection(parts_for(client.state, table))
-                or not catalog.can_write_note(table) or not spec.get("dataset")):
+                or not writable or not spec.get("dataset")):
             continue
-        dataset = spec["dataset"]
+        dataset = "calculation_02" if table == "calculation_02" else spec["dataset"]
         for physical, owned, record in _partition_note_records(client, table, records_reader or client.records):
             fields = record.get("fields", {})
             identity = str(scalar(fields.get("记录编号")) or "")
@@ -479,7 +527,7 @@ def _pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None
                     continue
             elif retired:
                 continue
-            prefix = record_batch + ":" + dataset + ":"
+            prefix = (record_batch + ":") if table == "calculation_02" else (record_batch + ":" + dataset + ":")
             if not identity.startswith(prefix):
                 continue
             row_id = identity[len(prefix):]
@@ -499,7 +547,8 @@ def _pull_feishu_notes(db, client, *, batch_id, remote_batch_id, table_keys=None
                         _issue_control(db, key, {**conflict.payload, "resolved": True}, conflict.revision)
             if retired:
                 report["retired_checked"] += 1
-            text = scalar(fields.get("你的备注")) or ""
+            human_col = "人工指定模式" if table == "calculation_02" else "你的备注"
+            text = scalar(fields.get(human_col)) or ""
             if not isinstance(text, str):
                 report["conflicts"].append({"table": table, "row_id": row_id, "reason": "invalid_note_type"}); continue
             text = text.strip()

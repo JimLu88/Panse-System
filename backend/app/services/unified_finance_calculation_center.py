@@ -33,6 +33,12 @@ POLICY_ROWS = [
     {'id':'platform_fee_mirror','name':'平台费与自动售后去重',
      'formula':'已计平台费用的同一流水：自动售后副本应扣 = 原金额 - 已覆盖金额 = 0',
      'treatment':'原导入身份、订单、金额、时间及结算依据全部一致才去重；保留原始记录和去重依据，其他售后费用照常计入。'},
+    {'id':'order_5mode_rules','name':'订单计价五模式与参数表',
+     'formula':'生效模式按参数表(foundation_19)计算：常规五分项 / 小件固定套餐 / 净实收比例(80%|85%) / 纯实账直取 / 免商品本体或退货仅留实损',
+     'treatment':'全部比例与固定套餐单价放在飞书参数表公开计算；实账替换同分项预估，人工指定模式在价格变动时自动要求重审。'},
+    {'id':'dual_profit_reconciliation','name':'常规核算利润与最保守利润双列核对',
+     'formula':'最保守利润 = 净收入 - 订单成本 - 期间费用(含未备注待核支出)；常规核算利润 = 最保守利润 + 未备注待核支出',
+     'treatment':'已备注履约/充值款归待核销明细不重扣；真正未备注支出单列展示，员工补清一笔即同步收敛两列差额。'},
 ]
 
 def category(value):
@@ -116,6 +122,7 @@ from app.services.unified_finance_cost_tables import FIELD_SCALES as COST_FIELD_
 FIELD_SCALES.update(COST_FIELD_SCALES)
 KNOWN_FLAGS['calculation_10'].update({name:KNOWN_FLAGS['calculation_10'][source] for name,source in DISPLAY_COLUMNS.items()})
 KNOWN_FLAGS['foundation_25']={'待核金额':'金额已知'}
+KNOWN_FLAGS['calculation_02']={'规则核算商品分':'原收入依据已知'}
 
 def install_inputs(calc):
     for key in ('foundation_25','calculation_10'):

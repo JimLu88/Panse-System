@@ -17,7 +17,7 @@ from app.services.unified_finance_cost_tables import TABLES as COST_TABLES
 # projections do not participate and must not trigger new formula generations.
 FORMULA_LOGICAL_TABLES = frozenset({
     'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13',
-    'foundation_14', 'foundation_21', 'foundation_25',
+    'foundation_14', 'foundation_19', 'foundation_21', 'foundation_25',
     *(f'calculation_{number:02d}' for number in range(1, 12)),
     *COST_TABLES,
 })

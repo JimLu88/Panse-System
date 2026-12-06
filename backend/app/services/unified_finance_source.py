@@ -134,7 +134,39 @@ def snapshot_from_session(db) -> dict:
                 query = query.order_by(table.c.id)
             elif name in {'purchase_cost_links','purchase_cost_sources','purchased_products'}:
                 query = query.order_by(*table.primary_key.columns)
-            tables[name] = [_jsonable(dict(row)) for row in db.execute(query).mappings()]
+            if name == "orders":
+                raw_order_rows = [dict(row) for row in db.execute(select(*table.columns).order_by(table.c.id)).mappings()]
+                # Pre-link same-customer bigger settled main orders for "追加" addons without exposing PII
+                by_phone, by_name = defaultdict(list), defaultdict(list)
+                settled_statuses = {"paid", "shipped", "signed", "completed", "success", "finished", "aftersales"}
+                for r in raw_order_rows:
+                    if r.get("is_refill") or r.get("status") not in settled_statuses:
+                        continue
+                    p_amt = money_cents(r.get("paid_amount")) or 0
+                    ph = str(r.get("customer_phone") or "").strip()
+                    nm = str(r.get("customer_name") or "").strip()
+                    ono = str(r.get("order_no") or r.get("id"))
+                    if ph:
+                        by_phone[ph].append((p_amt, ono))
+                    elif nm:
+                        by_name[nm].append((p_amt, ono))
+                sanitized_orders = []
+                for r in raw_order_rows:
+                    ono = str(r.get("order_no") or r.get("id"))
+                    txt = " ".join(str(r.get(k) or "") for k in ("remark", "seller_memo", "buyer_message"))
+                    item = _jsonable({k: v for k, v in r.items() if k not in PRIVATE_FIELDS})
+                    if "追加" in txt and not r.get("is_refill"):
+                        my_amt = money_cents(r.get("paid_amount")) or 0
+                        ph = str(r.get("customer_phone") or "").strip()
+                        nm = str(r.get("customer_name") or "").strip()
+                        pool = by_phone.get(ph, []) if ph else by_name.get(nm, [])
+                        bigger = [other_no for amt, other_no in pool if other_no != ono and amt > my_amt]
+                        if bigger:
+                            item["bigger_main_order_no"] = sorted(bigger)[0]
+                    sanitized_orders.append(item)
+                tables[name] = sanitized_orders
+            else:
+                tables[name] = [_jsonable(dict(row)) for row in db.execute(query).mappings()]
         setting = Base.metadata.tables.get("system_settings")
         settings = []
         if setting is not None and "system_settings" in available:
@@ -185,7 +217,11 @@ class _Normalizer:
             "payments", "allocations", "budgets", "gaps", "price_snapshots",
             "purchase_headers", "purchase_lines", "payables", "balance_sources",
             "actual_cost_evidence", "manual_decisions", "period_expense_candidates", "receivables", "price_formula_rows", "source_coverage",
+            "order_rule_rows",
         )}
+        from app.services.unified_finance_order_rules import load_rule_parameters
+        self.rule_params = load_rule_parameters(self.settings)
+        self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self.orders = {str(r.get("order_no")): r for r in self.tables.get("orders", [])}
         self.active_orders = {}
         self.cash_by_id = {}
@@ -449,16 +485,30 @@ class _Normalizer:
                 pass
             elif oid in returned and gross is not None and refund is not None and refund >= gross:
                 # Only confirmed physical return removes recovered goods. Service
-                # losses remain even when payment/refund makes revenue zero.
+                # losses remain at actual incurred amount (or estimate if unbilled).
+                sunk_operands = {
+                    "原实付输入分": gross, "原退款输入分": refund, "商品规则已知": 1,
+                    "实收已知": 1, "五分项预估齐全": 1,
+                }
                 for category, estimate_field, actual_field in COMPONENTS[2:]:
                     actual = self.amount(o, actual_field, oid)
                     estimate = self.amount(o, estimate_field, oid)
-                    self.component(oid, month, category, estimate, reserve=actual,
-                                   source_basis={"returned_goods": True, "field": actual_field})
+                    settled_val = actual if actual is not None else (estimate or 0)
+                    self.component(
+                        oid, month, category, settled_val,
+                        actual=actual if actual is not None else None,
+                        evidence={"source": "after_sales.second_inbound_confirmed", "field": actual_field} if actual is not None else None,
+                        source_basis={"returned_goods": True, "field": actual_field},
+                    )
+                    cn = {"packing": "打包", "logistics": "物流", "install": "安装"}[category]
+                    sunk_operands[f"实账{cn}分"] = settled_val
+                    sunk_operands[f"有{cn}实账"] = 1
                 self.n["manual_decisions"].append({"order_id": oid, "decision": "confirmed_return_recovered_goods",
                                                    "source": "after_sales.second_inbound_confirmed"})
+                self._record_order_rule(o, oid, gross, refund, "退货入库仅留实损", sunk_operands,
+                                        "确认退货入库：商品收回不计损，仅计实际打包物流安装")
             else:
-                self.physical(o, oid, month, price)
+                self.physical(o, oid, month, price, gross=gross, refund=refund)
             self.platform_and_tax(o, oid, month, gross)
 
     def verified_refunded_gross(self, order, stored, refund):
@@ -503,7 +553,43 @@ class _Normalizer:
             **evidence, "legacy_write": False})
         return refund, evidence
 
+    def _record_order_rule(self, o, oid, gross, refund, system_mode, operands, reason, *, manual_mode=""):
+        label_parts = [str(o.get(k) or "").strip() for k in ("product_name", "sku", "sku_code") if str(o.get(k) or "").strip()]
+        eff = manual_mode if manual_mode else system_mode
+        base_ops = {
+            "原实付输入分": gross or 0,
+            "原退款输入分": refund or 0,
+            "商品规则已知": int(gross is not None or system_mode == "常规五分项"),
+            "实收已知": int(gross is not None),
+            "订单件数": positive_quantity(o.get("qty")) or 1,
+            "样块标识": 0,
+            "插座个数": 0,
+            "原预估木作分": 0, "原预估配件分": 0, "原预估打包分": 0, "原预估物流分": 0, "原预估安装分": 0,
+            "原整单预估分": 0, "五分项预估齐全": 1,
+            "实账木作分": 0, "实账配件分": 0, "实账打包分": 0, "实账物流分": 0, "实账安装分": 0,
+            "有木作实账": 0, "有配件实账": 0, "有打包实账": 0, "有物流实账": 0, "有安装实账": 0,
+        }
+        base_ops.update(operands or {})
+        self.n["order_rule_rows"].append({
+            "order_id": oid,
+            "product_label": " / ".join(dict.fromkeys(label_parts))[:120],
+            "system_mode": system_mode,
+            "manual_mode": manual_mode,
+            "effective_mode": eff,
+            "reason": reason,
+            "operands": base_ops,
+        })
+
     def manual_physical(self, o, oid, month, override):
+        from app.services.unified_finance_order_rules import (
+            BARTER_MARKER, REFUND_KEEP_COST_MARKERS, detect_primary_order_transfer,
+            half_up_cents, is_sample_order, sample_blocks,
+        )
+        gross = self.amount(o, "paid_amount", oid)
+        refund = self.amount(o, "refund_amount", oid)
+        if gross is not None:
+            gross, _ = self.verified_refunded_gross(o, gross, refund)
+        net_paid = None if gross is None else max(0, gross - (refund or 0))
         metadata = override["metadata"]
         if metadata.get("socket_addon_confirmed") or metadata.get("confirmed_socket_qty"):
             qty = positive_quantity(metadata.get("socket_qty") or metadata.get("confirmed_socket_qty"))
@@ -520,34 +606,104 @@ class _Normalizer:
                     evidence={"source": "orders.parts_override", "decision": "confirmed_socket"})
                 self.component(oid, month, "logistics", freight,
                     source_basis={"field": "parts_override.confirmed_socket_freight/freight_per_order"})
+                if unit == self.rule_params["插座单价分"] and (freight or 0) == self.rule_params["插座每单运费分"]:
+                    self._record_order_rule(o, oid, gross, refund, "插座固定套餐",
+                        {"插座个数": qty}, f"确认插座套餐：{qty}个×55元+运费8元")
+                else:
+                    self._record_order_rule(o, oid, gross, refund, "纯实账直取",
+                        {"实账配件分": amount, "实账物流分": freight or 0, "有配件实账": 1, "有物流实账": 1},
+                        "按已确认插座明细单价与运费直取")
                 return True
             self.gap("invalid_confirmed_socket", "插座确认数据缺数量/单价或总额不相等", key=oid)
         note = " ".join(str(o.get(k) or "") for k in ("remark", "seller_memo"))
-        # Preserve already confirmed main/top-up ownership. Old generic SKU
-        # estimates on the top-up must not recreate a second piece of furniture.
-        parent_match = re.search(r"(?:成本(?:归|计入)|全部成本账单归入)(?:新|重拍)?(?:主订单|主单)\s*(\d{12,30})", note)
-        # A receiving main order may repeat the donor's transfer instruction.
-        # It must keep its own costs, without being mistaken for a donor trying
-        # to transfer to itself. Only an explicit, different existing donor in
-        # the same instruction proves this; a generic self-reference still fails.
+        full_note = " ".join(str(o.get(k) or "") for k in ("remark", "seller_memo", "buyer_message"))
+        # Preserve already confirmed main/top-up ownership & re-orders.
+        primary_transfer = detect_primary_order_transfer(o, oid, self.orders)
+        parent_match = re.search(r"(?:成本(?:归|计入|已含在)|材料成本归|全部成本账单归入)(?:新|重拍|原)?(?:主订单|主单)\s*(\d{12,30})", note)
         incoming_match = re.search(
-            r"(?:补差价订单|原退单)\s*(\d{12,30})\s*(?:全部履约成本归|全部成本账单归入)"
-            r"(?:新|重拍)?(?:主订单|主单)\s*(\d{12,30})", note)
+            r"(?:补差价订单|原退单|原单)\s*(\d{12,30}).*?(?:归|归入|→|->)\s*"
+            r"(?:新|重拍|原)?(?:主订单|主单|重拍单)?\s*(\d{12,30})", note)
         incoming_transfer = bool(parent_match and incoming_match
             and parent_match.group(1) == incoming_match.group(2) == oid
             and incoming_match.group(1) != oid and incoming_match.group(1) in self.orders)
-        if parent_match and not incoming_transfer and any(token in note for token in (
-                "无独立成本", "无独立商品成本", "实际履约成本为0", "全部履约成本归", "全部成本账单归入", "用户裁定")):
-            parent_id = parent_match.group(1)
-            if parent_id in self.orders and parent_id != oid and not any(
-                    (self.amount(o, field, oid) or 0) > 0 for _, _, field in COMPONENTS):
+        has_positive_wood_bill = (self.amount(o, "actual_cost", oid) or 0) > 0 and "抵消" not in note
+        if not incoming_transfer and (primary_transfer or parent_match) and not (
+            "仅追加1个插座" in note and "插座成本55元" in note
+        ):
+            is_reorder = bool(re.search(r"(?:重拍为|重下新单|退款重拍成本归属)", note))
+            has_comp_actuals = any((self.amount(o, field, oid) or 0) > 0 for _, _, field in COMPONENTS)
+            if primary_transfer and not has_positive_wood_bill and (is_reorder or not has_comp_actuals):
                 self.component(oid, month, "transferred_product_cost", 0, actual=0,
                     evidence={"source_id": f"orders:{o.get('id')}", "decision": "confirmed_cost_on_primary_order",
-                              "primary_order_id": parent_id})
-                self.n["manual_decisions"].append({"order_id": oid, "primary_order_id": parent_id,
+                              "primary_order_id": primary_transfer})
+                self.n["manual_decisions"].append({"order_id": oid, "primary_order_id": primary_transfer,
                     "decision": "confirmed_cost_on_primary_order", "source_id": f"orders:{o.get('id')}"})
+                self._record_order_rule(o, oid, gross, refund, "免商品本体", {},
+                    f"补差/重拍单成本归主订单 {primary_transfer}")
                 return True
             self.gap("primary_cost_transfer_conflict", "已有归主单说明与主单或实际费用不一致，保留费用待核", key=oid)
+
+        if any(tok in note for tok in ("客户失联", "不生产", "未生产且不发货")) and self.amount(o, "theoretical_cost", oid) == 0:
+            self.component(oid, month, "non_product_charge", 0, actual=0,
+                evidence={"source_id": f"orders:{o.get('id')}", "decision": "confirmed_unproduced_zero_cost"})
+            self._record_order_rule(o, oid, gross, refund, "免商品本体", {}, "人工确认客户失联/不生产，商品成本为0")
+            return True
+
+        if (
+            gross is not None and gross > 0 and refund is not None
+            and refund * 100 >= gross * 99
+            and not parent_match
+            and not any(m in note for m in (BARTER_MARKER, *REFUND_KEEP_COST_MARKERS))
+            and not (str(o.get("sku") or "").strip() in {"大件家具定制", "小件家具定制"} and "开始制作" in full_note and "抵消" not in note)
+        ):
+            sunk = {}
+            for cat, _, af in COMPONENTS[2:]:
+                v = self.amount(o, af, oid)
+                if v is not None and v > 0:
+                    sunk[cat] = v
+            if has_positive_wood_bill:
+                w = self.amount(o, "actual_cost", oid) or 0
+                self.component(oid, month, "wood", w, actual=w,
+                    evidence={"source_id": f"orders:{o.get('id')}:actual_cost", "decision": "refunded_order_incurred_wood"})
+                ops = {"实账木作分": w, "有木作实账": 1}
+                for cat, val in sunk.items():
+                    self.component(oid, month, cat, val, actual=val,
+                        evidence={"source_id": f"orders:{o.get('id')}", "decision": "refunded_order_incurred_service"})
+                    cn = {"packing": "打包", "logistics": "物流", "install": "安装"}[cat]
+                    ops[f"实账{cn}分"] = val
+                    ops[f"有{cn}实账"] = 1
+                self._record_order_rule(o, oid, gross, refund, "纯实账直取", ops, "全额退款但已发生工厂及履约实账")
+                return True
+            if sunk:
+                ops = {}
+                for cat, val in sunk.items():
+                    self.component(oid, month, cat, val, actual=val,
+                        evidence={"source_id": f"orders:{o.get('id')}", "decision": "refunded_order_incurred_service"})
+                    cn = {"packing": "打包", "logistics": "物流", "install": "安装"}[cat]
+                    ops[f"实账{cn}分"] = val
+                    ops[f"有{cn}实账"] = 1
+                self._record_order_rule(o, oid, gross, refund, "退货入库仅留实损", ops, "全额退款免商品预估，仅留已发生履约实损")
+                return True
+            self.component(oid, month, "non_product_charge", 0, actual=0,
+                evidence={"source_id": f"orders:{o.get('id')}", "decision": "full_refund_no_incurred_product_loss"})
+            self._record_order_rule(o, oid, gross, refund, "免商品本体", {}, "全额退款未发生生产损耗，免除整件商品预估")
+            return True
+
+        if is_sample_order(o, gross, self.rule_params):
+            blocks = sample_blocks(gross, positive_quantity(o.get("qty")), self.rule_params)
+            w_val = self.rule_params["样块单块木作分"] * blocks
+            pk_val = self.rule_params["样块每单打包分"]
+            lg_val = self.rule_params["样块每单运费分"]
+            self.component(oid, month, "wood", w_val, actual=w_val,
+                evidence={"source": "order_rule_parameters", "decision": "sample_fixed_package", "blocks": blocks})
+            self.component(oid, month, "packing", pk_val, actual=pk_val,
+                evidence={"source": "order_rule_parameters", "decision": "sample_fixed_package"})
+            self.component(oid, month, "logistics", lg_val, actual=lg_val,
+                evidence={"source": "order_rule_parameters", "decision": "sample_fixed_package"})
+            self._record_order_rule(o, oid, gross, refund, "样块固定套餐", {"样块标识": 1},
+                f"样块固定套餐：{blocks}块×6元+打包2元+运费5元")
+            return True
+
         socket = re.search(r"用户确认.*?插座成本\s*(\d+(?:\.\d+)?)元.*?运费\s*(\d+(?:\.\d+)?)元.*?总成本\s*(\d+(?:\.\d+)?)元", note)
         if socket:
             parts, freight, total = [money_cents(socket.group(i)) for i in (1, 2, 3)]
@@ -558,49 +714,127 @@ class _Normalizer:
                 for category, value in (("parts", parts), ("logistics", freight)):
                     self.component(oid, month, category, value, actual=value,
                         evidence={"source_id": f"orders:{o.get('id')}", "decision": "confirmed_socket_cost_and_saved_fields"})
+                self._record_order_rule(o, oid, gross, refund, "纯实账直取",
+                    {"实账配件分": parts, "实账物流分": freight, "有配件实账": 1, "有物流实账": 1},
+                    "人工确认插座成本与运费")
                 return True
+
+        if "仅追加1个插座" in note and "插座成本55元" in note and "快递8元" in note:
+            p_val, f_val = self.rule_params["插座单价分"], self.rule_params["插座每单运费分"]
+            self.component(oid, month, "parts", p_val, actual=p_val,
+                evidence={"source_id": f"orders:{o.get('id')}", "decision": "confirmed_mixed_socket_55_8"})
+            self.component(oid, month, "logistics", f_val, actual=f_val,
+                evidence={"source_id": f"orders:{o.get('id')}", "decision": "confirmed_mixed_socket_55_8"})
+            self._record_order_rule(o, oid, gross, refund, "插座固定套餐", {"插座个数": 1},
+                "人工确认混合补差仅追加1个插座(55元+8元运费)")
+            return True
+
+        from app.services.custom_order_reconcile_service import is_pure_socket_addon, socket_qty_explicit
+        if gross and gross > 0 and gross % 10000 == 0 and is_pure_socket_addon(full_note):
+            sq = socket_qty_explicit(full_note) or max(1, gross // 10000)
+            p_val = self.rule_params["插座单价分"] * sq
+            f_val = self.rule_params["插座每单运费分"]
+            self.component(oid, month, "parts", p_val, actual=p_val,
+                evidence={"source_id": f"orders:{o.get('id')}", "decision": "pure_socket_addon_fixed", "qty": sq})
+            self.component(oid, month, "logistics", f_val, actual=f_val,
+                evidence={"source_id": f"orders:{o.get('id')}", "decision": "pure_socket_addon_fixed"})
+            self._record_order_rule(o, oid, gross, refund, "插座固定套餐", {"插座个数": sq},
+                f"纯插座追加：{sq}个×55元+运费8元")
+            return True
+
         match = re.search(r"纯材料费用.*?成本设置为\s*(\d+(?:\.\d+)?)", note)
         saved = self.amount(o, "theoretical_cost", oid)
-        if match and o.get("actual_cost") is None and saved == money_cents(match.group(1)):
+        if match and not has_positive_wood_bill and saved == money_cents(match.group(1)):
             self.component(oid, month, "parts", saved, actual=saved,
                 evidence={"source": "orders.remark+theoretical_cost", "decision": "confirmed_material_amount"})
+            self._record_order_rule(o, oid, gross, refund, "纯实账直取",
+                {"实账配件分": saved, "有配件实账": 1}, "人工确认纯材料固定金额")
             return True
-        # A saved, itemized accessory-only fragment is not a full furniture SKU.
-        # Require the explicit parts breakdown to agree, not a cheap sale alone.
+
+        if "纯增加材料费用" in note and "80%" in note and not has_positive_wood_bill and net_paid is not None:
+            mat_val = half_up_cents(net_paid * self.rule_params["纯材料比例百分数"], 100)
+            self.component(oid, month, "parts", mat_val,
+                source_basis={"source": "orders.remark", "decision": "pure_material_80_pct"})
+            self._record_order_rule(o, oid, gross, refund, "纯材料比例80%", {},
+                "人工确认纯增加材料费用按净实收80%核算")
+            return True
+
+        if "追加小配件" in note and "85%" in note and net_paid is not None:
+            sm_val = half_up_cents(net_paid * self.rule_params["片段与定制比例百分数"], 100)
+            self.component(oid, month, "parts", sm_val,
+                source_basis={"source": "orders.remark", "decision": "small_addon_85_pct"})
+            self._record_order_rule(o, oid, gross, refund, "片段比例85%", {},
+                "人工确认追加小配件按净实收85%核算")
+            return True
+
+        from types import SimpleNamespace
+        from app.services.order_cost_service import zero_cost_reason
+        reason = zero_cost_reason(SimpleNamespace(is_refill=False, sku=o.get("sku"),
+            sku_code=o.get("sku_code"), product_name=o.get("product_name")))
+        if reason:
+            if has_positive_wood_bill:
+                ops = {}
+                for cat, _, af in COMPONENTS:
+                    av = self.amount(o, af, oid)
+                    if av is not None and av > 0:
+                        self.component(oid, month, cat, av, actual=av,
+                            evidence={"source_id": f"orders:{o.get('id')}:{af}", "decision": "dedicated_link_real_production"})
+                        cn = {"wood": "木作", "parts": "配件", "packing": "打包", "logistics": "物流", "install": "安装"}[cat]
+                        ops[f"实账{cn}分"] = av
+                        ops[f"有{cn}实账"] = 1
+                self._record_order_rule(o, oid, gross, refund, "纯实账直取", ops, "专链/补拍但有真实工厂账单，按纯实账直取")
+                return True
+            if is_pure_socket_addon(full_note):
+                sq = socket_qty_explicit(full_note) or 1
+                p_val = self.rule_params["插座单价分"] * sq
+                f_val = self.rule_params["插座每单运费分"]
+                self.component(oid, month, "parts", p_val, actual=p_val,
+                    evidence={"source_id": f"orders:{o.get('id')}", "decision": "dedicated_link_socket"})
+                self.component(oid, month, "logistics", f_val, actual=f_val,
+                    evidence={"source_id": f"orders:{o.get('id')}", "decision": "dedicated_link_socket"})
+                self._record_order_rule(o, oid, gross, refund, "插座固定套餐", {"插座个数": sq}, "专链补拍纯插座")
+                return True
+            self.component(oid, month, "non_product_charge", 0, actual=0,
+                evidence={"source_id": f"orders:{o.get('id')}",
+                          "decision": "existing_non_product_rule_and_saved_zero", "rule": reason})
+            self._record_order_rule(o, oid, gross, refund, "免商品本体", {}, f"非产品专链归零：{reason}")
+            return True
+
         parts = self.amount(o, "actual_parts", oid)
         wood_est = self.amount(o, "wood_cost_est", oid)
-        paid = self.amount(o, "paid_amount", oid)
-        if (saved == 0 and o.get("actual_cost") is None and parts is not None
-                and override["amounts_cents"] and not override["issues"]
-                and sum(override["amounts_cents"].values()) == parts
-                and wood_est is not None and paid is not None and 0 < paid < wood_est):
+        if (not has_positive_wood_bill and parts is not None and parts > 0
+                and wood_est is not None and wood_est > 0 and gross is not None and 0 < gross < wood_est):
+            ops = {}
             for category, field in (("parts", "actual_parts"), ("packing", "actual_packing"),
                                     ("logistics", "actual_logistics"), ("install", "actual_install")):
                 value = self.amount(o, field, oid)
-                if value is not None:
+                if value is not None and value > 0:
                     self.component(oid, month, category, value, actual=value,
                         evidence={"source_id": f"orders:{o.get('id')}:{field}",
                                   "decision": "itemized_accessory_fragment_no_furniture_cost"})
+                    cn = {"parts": "配件", "packing": "打包", "logistics": "物流", "install": "安装"}[category]
+                    ops[f"实账{cn}分"] = value
+                    ops[f"有{cn}实账"] = 1
+            self._record_order_rule(o, oid, gross, refund, "纯实账直取", ops,
+                "无工厂木作账单且实付低于整件木作预估，按已发生实配件及实际履约直取")
             return True
-        if saved == 0 and not o.get("is_custom") and not any(
-                (self.amount(o, field, oid) or 0) > 0 for _, _, field in COMPONENTS):
-            from types import SimpleNamespace
-            from app.services.order_cost_service import zero_cost_reason
-            reason = zero_cost_reason(SimpleNamespace(is_refill=False, sku=o.get("sku"),
-                sku_code=o.get("sku_code"), product_name=o.get("product_name")))
-            if reason:
-                self.component(oid, month, "non_product_charge", 0, actual=0,
-                    evidence={"source_id": f"orders:{o.get('id')}",
-                              "decision": "existing_non_product_rule_and_saved_zero", "rule": reason})
-                return True
         return False
 
-    def physical(self, o, oid, month, price):
+    def physical(self, o, oid, month, price, *, gross=None, refund=None):
+        from app.services import sku_utils
+        from app.services.unified_finance_order_rules import half_up_cents
+        if gross is None and o.get("paid_amount") is not None:
+            gross = self.amount(o, "paid_amount", oid)
+            if refund is None:
+                refund = self.amount(o, "refund_amount", oid)
+            if gross is not None:
+                gross, _ = self.verified_refunded_gross(o, gross, refund)
+        net_paid = None if gross is None else max(0, gross - (refund or 0))
         values = {cat: self.amount(o, ef, oid) for cat, ef, _ in COMPONENTS}
         original_values = dict(values)
         # A generic custom SKU can arrive with is_custom=False and no product
         # code. Recover only its missing whole-order reserve, never old fields.
-        if self.missing_custom_estimate(o, oid, month, price, values):
+        if self.missing_custom_estimate(o, oid, month, price, values, gross=gross, refund=refund):
             return
         if not o.get("is_custom") and price["status"] in {"historical", "current_dated", "composed_children"} and price["quantity"]:
             for category in values:
@@ -614,9 +848,6 @@ class _Normalizer:
         saved = self.amount(o, "theoretical_cost", oid)
         overrides = normalize_parts_override(o.get("parts_override"))
         manual_parts_id, manual_parts_delta = None, 0
-        # A saved one-piece itemized override is this order's estimate. Keep
-        # the historical SKU formula separately; it must not overwrite the
-        # explicit order breakdown or reappear as a whole-price remainder.
         if (positive_quantity(o.get('qty')) == 1 and not price.get('child_price_snapshots')
                 and overrides['amounts_cents'] and not overrides['issues']
                 and sum(overrides['amounts_cents'].values()) == original_values['parts']):
@@ -640,7 +871,6 @@ class _Normalizer:
         confirmed_parts = (overrides["metadata"].get("parts_total_confirmed") is True
             and bool(overrides["amounts_cents"])
             and sum(overrides["amounts_cents"].values()) == actuals["parts"])
-        # A matched billed woodworking amount is an expense, never a paid flag.
         bills = [r for r in self.factory[oid] if r.get("factory_bill_amount") is not None]
         bill_amounts = [self.amount(r, "factory_bill_amount", f"factory:{r.get('id')}") for r in bills]
         bill_qty = [positive_quantity(r.get("qty")) for r in bills]
@@ -648,9 +878,35 @@ class _Normalizer:
         verified_wood = (bool(bills) and all(v is not None for v in bill_amounts)
             and sum(bill_amounts) == actuals["wood"] and order_qty is not None
             and all(q is not None for q in bill_qty) and sum(bill_qty) == order_qty)
+        has_wood_bill = verified_wood or ((actuals["wood"] or 0) > 0)
         if values["wood"] is None and actuals["wood"] is not None:
             values["wood"] = actuals["wood"]
-        # Do not sum a legacy whole-product estimate and its included components.
+
+        known_est_sum = sum(v for v in values.values() if v is not None and v >= 0)
+        whole_ref_est = max(saved or 0, known_est_sum)
+        if (
+            not has_wood_bill
+            and net_paid is not None
+            and net_paid > 0
+            and whole_ref_est > 0
+            and (
+                (net_paid <= self.rule_params["小额片段阈值分"] and net_paid < whole_ref_est)
+                or (net_paid * 100 < whole_ref_est * self.rule_params["片段成本占比百分数"])
+            )
+        ):
+            frag_cost = half_up_cents(net_paid * self.rule_params["片段与定制比例百分数"], 100)
+            self.component(oid, month, "unallocated_product_cost", frag_cost,
+                source_basis={"rule": "fragment_ratio_85_v1", "net_paid_cents": net_paid,
+                              "whole_reference_estimate_cents": whole_ref_est,
+                              "formula_description": "无工厂账单小额补差/差价片段：净实收×85%"})
+            cn_map = {"wood": "木作", "parts": "配件", "packing": "打包", "logistics": "物流", "install": "安装"}
+            ops = {f"原预估{cn_map[k]}分": (values[k] or 0) for k in cn_map}
+            ops["五分项预估齐全"] = int(all(v is not None for v in values.values()))
+            ops["原整单预估分"] = whole_ref_est
+            self._record_order_rule(o, oid, gross, refund, "片段比例85%", ops,
+                "无工厂账单且净实收低于整件预估50%(或≤500元)，按差价/微定制片段85%核算")
+            return
+
         if any(v is None for v in values.values()) and saved is not None:
             known = sum(v for v in values.values() if v is not None and v >= 0)
             reserve = max(saved, known)
@@ -659,8 +915,11 @@ class _Normalizer:
                               "missing_components": [k for k, v in values.items() if v is None]})
             self.gap("legacy_cost_unsplit", "原总估值不能可靠拆分；保留整项与已知分项较大额，不重复相加",
                      key=oid, reserve=reserve, component=f"order:{oid}:unallocated_product_cost")
+            self._record_order_rule(o, oid, gross, refund, "常规五分项",
+                {"五分项预估齐全": 0, "原整单预估分": reserve}, "五分项预估不完整，保留整项与已知分项较大额")
             return
         product_whole = price["unit_components_cents"].get("physical")
+        extra_formula_adj = 0
         if (not o.get("is_custom") and price["status"] in {"historical", "current_dated", "composed_children"}
                 and product_whole is not None and price["quantity"] and all(v is not None for v in values.values())):
             computed = sum(values.values())
@@ -668,6 +927,7 @@ class _Normalizer:
             if reference != computed:
                 cid = f"order:{oid}:product_formula_adjustment"
                 if reference > computed:
+                    extra_formula_adj = reference - computed
                     self.component(oid, month, "product_formula_adjustment", reference - computed,
                         reserve=reference - computed, key=cid,
                         source_basis={"price_version": price["version_id"],
@@ -678,6 +938,9 @@ class _Normalizer:
                 self.gap("historical_product_formula_difference", "历史产品总额与五分项不一致，保留较大额并核查原版本",
                     key=oid, reserve=reference - computed if reference > computed else None,
                     component=cid if reference > computed else None)
+        cn_map = {"wood": "木作", "parts": "配件", "packing": "打包", "logistics": "物流", "install": "安装"}
+        rule_ops = {}
+        standard_sum = extra_formula_adj
         for category, ef, af in COMPONENTS:
             estimate, actual = values[category], actuals[category]
             if estimate is None and price["status"] in {"historical", "current_dated", "composed_children"} and not o.get("is_custom"):
@@ -695,12 +958,20 @@ class _Normalizer:
                     service_evidence = confirmed_service_payment(self.tables, o, category, actual, self.as_of)
                 if service_evidence:
                     confirmed, evidence = True, service_evidence
-            # Unverified actual_parts is known to contain mixed allocations. Do
-            # not promote it to actual or use it to inflate a known parts estimate.
             candidates = [v for v in (estimate, actual) if v is not None and v >= 0]
             reserve = max(candidates) if candidates else None
             if category == "parts" and not confirmed and estimate is not None:
                 reserve = estimate
+            comp_effective = actual if confirmed else reserve
+            standard_sum += comp_effective or 0
+            cn = cn_map[category]
+            rule_ops[f"原预估{cn}分"] = estimate if estimate is not None else (reserve or 0)
+            if confirmed and actual is not None:
+                rule_ops[f"实账{cn}分"] = actual
+                rule_ops[f"有{cn}实账"] = 1
+            elif comp_effective is not None and estimate is not None and comp_effective != estimate:
+                rule_ops[f"实账{cn}分"] = comp_effective
+                rule_ops[f"有{cn}实账"] = 1
             self.component(oid, month, category, estimate, reserve=reserve,
                            actual=actual if confirmed else None, evidence=evidence if confirmed else None,
                            source_basis={"estimate_field": ef, "actual_field": af,
@@ -716,7 +987,38 @@ class _Normalizer:
                     "amount_cents": actual, "source_id": f"orders:{o.get('id')}:{af}",
                     "coverage_confirmed": False, "payment_confirmed": False})
 
-    def missing_custom_estimate(self, o, oid, month, price, values):
+        if extra_formula_adj > 0:
+            rule_ops["五分项预估齐全"] = 0
+            rule_ops["原整单预估分"] = standard_sum
+
+        is_custom_sku = sku_utils.is_custom_sku_code(o.get("sku_code"), o.get("product_code"))
+        is_floor_eligible = is_custom_sku or (
+            bool(o.get("is_custom")) and has_wood_bill and (original_values.get("parts") or 0) <= 0
+        )
+        custom_v2_on = str(self.settings.get("fin_custom_cost_v2") or "0").strip().lower() in ("1", "true", "on", "yes")
+        skip_floor = custom_v2_on and has_wood_bill and (original_values.get("parts") or 0) > 0
+        if (
+            is_floor_eligible
+            and not skip_floor
+            and net_paid is not None
+            and net_paid >= self.rule_params["定制兜底起算分"]
+            and standard_sum > 0
+        ):
+            floor_target = half_up_cents(net_paid * self.rule_params["片段与定制比例百分数"], 100)
+            if standard_sum < floor_target:
+                diff = floor_target - standard_sum
+                self.component(oid, month, "unallocated_product_cost", diff,
+                    key=f"order:{oid}:custom_floor_adjustment",
+                    source_basis={"rule": "custom_floor_85_v1", "net_paid_cents": net_paid,
+                                  "base_component_sum_cents": standard_sum, "floor_target_cents": floor_target})
+                self._record_order_rule(o, oid, gross, refund, "定制兜底85%", rule_ops,
+                    "定制大单五分项合计低于净实收85%，按85%兜底补齐")
+                return
+
+        self._record_order_rule(o, oid, gross, refund, "常规五分项", rule_ops,
+            "常规五分项逐项计价（已结清实账替换对应预估）")
+
+    def missing_custom_estimate(self, o, oid, month, price, values, *, gross=None, refund=None):
         from app.services.unified_finance_custom_estimate import missing_custom_formula
         children = [r for r in self.tables.get('order_details', [])
                     if str(r.get('order_no')) == oid and r.get('source') == 'import'
@@ -764,6 +1066,15 @@ class _Normalizer:
             '已按原定制规则计入整单预估；分项实账须明确覆盖范围后替换，不另加一遍',
             key=oid, reserve=max(amount, known), component=f'order:{oid}:unallocated_product_cost',
             action='保留整单预估，按对应订单及费用范围核实后覆盖')
+        eff_total = max(amount, known)
+        if eff_total > amount or (refund or 0) > 0:
+            self._record_order_rule(o, oid, gross if gross is not None else formula['unit_amount_cents'], refund or 0,
+                "常规五分项", {"五分项预估齐全": 0, "原整单预估分": eff_total},
+                formula['formula_description'])
+        else:
+            self._record_order_rule(o, oid, formula['unit_amount_cents'], 0,
+                "片段比例85%", {"五分项预估齐全": 0, "原整单预估分": amount},
+                formula['formula_description'])
         return True
 
     def platform_and_tax(self, o, oid, month, gross, *, period_key=None, extra_basis=None,
@@ -1258,13 +1569,18 @@ class _Normalizer:
                 elif any(word in str(category) for word in ("物流", "安装", "税费", "房租", "工资")):
                     self.overlap_candidate(key, month, category, amount, key, event)
                 else:
-                    output_category = "品牌支出" if table == "brand_marketing" else (
-                        "人工费用" if table == "outsourcing_expenses" else
-                        category if category in {"AI与软件", "营销推广", "样品开发"} else "待核杂费")
-                    self.period_reserve(key, month, output_category, amount, key, event)
-                    if output_category == "待核杂费":
-                        self.gap("expense_category_unverified", "有真实支出金额，先计管理预留；购买内容与订单归属待核",
-                            key=key, reserve=amount, component=key)
+                    from app.services.unified_finance_classification import infer_daily_operation_overlap
+                    inferred_overlap = infer_daily_operation_overlap(row) if table == "daily_operations" else None
+                    if inferred_overlap:
+                        self.overlap_candidate(key, month, inferred_overlap, amount, key, event)
+                    else:
+                        output_category = "品牌支出" if table == "brand_marketing" else (
+                            "人工费用" if table == "outsourcing_expenses" else
+                            category if category in {"AI与软件", "营销推广", "样品开发"} else "待核杂费")
+                        self.period_reserve(key, month, output_category, amount, key, event)
+                        if output_category == "待核杂费":
+                            self.gap("expense_category_unverified", "有真实支出金额，先计管理预留；购买内容与订单归属待核",
+                                key=key, reserve=amount, component=key)
         for row in self.tables.get("after_sales", []):
             oid = str(row.get("platform_order_no") or "")
             order = self.active_orders.get(oid)
@@ -1316,13 +1632,20 @@ class _Normalizer:
         returned_purchases = fully_refunded_pending_purchases(self.tables, self.n['cash_events'])
         used_cash = {key for payment in self.n['payments'] for key in
             [payment.get('cash_event_id'), *payment.get('refund_cash_event_ids', [])]}
-        from app.services.unified_finance_classification import rule_for
+        from app.services.unified_finance_classification import rule_for, infer_remarked_flow_rule
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
             if not event or event["amount_cents"] >= 0 or event["id"] in self.claimed_expense_flows:
                 continue
             recon = event.get('source_category')
             rule = rule_for(recon)
+            if recon in {"pending_review", "other"}:
+                inferred = infer_remarked_flow_rule(row)
+                if inferred is not None:
+                    rule = inferred
+                    if inferred['route'] == 'evidence':
+                        event['source_category'] = inferred['code']
+                        continue
             proof = returned_purchases.get(event['id'])
             if (proof and rule['route'] in ('period', 'balance')
                     and event['id'] not in refund_covered
@@ -1365,7 +1688,7 @@ class _Normalizer:
             if rule['route'] == 'period':
                 key = f"cash-expense:{row.get('id')}"
                 self.period_reserve(key, event["date"][:7], rule['category'], -event["amount_cents"], event["source_id"], event)
-                if recon in {"pending_review", "other"}:
+                if recon in {"pending_review", "other"} and rule['category'] == '待核杂费':
                     self.gap("expense_category_unverified", "付款内容未核清，按实际支出保守计入待核杂费",
                         key=key, reserve=-event["amount_cents"], component=key)
             elif rule['route'] == 'overlap':

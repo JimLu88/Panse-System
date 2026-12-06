@@ -20,6 +20,7 @@ from app.services.unified_finance_hash import archive_digest
 WORKING_BATCH = 'current'
 RETIRED_BATCH = 'retired'
 OPERATIONAL_TABLES = {'control_04', 'control_06', 'partition_directory', 'case_partition_directory'}
+HUMAN_EDITABLE_FIELDS = frozenset({'你的备注', '人工指定模式'})
 
 # Count alone is insufficient for rows with many detail continuation columns.
 # This is a conservative transport budget, not an asserted Feishu cell limit.
@@ -141,16 +142,18 @@ def signature(fields, names, numeric):
 
 
 def ownership(record_id, fields, batch_id):
-    names = sorted(fields)
-    numeric = [n for n, v in fields.items() if type(v) in (int, float)]
+    managed = {k: v for k, v in fields.items() if k not in HUMAN_EDITABLE_FIELDS}
+    names = sorted(managed)
+    numeric = [n for n, v in managed.items() if type(v) in (int, float)]
     return {'record_id': record_id, 'names': names, 'numeric': numeric,
-            'signature': signature(fields, names, numeric), 'batch_id': batch_id}
+            'signature': signature(managed, names, numeric), 'batch_id': batch_id}
 
 
 def changed_managed_fields(actual, after):
     """Compare with this invocation's fresh row, including explicit clears."""
     return {name:value for name,value in after.items()
-            if name!='你的备注' and not matches(actual,{name:value})}
+            if (name not in HUMAN_EDITABLE_FIELDS or value not in (None, ''))
+            and not matches(actual,{name:value})}
 
 
 def retained_managed_fields(fields, prior):
@@ -283,7 +286,7 @@ class RollingShadowFeishu(ShadowFeishu):
             logical = stable_identity(row, identity)
             if logical in desired:
                 raise ValueError('duplicate_rolling_identity')
-            desired[logical] = {n: v for n, v in row.items() if n != '你的备注'}
+            desired[logical] = {n: v for n, v in row.items() if n not in HUMAN_EDITABLE_FIELDS}
         update = []
         missing = []
         ids = {}
@@ -299,7 +302,7 @@ class RollingShadowFeishu(ShadowFeishu):
                 raise ValueError('rolling_controlled_value_changed:' + key + ':' + logical)
             # Missing numeric/text values are explicitly cleared, never left
             # behind as yesterday's known amount after a source becomes unknown.
-            after = {**{name: None for name in prior['names'] if name!='你的备注'}, **row}
+            after = {**{name: None for name in prior['names'] if name not in HUMAN_EDITABLE_FIELDS}, **row}
             ids[row[identity]] = record['record_id']
             if matches(record['fields'], after):
                 continue

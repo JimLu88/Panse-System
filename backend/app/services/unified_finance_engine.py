@@ -818,23 +818,43 @@ class _Calculation:
             rent = self.total(row["cost_cents"] for row in month_components
                               if row["category"] == "rent" or
                               (row.get("fixed_source_id") and "房租" in str(row["category"])))
+            known_gross = self.total(row["gross_cents"] or 0 for row in orders.values() if row["month"] == month)
+            known_net = None if known_gross is None or refund is None else self.total((known_gross, -refund))
+            cost_ready = not unknown_cost and cost is not None
+            unremarked_reserve = (self.total(
+                row["cost_cents"] for row in month_components
+                if row["order_id"] is None and row["category"] == "待核杂费") if cost_ready else None)
+            conservative_profit = (self.total((known_net, -cost))
+                                   if cost_ready and known_net is not None else None)
+            aligned_profit = (self.total((conservative_profit, unremarked_reserve))
+                              if conservative_profit is not None and unremarked_reserve is not None else None)
+            anomaly_count = (
+                sum(1 for row in orders.values() if row["month"] == month and row["revenue_cents"] is None)
+                + sum(1 for err in self.errors if err["code"] == "unmatched_cash_order" and month in affected_months(err))
+            )
             month_row = {"id": month, "month": month, "gross_cents": gross, "refund_cents": refund,
                                "revenue_cents": revenue, "order_cost_cents": order_cost,
                                "period_cost_cents": period_cost, "cost_cents": cost, "profit_cents": profit,
                                "fixed_cost_cents": rent, "rent_cents": rent,
-                               "estimated_cents": estimated, "confirmed_cents": confirmed}
+                               "estimated_cents": estimated, "confirmed_cents": confirmed,
+                               "unremarked_reserve_cents": unremarked_reserve,
+                               "conservative_profit_cents": conservative_profit,
+                               "aligned_profit_cents": aligned_profit,
+                               "anomaly_count": anomaly_count}
             if unknown_revenue or unknown_cost:
                 month_row["known_subtotals"] = {key: value for key, value in month_row.items() if key.endswith("_cents")}
                 if unknown_revenue:
                     month_row["revenue_cents"] = None
                 if unknown_cost:
                     month_row["order_cost_cents"] = month_row["period_cost_cents"] = month_row["cost_cents"] = None
+                    month_row["unremarked_reserve_cents"] = month_row["conservative_profit_cents"] = month_row["aligned_profit_cents"] = None
                 month_row["profit_cents"] = None
             all_month_rows.append(month_row)
         month_rows = [row for row in all_month_rows if row['month'] in selected_months]
         totals = {field: self.total(row[field] for row in month_rows)
                   for field in ("gross_cents", "refund_cents", "revenue_cents", "order_cost_cents", "period_cost_cents", "cost_cents", "profit_cents",
-                                "fixed_cost_cents", "rent_cents", "estimated_cents", "confirmed_cents")}
+                                "fixed_cost_cents", "rent_cents", "estimated_cents", "confirmed_cents",
+                                "unremarked_reserve_cents", "conservative_profit_cents", "aligned_profit_cents", "anomaly_count")}
         cash_accounts = [row for row in accounts if row["kind"] in ("cash", "unknown")]
         current_cash_known = bool(cash_accounts) and all(not row.get("stale", True) for row in cash_accounts)
         available = self.total(row["available_cents"] for row in cash_accounts) if current_cash_known else None

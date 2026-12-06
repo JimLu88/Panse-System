@@ -39,10 +39,15 @@ def project(spec,snapshot,result,batch_id):
                 '详情':json.dumps(row,ensure_ascii=False,sort_keys=True,allow_nan=False)}
         if dataset=='months':
             output['月份']=str(row['month'])
-            for name,key in [('收入','revenue_cents'),('订单成本','order_cost_cents'),('期间费用','period_cost_cents'),('房租','fixed_cost_cents'),('利润','profit_cents')]:
+            for name,key in [('收入','revenue_cents'),('订单成本','order_cost_cents'),('期间费用','period_cost_cents'),
+                             ('房租','fixed_cost_cents'),('常规核算利润','aligned_profit_cents'),
+                             ('未备注待核支出','unremarked_reserve_cents'),('最保守利润','conservative_profit_cents'),
+                             ('利润','profit_cents')]:
                 value=amount(row,'rent_cents','fixed_cost_cents') if name=='房租' else amount(row,key)
                 if value is not None:
                     output[name]=value
+            if type(row.get('anomaly_count')) is int:
+                output['待核异常笔数']=row['anomaly_count']
         else:
             category=str(row.get('category') or '')
             output.update({'内容/订单':str(row.get('title') or row.get('item') or row.get('name') or row.get('order_no') or row.get('order_id') or row.get('message') or ident),
