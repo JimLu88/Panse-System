@@ -170,14 +170,21 @@ def seed_quote_materials(db: Session) -> dict:
 
 
 def get_config(db: Session) -> dict:
-    """读配置; 缺失的键用默认值补全 (向后兼容新增参数)。"""
+    """读配置; 缺失的键与嵌套字典新增默认项均自动补全 (向后兼容新增参数与新增材料单价)。"""
     raw = settings_service.get(db, _KEY, env_fallback=False)
-    cfg = dict(DEFAULT_CONFIG)
+    cfg = {
+        k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v)
+        for k, v in DEFAULT_CONFIG.items()
+    }
     if raw:
         try:
             stored = json.loads(raw)
             if isinstance(stored, dict):
-                cfg.update(stored)
+                for k, v in stored.items():
+                    if isinstance(cfg.get(k), dict) and isinstance(v, dict):
+                        cfg[k] = {**cfg[k], **v}
+                    else:
+                        cfg[k] = v
         except (ValueError, TypeError):
             pass
     return cfg

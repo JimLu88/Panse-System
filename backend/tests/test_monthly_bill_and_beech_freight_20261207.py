@@ -260,3 +260,43 @@ def test_monthly_bill_cross_year_proportional_allocation_and_beech_freight(mem_d
     assert comps[f"beech-freight:{f_beech.id}"]["cost_cents"] == 30000
     assert ct[f"alipay:{f_beech.id}"]["allocated_cents"] == 30000
     assert ct[f"alipay:{f_beech.id}"]["pending_cents"] == 70000
+
+
+def test_get_config_deep_merges_new_glass_prices_with_legacy_stored_json(mem_db):
+    """Regression test (Round 3 catch): older stored custom_quote_config JSON in settings
+    must not wipe out newly added _GLASS_BASE_PRICES entries in cfg['prices']."""
+    import json
+    from app.services import settings_service
+    from app.services.custom_quote_config_service import get_config, lookup_price, compute_glass_piece_cost
+
+    settings_service.set_value(
+        mem_db,
+        "custom_quote_config",
+        json.dumps({"prices": {"黑胡桃木-2.2cm": 525, "超白玻璃": 260}}, ensure_ascii=False),
+    )
+    mem_db.commit()
+
+    cfg = get_config(mem_db)
+    assert cfg["prices"]["黑胡桃木-2.2cm"] == 525
+    assert cfg["prices"]["超白玻璃"] == 260
+    assert cfg["prices"]["超白长虹玻璃-8cm"] == 160
+    assert cfg["prices"]["普通白色玻璃-5cm"] == 30
+    assert lookup_price(cfg, "超白长虹玻璃-8cm", db=mem_db) == 160.0
+    total, formula, area = compute_glass_piece_cost(
+        cfg,
+        material="超白长虹玻璃-8cm",
+        unit_price=lookup_price(cfg, "超白长虹玻璃-8cm", db=mem_db),
+        length_cm=120,
+        width_cm=60,
+        qty=1,
+        bevel=True,
+        tempered=True,
+        holes=2,
+        notches=1,
+        db=mem_db,
+    )
+    assert area == 0.72
+    # 0.72*160 (115.2) + 3.6*16 (57.6) + 25 + 4 + 5 = 206.80
+    assert total == 206.80
+    assert "车边" in formula and "大片" in formula
+
