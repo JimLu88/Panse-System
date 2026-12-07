@@ -762,3 +762,17 @@ EDGES += [
     edge('finance.unified_order_rules','finance.unified_formula_extra','飞书跨表参数公式与回读核对','foundation_19参数集与calculation_02记录一一对应',
         '不用Python黑盒数覆盖公式列，逐单回读零分差','services/unified_finance_formula_extensions.py','def install_extensions'),
 ]
+
+NODES += [
+    node('finance.unified_monthly_bills','月结配件账单按下单月预估比例拆分','finance','supplier_monthly_bill_evidence / purchase_cost_allocations',
+        'services/unified_finance_monthly_bills.py','def apply_monthly_supplier_bills',
+        '严格按下单月份圈定订单并按子项原预估占比最大余数法保分拆分；跨年账单剔除上年月份(12月除外)，2025年历史费用0元进入2026年损益。'),
+]
+EDGES += [
+    edge('finance.unified_source','finance.unified_monthly_bills','捕获已核准月结账单与历史月结凭据','预处理档案completion_valid且账期付款一致',
+        '未完成档案、定金与已有单笔关联采购不混入按月分摊','services/supplier_bill_intake.py','def snapshot_completed_monthly_bills'),
+    edge('finance.unified_monthly_bills','finance.unified_engine','子项实账替换同单同分项预估','不超整单配件预估且与单笔采购分项互斥',
+        '保留同单其余未出账配件预估，跨年剔除部分进入历史核销不重复扣费','services/unified_finance_engine.py','def calculate'),
+    edge('finance.unified_monthly_bills','finance.unified_purchase_formula','月结分摊进入飞书calculation_11公式核验','采购原额分与预估权重整数分守恒',
+        '飞书独立重算基础分与余数尾差并逐行回读零分差','services/unified_finance_purchase_formulas.py','def build_rows'),
+]

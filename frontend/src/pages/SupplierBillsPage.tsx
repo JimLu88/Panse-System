@@ -5,6 +5,14 @@ import { api } from '../api/base';
 
 const root = '/api/supplier-bills';
 const { Title, Text, Paragraph } = Typography;
+const COST_COMPONENT_OPTIONS = [
+  { value: '', label: '不拆入单品配件（整批核对）' },
+  { value: 'glass', label: '玻璃（按下单月玻璃原预估比例拆入每单）' },
+  { value: 'electric_rail', label: '电力轨道（按下单月电力轨道原预估比例拆入每单）' },
+  { value: 'rock_slab', label: '岩板（按下单月岩板原预估比例拆入每单）' },
+  { value: 'rail_led', label: '轨道灯带配件（按下单月轨道+灯带原预估比例拆入每单）' },
+  { value: 'hardware', label: '五金灯带小件（按下单月滑轨/灯带/连接件原预估比例拆入每单）' },
+];
 type Bill = { id: string; revision: number; data: any; attachments: any[]; payments: any[]; questions: {field: string; message: string}[];
   status: string; posting_status: string; payment_months: string[]; paid_amount: string; history?: any[]; match_message?: string; possible_refunds?: any[];
   completion_valid?: boolean; next_step?: string; unpaid_amount?: string | null };
@@ -111,11 +119,12 @@ export default function SupplierBillsPage() {
         })}>新建一批账单</Button>
       </Space>
     </Space>
-    <Alert type="info" showIcon message="原图、明细、费用账期、付款流水放在同一份档案。这里只存档和核对，不会再扣一次费用。" />
+    <Alert type="info" showIcon message="原图、明细、费用账期、付款流水放在同一份档案。预处理核准后，配件月结账单将按下单月份内各订单原预估比例拆分替换对应配件预估（跨年自动剔除2025年，如12-2月不计入上年12月）。" />
     {!bill ? <Card>
       <Table rowKey="id" dataSource={rows} pagination={false} scroll={{x: 900}} columns={[
         {title: '供应商 / 单号', render: (_, r) => <Button type="link" onClick={() => open(r.id)}>{r.data.supplier_name || '待识别'}{r.data.bill_no ? ` · ${r.data.bill_no}` : ''}</Button>},
         {title: '费用月份', render: (_, r) => r.data.expense_from ? `${r.data.expense_from} ～ ${r.data.expense_to}` : '待确认'},
+        {title: '分摊子项', render: (_, r) => COST_COMPONENT_OPTIONS.find(o => o.value === (r.data.cost_component || ''))?.label.split('（')[0] || '整批核对'},
         {title: '账单金额', render: (_, r) => r.data.total_amount ?? '待识别'},
         {title: '付款月份', render: (_, r) => r.payment_months.join('、') || '待核'},
         {title: '已对应付款', dataIndex: 'paid_amount'},
@@ -149,6 +158,18 @@ export default function SupplierBillsPage() {
               {!a.processed && <Button disabled={busy || dirty || a.ocr_state === 'running'} onClick={() => {setOriginalReview(a);setOriginalBasis('');}}>已读图回填，记录依据</Button>}
             </Space>
             {a.ocr_result?.proposal?.printed_period && <Paragraph type="secondary">原件日期原文：{a.ocr_result.proposal.printed_period}（请确认下面的费用月份）</Paragraph>}
+            {(a.ocr_result?.proposal?.suggested_expense_from || a.ocr_result?.proposal?.suggested_cost_component) && <Space wrap style={{marginBottom: 8}}>
+              <Tag color="blue">AI识别账期建议：{a.ocr_result.proposal.suggested_expense_from ? `${a.ocr_result.proposal.suggested_expense_from} ～ ${a.ocr_result.proposal.suggested_expense_to}` : '未标明'}{a.ocr_result.proposal.suggested_cost_component ? ` · 子项：${COST_COMPONENT_OPTIONS.find(o => o.value === a.ocr_result.proposal.suggested_cost_component)?.label.split('（')[0]}` : ''}</Tag>
+              <Button size="small" disabled={busy} onClick={() => {
+                const prop = a.ocr_result.proposal;
+                if (prop.suggested_expense_from) form.setFieldValue('expense_from', prop.suggested_expense_from);
+                if (prop.suggested_expense_to) form.setFieldValue('expense_to', prop.suggested_expense_to);
+                if (prop.suggested_period_basis && !form.getFieldValue('period_basis')) form.setFieldValue('period_basis', prop.suggested_period_basis);
+                if (prop.suggested_cost_component) form.setFieldValue('cost_component', prop.suggested_cost_component);
+                form.setFieldValue('reviewed', false);
+                setDirty(true);
+              }}>一键填入识别账期与分摊项</Button>
+            </Space>}
             {a.ocr_result?.error && <Paragraph type="danger">{a.ocr_result.error}</Paragraph>}
             {a.ocr_result?.proposal?.warnings?.length > 0 && <Paragraph type="warning">{a.ocr_result.proposal.warnings.join('；')}</Paragraph>}
           </div>)}
@@ -162,8 +183,9 @@ export default function SupplierBillsPage() {
             <Form.Item name="supplier_id" label="已有供应商"><Select allowClear style={{width: 210}} options={suppliers.map(s => ({value:s.id,label:s.name}))} onChange={id => {if(id) form.setFieldValue('supplier_name', suppliers.find(s => s.id === id)?.name);}}/></Form.Item>
             <Form.Item name="supplier_name" label="供应商名称" style={fieldStyle('supplier_name')}><Input style={{width: 210}}/></Form.Item>
             <Form.Item name="bill_no" label="供应商账单编号（有则填）" style={fieldStyle('bill_no')}><Input/></Form.Item>
-            <Form.Item name="expense_from" label="费用从哪月发生" style={fieldStyle('expense_from')}><Input type="month"/></Form.Item>
-            <Form.Item name="expense_to" label="费用到哪月" style={fieldStyle('expense_from')}><Input type="month"/></Form.Item>
+            <Form.Item name="expense_from" label="下单月份从哪月" style={fieldStyle('expense_from')}><Input type="month"/></Form.Item>
+            <Form.Item name="expense_to" label="下单月份到哪月" style={fieldStyle('expense_from')}><Input type="month"/></Form.Item>
+            <Form.Item name="cost_component" label="按月分摊配件子项"><Select style={{width: 280}} options={COST_COMPONENT_OPTIONS}/></Form.Item>
           </Space>
           <Form.Item name="period_basis" label="账期依据" style={fieldStyle('expense_from')}><Input placeholder="例如：供应商账单标注11月；或同事确认是11月用料"/></Form.Item>
           <Form.List name="lines">{(fields, {add, remove}) => <>

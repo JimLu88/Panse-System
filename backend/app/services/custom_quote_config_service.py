@@ -40,12 +40,48 @@ _SIZE_RULES = {
     "鞋柜": [1.2, 0.9], "衣帽架": [0, 0],
 }
 
-# 木材/配件单价 (元 per ㎡/米/付/个/组), 来自全定制算价表
+# 木材/配件单价 (元 per ㎡/米/付/个/组), 来自全定制算价表 + 《玻璃价格整理》表
+_GLASS_BASE_PRICES = {
+    "普通白色玻璃-5cm": 30, "普通白色玻璃-5mm": 30,
+    "普通白色玻璃-8cm": 60, "普通白色玻璃-8mm": 60,
+    "长虹玻璃-5cm": 55, "长虹玻璃-5mm": 55,
+    "超白长虹玻璃-5cm": 65, "超白长虹玻璃-5mm": 65,
+    "超白长虹玻璃-8cm": 160, "超白长虹玻璃-8mm": 160,
+    "玉砂玻璃-5cm": 45, "玉砂玻璃-5mm": 45,
+    "玉砂玻璃-8cm": 95, "玉砂玻璃-8mm": 95,
+    "油砂玻璃-5cm": 95, "油砂玻璃-5mm": 95,
+    "油砂玻璃-8cm": 120, "油砂玻璃-8mm": 120,
+    "茶色玻璃-5cm": 55, "茶色玻璃-5mm": 55,
+    "茶色玻璃-8cm": 105, "茶色玻璃-8mm": 105,
+    "灰色玻璃-5cm": 55, "灰色玻璃-5mm": 55,
+    "灰色玻璃-8cm": 105, "灰色玻璃-8mm": 105,
+    "水波纹玻璃-5cm": 95, "水波纹玻璃-5mm": 95,
+    "水波纹玻璃-8cm": 160, "水波纹玻璃-8mm": 160,
+    "石头纹玻璃-5cm": 95, "石头纹玻璃-5mm": 95,
+    "水晶玻璃-5cm": 95, "水晶玻璃-5mm": 95,
+    "镜子玻璃-5cm": 60, "镜子玻璃-5mm": 60,
+    "小灯芯玻璃-5cm": 95, "小灯芯玻璃-5mm": 95,
+    "小灯芯玻璃-8cm": 160, "小灯芯玻璃-8mm": 160,
+}
+
+_GLASS_PROCESS_PRICES = {
+    "玻璃磨边-通用": (2, "米"),
+    "玻璃车边-5cm": (5, "米"),
+    "玻璃车边-8cm": (16, "米"),
+    "玻璃打孔-通用": (2, "个"),
+    "玻璃缺口/开孔-起步": (5, "处"),
+    "钢化玻璃-5cm普通/小片": (6, "片"),
+    "钢化玻璃-5cm大片": (12, "片"),
+    "钢化玻璃-8cm普通/小片": (12, "片"),
+    "钢化玻璃-8cm大片": (25, "片"),
+}
+
 _PRICES = {
     "黑胡桃木-2.2cm": 500, "白橡木-2.2cm": 300, "樱桃木-2.2cm": 300, "白蜡木-2.2cm": 300,
     "红橡木-2.2cm": 240, "榉木-2.2cm": 280, "实木多层板1.8cm": 220, "海洋板1.8cm": 100, "樱桃木-2.8cm": 520,
     "12mm普通岩板": 200, "12mm洞石岩板": 400, "9mm洞石下挂岩板": 660, "洞石背板": 95,
     "超白玻璃": 250, "钢化玻璃": 250, "抽屉轨道": 22, "电力轨道": 368, "五金件": 100,
+    **_GLASS_BASE_PRICES,
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -76,6 +112,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # (防 1.5m 被判成床头柜: 床头柜大阈 0.5 × 1.6 = 0.8m 为上限)
     "size_sanity_factor": 1.6,
     "prices": _PRICES,
+    # 《玻璃价格整理》加工及钢化辅料参数（元）
+    "glass_edge_polish_per_m": 2.0,     # 玻璃磨边-通用 2元/米周长
+    "glass_bevel_5mm_per_m": 5.0,       # 玻璃车边-5cm 5元/米周长
+    "glass_bevel_8mm_per_m": 16.0,      # 玻璃车边-8cm 16元/米周长
+    "glass_hole_each": 2.0,             # 玻璃打孔-通用 2元/孔
+    "glass_notch_min": 5.0,             # 玻璃缺口/开孔-起步 5元/处
+    "glass_temper_5mm_small": 6.0,      # 钢化玻璃-5cm普通/小片 6元/片
+    "glass_temper_5mm_large": 12.0,     # 钢化玻璃-5cm大片 12元/片
+    "glass_temper_8mm_small": 12.0,     # 钢化玻璃-8cm普通/小片 12元/片
+    "glass_temper_8mm_large": 25.0,     # 钢化玻璃-8cm大片 25元/片
+    "glass_large_piece_area_m2": 0.50,  # 单片面积≥0.50㎡按大片计钢化费
 }
 
 
@@ -106,7 +153,11 @@ def seed_quote_materials(db: Session) -> dict:
 
     cfg = dict(DEFAULT_CONFIG)
     for mat, price in cfg["prices"].items():
+        if mat.endswith(("5mm", "8mm")):
+            continue
         _up(mat, price, "平方米", "QM")
+    for proc_name, (proc_price, proc_unit) in _GLASS_PROCESS_PRICES.items():
+        _up(proc_name, proc_price, proc_unit, "QG")
     for t, vals in cfg["labor"].items():
         for sz, p in zip(["小", "中", "大"], vals):
             _up(f"{t}-人工费-{sz}型", p, "个", "QL")
@@ -246,3 +297,96 @@ def lookup_freight(cfg: dict, product_type: str, length_m: float, db=None) -> fl
 
 def lookup_install(cfg: dict, product_type: str, length_m: float, db=None) -> float:
     return _by_size(cfg, "install", [50, 100, 150], product_type, length_m, "上门安装费-{size}型家具", db)
+
+
+def is_structured_glass_material(material: str | None) -> bool:
+    """是否为《玻璃价格整理》中的精确玻璃分项（带 5cm/8cm/5mm/8mm 厚度规格）。"""
+    m = (material or "").strip()
+    if not m or ("玻璃" not in m and "镜子" not in m):
+        return False
+    return m in _GLASS_BASE_PRICES or any(tag in m for tag in ("-5cm", "-8cm", "-5mm", "-8mm"))
+
+
+def compute_glass_piece_cost(
+    cfg: dict,
+    *,
+    material: str,
+    unit_price: float,
+    length_cm: float,
+    width_cm: float,
+    qty: float = 1.0,
+    bevel: bool = False,
+    holes: int = 0,
+    notches: int = 0,
+    tempered: bool = True,
+    db=None,
+) -> tuple[float, str, float]:
+    """按《玻璃价格整理》计算玻璃成本 = 原片面积费 + 四周磨边/车边 + 钢化费 + 打孔/缺口。
+
+    返回 (总材料及加工成本元, 可读公式说明, 总面积㎡)。镜子默认不计钢化费。
+    """
+    if length_cm <= 0 or width_cm <= 0 or unit_price <= 0:
+        return 0.0, "玻璃按㎡及周长计价但缺尺寸或单价→0", 0.0
+    q = max(0.0, float(qty or 1.0))
+    piece_area = (float(length_cm) / 100.0) * (float(width_cm) / 100.0)
+    total_area = piece_area * q
+    perimeter_m = 2.0 * (float(length_cm) + float(width_cm)) / 100.0
+    is_8mm = any(tag in (material or "") for tag in ("8cm", "8mm"))
+    is_mirror = "镜子" in (material or "")
+
+    base_cost = total_area * float(unit_price)
+    parts_txt = [f"原片{piece_area:.3f}㎡×{q:g}×{unit_price:g}={base_cost:.2f}"]
+    extra_cost = 0.0
+
+    # 磨边/车边（按周长米）
+    if bevel:
+        bevel_key = "玻璃车边-8cm" if is_8mm else "玻璃车边-5cm"
+        bevel_rate = _material_price(db, bevel_key)
+        if bevel_rate is None:
+            bevel_rate = float(cfg.get("glass_bevel_8mm_per_m" if is_8mm else "glass_bevel_5mm_per_m", 16.0 if is_8mm else 5.0))
+        c_edge = perimeter_m * q * bevel_rate
+        extra_cost += c_edge
+        parts_txt.append(f"车边{perimeter_m:.2f}m×{q:g}×{bevel_rate:g}={c_edge:.2f}")
+    else:
+        edge_rate = _material_price(db, "玻璃磨边-通用")
+        if edge_rate is None:
+            edge_rate = float(cfg.get("glass_edge_polish_per_m", 2.0))
+        c_edge = perimeter_m * q * edge_rate
+        extra_cost += c_edge
+        parts_txt.append(f"磨边{perimeter_m:.2f}m×{q:g}×{edge_rate:g}={c_edge:.2f}")
+
+    # 钢化费用（镜子除外）
+    if tempered and not is_mirror:
+        large_thr = float(cfg.get("glass_large_piece_area_m2", 0.50) or 0.50)
+        is_large = piece_area >= large_thr
+        if is_8mm:
+            t_name = "钢化玻璃-8cm大片" if is_large else "钢化玻璃-8cm普通/小片"
+            t_def = float(cfg.get("glass_temper_8mm_large" if is_large else "glass_temper_8mm_small", 25.0 if is_large else 12.0))
+        else:
+            t_name = "钢化玻璃-5cm大片" if is_large else "钢化玻璃-5cm普通/小片"
+            t_def = float(cfg.get("glass_temper_5mm_large" if is_large else "glass_temper_5mm_small", 12.0 if is_large else 6.0))
+        t_rate = _material_price(db, t_name)
+        if t_rate is None:
+            t_rate = t_def
+        c_temp = q * t_rate
+        extra_cost += c_temp
+        parts_txt.append(f"钢化({'大片' if is_large else '小片'}){q:g}×{t_rate:g}={c_temp:.2f}")
+
+    if int(holes or 0) > 0:
+        h_rate = _material_price(db, "玻璃打孔-通用")
+        if h_rate is None:
+            h_rate = float(cfg.get("glass_hole_each", 2.0))
+        c_hole = int(holes) * q * h_rate
+        extra_cost += c_hole
+        parts_txt.append(f"打孔{int(holes)}×{q:g}×{h_rate:g}={c_hole:.2f}")
+
+    if int(notches or 0) > 0:
+        n_rate = _material_price(db, "玻璃缺口/开孔-起步")
+        if n_rate is None:
+            n_rate = float(cfg.get("glass_notch_min", 5.0))
+        c_notch = int(notches) * q * n_rate
+        extra_cost += c_notch
+        parts_txt.append(f"缺口{int(notches)}×{q:g}×{n_rate:g}={c_notch:.2f}")
+
+    total = round(base_cost + extra_cost, 2)
+    return total, "+".join(parts_txt), total_area

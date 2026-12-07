@@ -49,6 +49,9 @@ PARAM_NUMERIC_FIELDS = (
     "小额片段阈值分",
     "片段成本占比百分数",
     "定制兜底起算分",
+    "榉木运费我方比例百分数",
+    "本批榉木运费原总额分",
+    "本批榉木运费我方合计分",
 )
 
 ORDER_RULE_TEXT_FIELDS = (
@@ -98,6 +101,17 @@ def load_rule_parameters(settings: dict[str, Any] | None = None) -> dict[str, in
             val = None
         return val if (val is not None and val > 0) else money_cents(default_yuan)
 
+    def pct_int(key: str, default_pct: int) -> int:
+        raw = str(s.get(key) or "").strip()
+        if raw:
+            try:
+                val = int(Decimal(raw).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+                if 0 <= val <= 100:
+                    return val
+            except Exception:
+                pass
+        return default_pct
+
     return {
         "样块单块木作分": pos_cents("fin_sample_wood_unit", "6"),
         "样块每单打包分": pos_cents("fin_sample_packing", "2"),
@@ -111,7 +125,26 @@ def load_rule_parameters(settings: dict[str, Any] | None = None) -> dict[str, in
         "小额片段阈值分": 50000,
         "片段成本占比百分数": 50,
         "定制兜底起算分": 150000,
+        "榉木运费我方比例百分数": pct_int("fin_beech_freight_our_pct", 30),
+        "本批榉木运费原总额分": 0,
+        "本批榉木运费我方合计分": 0,
     }
+
+
+BEECH_FACTORY_COUNTERPARTIES = frozenset({"**男", "*伟男", "程卫燕(**男)", "伟男(**男)", "简爱(**男)"})
+BEECH_FREIGHT_KEYWORDS = ("运费", "叉车", "搬运", "材料到货")
+
+
+def is_beech_wood_freight_flow(row: dict[str, Any]) -> bool:
+    """Identify factory beech-wood arrival/forklift freight flows subject to 30/70 split."""
+    cp = str(row.get("counterparty") or "").strip()
+    recon = str(row.get("reconciliation_type") or "").strip()
+    rmk = str(row.get("remark") or "").strip()
+    if not rmk or "榉木" not in rmk or "样块" in rmk:
+        return False
+    if not any(kw in rmk for kw in BEECH_FREIGHT_KEYWORDS):
+        return False
+    return recon == "factory_payment" or cp in BEECH_FACTORY_COUNTERPARTIES
 
 
 def _all_notes(order: dict[str, Any]) -> str:
@@ -423,6 +456,11 @@ def install_order_rule_inputs(calc) -> None:
 def install_order_rule_formulas(calc) -> None:
     """Install 100% transparent Feishu formulas on calculation_02 referencing foundation_19."""
     install_order_rule_inputs(calc)
+    calc.formula(
+        PARAM_TABLE,
+        "榉木运费工厂比例百分数",
+        f'100-{calc.ref(PARAM_TABLE, "榉木运费我方比例百分数")}',
+    )
     key = ORDER_CALC_TABLE
     r = lambda name: calc.ref(key, name)
     p_matches = [("批次", "批次"), ("参数集", "参数集")]
@@ -492,12 +530,16 @@ def install_order_rule_formulas(calc) -> None:
 def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     norm = snapshot.get("normalized") if isinstance(snapshot, dict) else {}
     norm = norm if isinstance(norm, dict) else {}
-    params = norm.get("order_rule_parameters") or load_rule_parameters()
+    params = dict(norm.get("order_rule_parameters") or load_rule_parameters())
+    beech_summary = norm.get("beech_freight_summary") or {}
+    params.setdefault("榉木运费我方比例百分数", 30)
+    params["本批榉木运费原总额分"] = int(beech_summary.get("total_cents") or 0)
+    params["本批榉木运费我方合计分"] = int(beech_summary.get("our_cents") or 0)
     param_row = {
         **calc.base_row({"id": "rule-params", "order_no": "计价规则参数字典", "category": "计价参数"}),
         "参数集": "default",
         "规则版本": RULE_VERSION,
-        **{k: int(params[k]) for k in PARAM_NUMERIC_FIELDS},
+        **{k: int(params.get(k, 0)) for k in PARAM_NUMERIC_FIELDS},
     }
 
     ledger_by_order = {
@@ -602,7 +644,14 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
             "规则核算商品分": final_val,
         }
 
-    calc._unified_order_rule_expected = {ORDER_CALC_TABLE: expected_orders}
+    calc._unified_order_rule_expected = {
+        PARAM_TABLE: {
+            param_row["记录编号"]: {
+                "榉木运费工厂比例百分数": 100 - int(params["榉木运费我方比例百分数"]),
+            }
+        },
+        ORDER_CALC_TABLE: expected_orders,
+    }
     return {PARAM_TABLE: [param_row], ORDER_CALC_TABLE: order_additions}
 
 

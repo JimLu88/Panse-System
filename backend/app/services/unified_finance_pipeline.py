@@ -97,6 +97,7 @@ IMPLEMENTATION_FILES = (
     "unified_finance_calculation_center.py", "unified_finance_classification.py", "unified_finance_cost_tables.py",
     "unified_finance_historical_expenses.py", "unified_finance_platform_extras.py",
     "unified_finance_purchase_evidence.py", "unified_finance_purchase_formulas.py",
+    "unified_finance_monthly_bills.py",
     "purchase_cost_link_service.py", "order_financials.py", "accessory_checklist_service.py",
     "unified_finance_settlement_evidence.py", "order_cost_service.py",
     "unified_finance_engine.py", "unified_finance_source.py", "unified_finance_pricing.py",
@@ -140,7 +141,7 @@ def financial_freshness_identity(snapshot: dict) -> dict:
         ("normalized", "year", "scope", "months", "as_of", "fixed_cost_rules", "formula_version",
          "note_revision", "financial_source_version", "implementation_hash")}
     identity.update({key:snapshot.get(key) for key in
-                     ('inventory_policy','inventory_evidence','inventory_previous','account_control_evidence')})
+                     ('inventory_policy','inventory_evidence','inventory_previous','account_control_evidence','supplier_monthly_bill_evidence')})
     if "tables" in snapshot:
         from app.services.unified_finance_hash import financial_tables
         identity["financial_tables"] = financial_tables({key: snapshot["tables"].get(key) for key in SOURCE_TABLES})

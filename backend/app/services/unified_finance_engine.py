@@ -965,7 +965,11 @@ def calculate(snapshot: dict) -> dict:
             snapshot.get("inventory_evidence"))
         calculation_snapshot["normalized"] = coverage["normalized"]
     from app.services.unified_finance_purchase_evidence import apply_purchase_evidence
+    from app.services.unified_finance_monthly_bills import apply_monthly_supplier_bills
     purchase_rows = apply_purchase_evidence(calculation_snapshot)
+    monthly_bill_rows = apply_monthly_supplier_bills(calculation_snapshot)
+    if monthly_bill_rows:
+        purchase_rows = list(purchase_rows) + monthly_bill_rows
     result = _Calculation(calculation_snapshot).run()
     # A captured, empty source is different from an older snapshot without
     # the purchase integration. Keep the empty dataset in the batch manifest.

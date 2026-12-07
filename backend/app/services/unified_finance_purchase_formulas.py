@@ -7,7 +7,8 @@ COMPONENT_LABELS = {'rock_slab':'岩板', 'drawer_rail':'抽屉轨道', 'led_str
     'glass':'玻璃', 'electric_rail':'电力轨道', 'iron_pin':'铁销', 'connector':'连接片',
     'mini_handle':'mini把手', 'stainless_trim':'不锈钢装饰条', 'leg':'柜腿',
     'soft_pack':'软包', 'bed_board':'床铺板', 'back_panel':'背板',
-    'aluminum_rail':'铝合金轨道', 'finished_goods':'外购成品'}
+    'aluminum_rail':'铝合金轨道', 'finished_goods':'外购成品',
+    'rail_led':'轨道灯带配件', 'hardware':'五金配件'}
 KNOWN_FLAGS = {TABLE: {name: '分摊输入已知' for name in OUTPUTS}}
 KNOWN_FLAGS[TABLE].update({'原票金额':'分摊输入已知','本单分摊':'分摊输入已知','替换预估':'预估替换已知'})
 

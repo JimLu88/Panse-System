@@ -1,0 +1,681 @@
+"""Proportional order-month allocation for monthly/multi-month accessory supplier bills.
+
+Rules enforced:
+1. Order-month scoping: covered orders are selected strictly by ``order_date`` month
+   (``order['month']``), matching how P&L attributes order revenue and costs.
+2. Cross-year exclusion: for report ``year`` (e.g. 2026), any prior-year months in the
+   bill period (such as full-year 2025 or ``2025-12`` inside ``12-2月``) are excluded
+   from 2026 order costs and P&L, and cleared as prior-year settlement on cash outflow.
+3. Proportional subcomponent replacement: the in-year bill amount is split across all
+   eligible covered orders in exact proportion to each order's unsettled original
+   subcomponent estimate (largest-remainder integer-cent conservation via
+   ``allocation_operands``), feeding ``calculation_11 -> foundation_13 -> calculation_01 -> calculation_02``
+   without erasing other unsettled accessory subcomponents on the same order.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from copy import deepcopy
+import re
+from typing import Any
+
+from app.services.unified_finance_order_rules import half_up_cents
+from app.services.unified_finance_pricing import money_cents, positive_quantity
+from app.services.unified_finance_purchase_evidence import allocation_operands
+
+# Disjoint pricing_sku_costs field groups for proportional order allocation
+SUBCOMPONENT_PRICING_FIELDS: dict[str, tuple[str, ...]] = {
+    "glass": ("glass",),
+    "electric_rail": ("electric_rail",),
+    "rock_slab": ("rock_slab",),
+    "hardware": (
+        "drawer_rail",
+        "led_strip",
+        "iron_pin",
+        "connector",
+        "plastic_rail",
+        "mini_handle",
+        "embedded_sleeve",
+        "cable_mgmt",
+    ),
+    # Combined rail + LED + small hardware bill (e.g. 12-2月轨道灯带配件采购)
+    "rail_led": (
+        "electric_rail",
+        "drawer_rail",
+        "led_strip",
+        "aluminum_rail",
+        "plastic_rail",
+        "iron_pin",
+        "connector",
+        "embedded_sleeve",
+    ),
+}
+
+
+def expand_months(start_month: str, end_month: str) -> list[str]:
+    if not re.fullmatch(r"20\d{2}-(0[1-9]|1[0-2])", str(start_month or "")):
+        return []
+    if not re.fullmatch(r"20\d{2}-(0[1-9]|1[0-2])", str(end_month or "")):
+        return []
+    if start_month > end_month:
+        return []
+    y, m = map(int, start_month.split("-"))
+    out: list[str] = []
+    while f"{y:04d}-{m:02d}" <= end_month:
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def parse_explicit_monthly_bill_label(
+    text: str,
+    *,
+    reference_year: int = 2026,
+) -> tuple[str, str, str] | None:
+    """Parse explicit period supplier bill labels from historical part_purchases / alipay_flows.
+
+    Excludes deposits ('定金'/'预付'), daily single-date purchases ('1月16日'), and non-parts items.
+    Returns ``(expense_from, expense_to, cost_component)`` or ``None``.
+    """
+    clean = str(text or "").split("\n")[0].strip()
+    if not clean:
+        return None
+    if any(skip in clean for skip in ("定金", "预付", "押金", "退", "维修", "顺丰", "打包", "房租", "工资", "货款结算")):
+        return None
+    if re.search(r"\d{1,2}\s*月\s*\d{1,2}\s*[日号]", clean):
+        return None
+
+    comp = ""
+    if "玻璃" in clean:
+        comp = "glass"
+    elif "电力轨道" in clean:
+        comp = "electric_rail"
+    elif ("轨道" in clean or "滑轨" in clean) and "灯带" in clean:
+        comp = "rail_led"
+    elif "五金" in clean:
+        comp = "hardware"
+    elif "岩板" in clean and ("月" in clean or "年" in clean):
+        comp = "rock_slab"
+    if not comp:
+        return None
+
+    # 1. Explicit full-year label e.g. "2025年玻璃费用-挚乐"
+    m_yr = re.search(r"(?<!\d)(202\d)\s*年(?!\s*\d{1,2}\s*月)", clean)
+    if m_yr and not re.search(r"(?<!\d)(1[0-2]|0?[1-9])\s*[-~～至到]\s*(1[0-2]|0?[1-9])\s*月", clean):
+        yr = int(m_yr.group(1))
+        return f"{yr:04d}-01", f"{yr:04d}-12", comp
+
+    # 2. Explicit multi-month range e.g. "3-6月玻璃费用", "12-2月", "3-5月五金灯带采购费", "6-8月五金"
+    m_rng = re.search(
+        r"(?:(202\d)\s*年\s*)?(?<!\d)(1[0-2]|0?[1-9])\s*(?:月)?\s*[-~～至到]\s*(1[0-2]|0?[1-9])\s*月",
+        clean,
+    )
+    if m_rng:
+        y_base = int(m_rng.group(1)) if m_rng.group(1) else reference_year
+        m1, m2 = int(m_rng.group(2)), int(m_rng.group(3))
+        if m1 > m2:
+            y1, y2 = (y_base - 1, y_base) if not m_rng.group(1) else (y_base, y_base + 1)
+        else:
+            y1 = y2 = y_base
+        return f"{y1:04d}-{m1:02d}", f"{y2:04d}-{m2:02d}", comp
+
+    return None
+
+
+def _list_of_dicts(container: Any, key: str) -> list[dict[str, Any]]:
+    if not isinstance(container, dict):
+        return []
+    val = container.get(key)
+    if not isinstance(val, list) or any(not isinstance(x, dict) for x in val):
+        return []
+    return val
+
+
+def _collect_monthly_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    tables = snapshot.get("tables")
+    norm = snapshot.get("normalized")
+    if not isinstance(norm, dict) or (tables is not None and not isinstance(tables, dict)):
+        return []
+    tables = tables or {}
+    # If core normalized lists are malformed (fuzz/validation tests), defer to engine validator
+    for req_key in ("orders", "components", "cash_events", "payments", "allocations", "budgets"):
+        raw_seq = norm.get(req_key, [])
+        if not isinstance(raw_seq, list) or any(not isinstance(x, dict) for x in raw_seq):
+            return []
+    year = int(snapshot.get("year") or int(str(snapshot.get("as_of") or "2026")[:4]))
+    as_of = str(snapshot.get("as_of") or f"{year}-12-31")
+
+    cash_by_id = {e["id"]: e for e in _list_of_dicts(norm, "cash_events") if "id" in e}
+    flows_by_id = {r["id"]: r for r in _list_of_dicts(tables, "alipay_flows") if r.get("id") is not None}
+    linked_purchase_ids = {
+        r.get("purchase_id")
+        for r in _list_of_dicts(tables, "purchase_cost_links")
+        if r.get("active") is True
+    }
+    budget_cash_ids = {
+        cid
+        for b in _list_of_dicts(norm, "budgets")
+        for cid in (b.get("fund_cash_event_ids") or [])
+    }
+
+    # Cash events already allocated by earlier single-order / service / salary steps
+    payments_map = {p["id"]: p for p in _list_of_dicts(norm, "payments") if "id" in p}
+    already_allocated_cash: dict[str, int] = defaultdict(int)
+    for alloc in _list_of_dicts(norm, "allocations"):
+        p = payments_map.get(alloc.get("payment_id"), {})
+        cid = p.get("cash_event_id")
+        if cid:
+            already_allocated_cash[cid] += int(alloc.get("amount_cents") or 0)
+    # Management reserves created from generic pending_review/other flows can be superseded
+    reserve_by_cash: dict[str, int] = defaultdict(int)
+    for comp in _list_of_dicts(norm, "components"):
+        sb = comp.get("source_basis") or {}
+        if isinstance(sb, dict) and sb.get("management_reserve") and sb.get("payment_cash_id"):
+            reserve_by_cash[sb["payment_cash_id"]] += int(comp.get("estimate_cents") or 0)
+
+    claimed_cash_ids: set[str] = set()
+    bills: list[dict[str, Any]] = []
+
+    # 1. Completed supplier_bill_intakes archives (authoritative AI/human-verified intake)
+    for item in snapshot.get("supplier_monthly_bill_evidence") or []:
+        comp = str(item.get("cost_component") or "").strip()
+        if comp not in SUBCOMPONENT_PRICING_FIELDS:
+            continue
+        exp_from = str(item.get("expense_from") or "").strip()
+        exp_to = str(item.get("expense_to") or "").strip()
+        months = expand_months(exp_from, exp_to)
+        total_cents = money_cents(item.get("total_amount"))
+        if not months or total_cents is None or total_cents <= 0:
+            continue
+        pay_list = []
+        valid = True
+        for p in item.get("payments") or []:
+            eid = f"alipay:{p.get('flow_id')}"
+            ev = cash_by_id.get(eid)
+            amt = money_cents(p.get("amount"))
+            if not ev or ev["amount_cents"] >= 0 or ev.get("kind") == "internal_transfer" or eid in budget_cash_ids:
+                valid = False
+                break
+            if amt is None or amt <= 0:
+                valid = False
+                break
+            non_reserve_used = already_allocated_cash[eid] - reserve_by_cash[eid]
+            if non_reserve_used + amt > -ev["amount_cents"]:
+                valid = False
+                break
+            pay_list.append({"cash_event_id": eid, "amount_cents": amt})
+        if not valid:
+            continue
+        for p in pay_list:
+            claimed_cash_ids.add(p["cash_event_id"])
+        bills.append({
+            "bill_key": f"intake-{item['bill_id']}",
+            "purchase_no": item.get("bill_no") or f"INTAKE-{str(item['bill_id'])[:8]}",
+            "label": f"{item.get('supplier_name') or ''} {exp_from}~{exp_to}",
+            "expense_from": exp_from,
+            "expense_to": exp_to,
+            "all_months": months,
+            "subcomponent": comp,
+            "total_cents": total_cents,
+            "payments": pay_list,
+            "source_ref": f"supplier_bill_intakes:{item['bill_id']}",
+        })
+
+    # Helper to find the unique dated cash_event for a historical part_purchase
+    flows_by_no: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for ev in norm.get("cash_events", []):
+        if ev.get("transaction_no"):
+            flows_by_no[str(ev["transaction_no"])].append(ev)
+
+    def match_cash_for_purchase(pp: dict[str, Any], amount_cents: int) -> dict[str, Any] | None:
+        fno = str(pp.get("alipay_flow_no") or "").strip()
+        if fno:
+            exact = [
+                e for e in flows_by_no.get(fno, [])
+                if e["amount_cents"] == -amount_cents
+                and e.get("kind") != "internal_transfer"
+                and e["id"] not in budget_cash_ids
+                and e["id"] not in claimed_cash_ids
+            ]
+            if len(exact) == 1:
+                return exact[0]
+        # Fallback for 9c-爱群号 dual-import rows where undated copy held 20260... flow_no
+        # while dated original in cash_events has identical counterparty, exact remark & amount
+        sup = str(pp.get("supplier") or "").strip()
+        mat = str(pp.get("material_name") or "").strip()
+        if not sup or not mat:
+            return None
+        by_identity = []
+        for fid, raw_flow in flows_by_id.items():
+            eid = f"alipay:{fid}"
+            ev = cash_by_id.get(eid)
+            if not ev or eid in claimed_cash_ids or eid in budget_cash_ids or ev.get("kind") == "internal_transfer":
+                continue
+            if ev["amount_cents"] != -amount_cents:
+                continue
+            if str(raw_flow.get("counterparty") or "").strip() == sup and str(raw_flow.get("remark") or "").strip() == mat:
+                by_identity.append(ev)
+        return by_identity[0] if len(by_identity) == 1 else None
+
+    # 2. Explicit monthly/period bills in part_purchases (unlinked to single order)
+    for pp in tables.get("part_purchases", []):
+        pid = pp.get("id")
+        if pid in linked_purchase_ids or pp.get("related_order_no"):
+            continue
+        if str(pp.get("payment_status") or "").strip() not in {"paid", "已付款", "已付"}:
+            continue
+        p_day = str(pp.get("purchase_date") or "")[:10]
+        if p_day and p_day > as_of:
+            continue
+        amt = money_cents(pp.get("amount"))
+        if amt is None or amt <= 0:
+            continue
+        parsed = parse_explicit_monthly_bill_label(
+            f"{pp.get('material_name') or ''} {pp.get('remark') or ''}",
+            reference_year=year,
+        )
+        if not parsed:
+            continue
+        exp_from, exp_to, comp = parsed
+        months = expand_months(exp_from, exp_to)
+        if not months:
+            continue
+        ev = match_cash_for_purchase(pp, amt)
+        if not ev:
+            continue
+        eid = ev["id"]
+        non_reserve_used = already_allocated_cash[eid] - reserve_by_cash[eid]
+        if non_reserve_used > 0:
+            continue
+        claimed_cash_ids.add(eid)
+        bills.append({
+            "bill_key": f"pp-{pid}",
+            "purchase_no": str(pp.get("purchase_no") or f"PP-{pid}"),
+            "label": str(pp.get("material_name") or ""),
+            "expense_from": exp_from,
+            "expense_to": exp_to,
+            "all_months": months,
+            "subcomponent": comp,
+            "total_cents": amt,
+            "payments": [{"cash_event_id": eid, "amount_cents": amt}],
+            "source_ref": f"part_purchases:{pid}",
+        })
+
+    # 3. Explicit multi-month supplier bills in alipay_flows not yet duplicated in part_purchases
+    active_orders = {str(o.get("id")) for o in norm.get("orders", [])}
+    for fid, raw_flow in sorted(flows_by_id.items()):
+        eid = f"alipay:{fid}"
+        ev = cash_by_id.get(eid)
+        if not ev or eid in claimed_cash_ids or eid in budget_cash_ids or ev.get("kind") == "internal_transfer":
+            continue
+        if ev["amount_cents"] >= 0:
+            continue
+        rel = str(raw_flow.get("related_order_no") or "").strip()
+        plat = str(raw_flow.get("platform_order_no") or "").strip()
+        if rel in active_orders or plat in active_orders:
+            continue
+        rmk = str(raw_flow.get("remark") or "").strip()
+        parsed = parse_explicit_monthly_bill_label(rmk, reference_year=year)
+        if not parsed:
+            continue
+        exp_from, exp_to, comp = parsed
+        months = expand_months(exp_from, exp_to)
+        if not months:
+            continue
+        amt = -ev["amount_cents"]
+        non_reserve_used = already_allocated_cash[eid] - reserve_by_cash[eid]
+        if non_reserve_used > 0:
+            continue
+        claimed_cash_ids.add(eid)
+        bills.append({
+            "bill_key": f"flow-{fid}",
+            "purchase_no": f"FLOW-{fid}",
+            "label": rmk.split("\n")[0][:80],
+            "expense_from": exp_from,
+            "expense_to": exp_to,
+            "all_months": months,
+            "subcomponent": comp,
+            "total_cents": amt,
+            "payments": [{"cash_event_id": eid, "amount_cents": amt}],
+            "source_ref": f"alipay_flows:{fid}",
+        })
+
+    return bills
+
+
+def _release_generic_reserve(norm: dict[str, Any], cash_event_id: str, amount_cents: int) -> None:
+    """Release generic management_reserve component on cash_event_id when superseded by verified bill."""
+    left = amount_cents
+    for existing in list(norm.get("components", [])):
+        sb = existing.get("source_basis") or {}
+        if not sb.get("management_reserve") or sb.get("payment_cash_id") != cash_event_id or left <= 0:
+            continue
+        prev = int(existing.get("estimate_cents") or 0)
+        moved = min(prev, left)
+        left -= moved
+        remain = prev - moved
+        existing["estimate_cents"] = existing["conservative_cents"] = remain
+        for alloc in norm.get("allocations", []):
+            if alloc.get("component_id") == existing["id"]:
+                alloc["amount_cents"] = max(0, int(alloc["amount_cents"]) - moved)
+        norm["allocations"] = [a for a in norm.get("allocations", []) if int(a.get("amount_cents") or 0) > 0]
+        for gap in norm.get("gaps", []):
+            if gap.get("component_id") == existing["id"]:
+                gap["reserve_cents"] = remain
+        if remain == 0:
+            norm["components"].remove(existing)
+            norm["gaps"] = [g for g in norm.get("gaps", []) if g.get("component_id") != existing["id"]]
+
+
+def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """Apply proportional order-month allocation for monthly accessory bills."""
+    norm = snapshot.get("normalized")
+    tables = snapshot.get("tables") or {}
+    if not isinstance(norm, dict):
+        return []
+
+    bills = _collect_monthly_bills(snapshot)
+    if not bills:
+        return []
+
+    year = int(snapshot.get("year") or int(str(snapshot.get("as_of") or "2026")[:4]))
+    year_prefix = f"{year:04d}-"
+
+    psc_by_sku = {
+        str(r["sku_code"]): r
+        for r in tables.get("pricing_sku_costs", [])
+        if r.get("sku_code")
+    }
+    if not psc_by_sku:
+        # Without SKU subcomponent estimates, only prior-year exclusion can be deterministically cleared
+        psc_by_sku = {}
+
+    raw_orders_by_no = {str(r.get("order_no")): r for r in tables.get("orders", []) if r.get("order_no")}
+    details_by_order: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for d in tables.get("order_details", []):
+        if d.get("source") == "import" and not d.get("bom_material_code") and d.get("order_no"):
+            details_by_order[str(d["order_no"])].append(d)
+
+    norm_orders_by_id = {str(o["id"]): o for o in norm.get("orders", [])}
+    rule_by_order = {
+        str(r["order_id"]): r
+        for r in norm.get("order_rule_rows", [])
+        if isinstance(r, dict) and r.get("order_id")
+    }
+    components_by_id = {c["id"]: c for c in norm.get("components", [])}
+    cash_by_id = {e["id"]: e for e in norm.get("cash_events", [])}
+    payments_by_id = {p["id"]: p for p in norm.get("payments", [])}
+
+    # Track already-settled pricing fields per order (from single-order purchase_cost_links)
+    covered_fields_by_order: dict[str, set[str]] = defaultdict(set)
+    for cid, comp in components_by_id.items():
+        if not cid.startswith("order:") or not cid.endswith(":parts"):
+            continue
+        oid = cid.split(":")[1]
+        for act in comp.get("actuals") or []:
+            ev = act.get("evidence") or {}
+            orig = ev.get("original") or {}
+            sub = str(orig.get("component") or "").strip()
+            if sub:
+                covered_fields_by_order[oid].add(sub)
+
+    def unsettled_subcomponent_estimate(oid: str, fields: tuple[str, ...]) -> tuple[int, list[str]]:
+        rr = rule_by_order.get(oid)
+        if rr is not None:
+            if rr.get("effective_mode") != "常规五分项" or not rr.get("operands", {}).get("五分项预估齐全"):
+                return 0, []
+        comp = components_by_id.get(f"order:{oid}:parts")
+        if not comp:
+            return 0, []
+        est_cap = int(comp.get("estimate_cents") or 0)
+        if est_cap <= 0:
+            return 0, []
+        # Skip orders where whole parts actual was already manually confirmed
+        if comp.get("actuals") and not all(
+            (a.get("evidence") or {}).get("source") in {"verified_purchase_cost_link", "verified_monthly_supplier_bill"}
+            for a in comp["actuals"]
+        ):
+            return 0, []
+        already_used_span = sum(int(a.get("quantity") or 0) for a in (comp.get("actuals") or []))
+        avail_span = est_cap - already_used_span
+        if avail_span <= 0:
+            return 0, []
+
+        active_fields = [f for f in fields if f not in covered_fields_by_order[oid]]
+        if not active_fields:
+            return 0, []
+
+        raw_o = raw_orders_by_no.get(oid) or {}
+        sku = str(raw_o.get("sku_code") or "").strip()
+        qty = positive_quantity(raw_o.get("qty")) or 1
+        sub_cents = 0
+        used_f: list[str] = []
+        if sku and sku in psc_by_sku:
+            psc = psc_by_sku[sku]
+            for f in active_fields:
+                v = (money_cents(psc.get(f)) or 0) * qty
+                if v > 0:
+                    sub_cents += v
+                    used_f.append(f)
+        else:
+            for ch in details_by_order.get(oid, []):
+                csku = str(ch.get("sku_code") or "").strip()
+                cqty = positive_quantity(ch.get("qty")) or 1
+                if csku and csku in psc_by_sku:
+                    psc = psc_by_sku[csku]
+                    for f in active_fields:
+                        v = (money_cents(psc.get(f)) or 0) * cqty
+                        if v > 0:
+                            sub_cents += v
+                            if f not in used_f:
+                                used_f.append(f)
+        if sub_cents <= 0:
+            return 0, []
+        return min(sub_cents, avail_span), used_f
+
+    allocation_rows: list[dict[str, Any]] = []
+    accounted_by_cash: dict[str, int] = defaultdict(int)
+
+    for bill in bills:
+        all_months = bill["all_months"]
+        months_in_year = [m for m in all_months if m.startswith(year_prefix) and m <= str(snapshot.get("as_of") or "")[:7]]
+        prior_months = [m for m in all_months if m < f"{year:04d}-01"]
+        total_cents = int(bill["total_cents"])
+
+        if not months_in_year and prior_months:
+            # 100% prior-year bill (e.g. 2025年玻璃费用-挚乐): 0 cents enter 2026 P&L!
+            for p in bill["payments"]:
+                eid = p["cash_event_id"]
+                amt = int(p["amount_cents"])
+                ev = cash_by_id[eid]
+                if ev.get("source_category") in {None, "", "customer_payment", "pending_review", "other"}:
+                    ev["source_category"] = "parts"
+                _release_generic_reserve(norm, eid, amt)
+                norm.setdefault("period_expense_candidates", []).append({
+                    "id": f"prior-year-bill:{bill['bill_key']}:{eid}",
+                    "month": ev["date"][:7],
+                    "category": f"{prior_months[0][:4]}年历史账期配件结算",
+                    "amount_cents": amt,
+                    "cash_event_id": eid,
+                    "source_id": bill["source_ref"],
+                    "deduplication_confirmed": True,
+                    "order_allocation_confirmed": True,
+                    "treatment": f"属{bill['expense_from']}~{bill['expense_to']}历史账期费用，不计入{year}年损益",
+                })
+                accounted_by_cash[eid] += amt
+            norm.setdefault("manual_decisions", []).append({
+                "source_id": bill["source_ref"],
+                "decision": "prior_year_supplier_bill_excluded_from_report_year",
+                "bill_period": f"{bill['expense_from']}~{bill['expense_to']}",
+                "excluded_cents": total_cents,
+                "report_year": year,
+            })
+            continue
+
+        if not months_in_year:
+            continue
+
+        # Cross-year split (e.g. 12-2月 -> exclude 2025-12, keep 2026-01 & 2026-02)
+        active_bill_months = prior_months + months_in_year
+        in_year_cents = (
+            total_cents
+            if len(months_in_year) == len(active_bill_months)
+            else half_up_cents(total_cents * len(months_in_year), len(active_bill_months))
+        )
+        excluded_prior_cents = total_cents - in_year_cents
+
+        fields = SUBCOMPONENT_PRICING_FIELDS[bill["subcomponent"]]
+        order_estimates: dict[str, int] = {}
+        order_fields_used: dict[str, list[str]] = {}
+        month_set = set(months_in_year)
+        for oid, ord_row in sorted(norm_orders_by_id.items()):
+            if ord_row.get("month") not in month_set:
+                continue
+            est_val, used_f = unsettled_subcomponent_estimate(oid, fields)
+            if est_val > 0:
+                order_estimates[oid] = est_val
+                order_fields_used[oid] = used_f
+
+        if not order_estimates or in_year_cents <= 0:
+            continue
+
+        total_est_cents = sum(order_estimates.values())
+        ops = allocation_operands(in_year_cents, order_estimates)
+        purchase_group_id = f"monthly-bill:{bill['bill_key']}"
+
+        # Apply cent-conserving allocations to each covered order's parts component
+        applied_targets: list[tuple[str, int]] = []
+        for oid in sorted(order_estimates):
+            op = ops[oid]
+            e_i = order_estimates[oid]
+            a_i = op["allocated_cents"]
+            link_key = f"monthly:{bill['bill_key']}:{oid}"
+            comp = components_by_id[f"order:{oid}:parts"]
+            est_total = int(comp["estimate_cents"])
+            if int(comp.get("quantity") or 1) == 1 and not comp.get("actuals"):
+                comp["quantity"] = max(1, est_total)
+                comp.setdefault("source_basis", {})["coverage_unit"] = "原预估金额分；不是产品件数"
+            cursor = max((int(a["start"]) + int(a["quantity"]) for a in (comp.get("actuals") or [])), default=0)
+
+            row_id = f"purchase-allocation:{link_key}"
+            comp.setdefault("actuals", []).append({
+                "id": f"purchase-cost:{link_key}",
+                "start": cursor,
+                "quantity": e_i,
+                "amount_cents": a_i,
+                "final": True,
+                "evidence": {
+                    "source": "verified_monthly_supplier_bill",
+                    "link_key": link_key,
+                    "bill_source": bill["source_ref"],
+                    "bill_period": f"{bill['expense_from']}~{bill['expense_to']}",
+                    "in_year_months": months_in_year,
+                    "formula_id": row_id,
+                    "original": {"component": bill["subcomponent"]},
+                },
+            })
+            covered_fields_by_order[oid].update(order_fields_used[oid])
+            applied_targets.append((comp["id"], a_i))
+
+            allocation_rows.append({
+                "id": row_id,
+                "link_key": link_key,
+                "purchase_id": purchase_group_id,
+                "purchase_no": f"{bill['purchase_no']}（{bill['expense_from']}~{bill['expense_to']}）",
+                "order_id": oid,
+                "month": norm_orders_by_id[oid]["month"],
+                "category": "parts",
+                "component_id": comp["id"],
+                "applied_component_id": comp["id"],
+                "subcomponent": bill["subcomponent"],
+                "quantity": f"{e_i / 100:.2f}",
+                "purchase_quantity": f"{total_est_cents / 100:.2f}",
+                "replaced_estimate_cents": e_i,
+                "original_estimate_cents": est_total,
+                "status": "applied",
+                "reason": None,
+                **op,
+            })
+
+        # Reconcile payments: prior-year share cleared first, remaining paid amount allocated to orders
+        prior_left = excluded_prior_cents
+        target_idx = 0
+        target_rem = applied_targets[0][1] if applied_targets else 0
+
+        for p in bill["payments"]:
+            eid = p["cash_event_id"]
+            flow_left = int(p["amount_cents"])
+            ev = cash_by_id[eid]
+            if ev.get("source_category") in {None, "", "customer_payment", "pending_review", "other"}:
+                ev["source_category"] = "parts"
+            _release_generic_reserve(norm, eid, flow_left)
+
+            if prior_left > 0 and flow_left > 0:
+                clr = min(prior_left, flow_left)
+                prior_left -= clr
+                flow_left -= clr
+                accounted_by_cash[eid] += clr
+                norm.setdefault("period_expense_candidates", []).append({
+                    "id": f"cross-year-excluded:{bill['bill_key']}:{eid}",
+                    "month": ev["date"][:7],
+                    "category": f"跨年账单{prior_months[0][:4]}年部分剔除",
+                    "amount_cents": clr,
+                    "cash_event_id": eid,
+                    "source_id": bill["source_ref"],
+                    "deduplication_confirmed": True,
+                    "order_allocation_confirmed": True,
+                    "treatment": f"跨年账单({bill['expense_from']}~{bill['expense_to']})剔除{','.join(prior_months)}部分，不计入{year}年损益",
+                })
+
+            pid = f"payment:{eid}"
+            if flow_left > 0 and pid not in payments_by_id:
+                pay_obj = {"id": pid, "cash_event_id": eid, "refund_cash_event_ids": []}
+                norm.setdefault("payments", []).append(pay_obj)
+                payments_by_id[pid] = pay_obj
+
+            seq = 0
+            while flow_left > 0 and target_idx < len(applied_targets):
+                if target_rem == 0:
+                    target_idx += 1
+                    if target_idx < len(applied_targets):
+                        target_rem = applied_targets[target_idx][1]
+                    continue
+                comp_id, _ = applied_targets[target_idx]
+                take = min(flow_left, target_rem)
+                flow_left -= take
+                target_rem -= take
+                accounted_by_cash[eid] += take
+                seq += 1
+                norm.setdefault("allocations", []).append({
+                    "id": f"allocation:monthly:{bill['bill_key']}:{eid}:{seq}",
+                    "payment_id": pid,
+                    "component_id": comp_id,
+                    "amount_cents": take,
+                })
+                if target_rem == 0:
+                    target_idx += 1
+                    if target_idx < len(applied_targets):
+                        target_rem = applied_targets[target_idx][1]
+
+    # Reduce or remove prior unconfirmed overlap candidates on those cash events
+    if accounted_by_cash:
+        kept_candidates = []
+        for cand in norm.get("period_expense_candidates", []):
+            eid = cand.get("cash_event_id")
+            if not cand.get("deduplication_confirmed") and eid in accounted_by_cash and cand.get("amount_cents") is not None:
+                rem = max(0, int(cand["amount_cents"]) - accounted_by_cash[eid])
+                if rem == 0:
+                    continue
+                cand = {**deepcopy(cand), "amount_cents": rem}
+            kept_candidates.append(cand)
+        norm["period_expense_candidates"] = kept_candidates
+
+        fully_covered_cash = {
+            eid for eid, amt in accounted_by_cash.items()
+            if eid in cash_by_id and amt == -int(cash_by_id[eid]["amount_cents"])
+        }
+        if fully_covered_cash:
+            drop_gap_ids = {f"expense_allocation_required:{eid}" for eid in fully_covered_cash}
+            norm["gaps"] = [g for g in norm.get("gaps", []) if g.get("id") not in drop_gap_ids]
+
+    return allocation_rows

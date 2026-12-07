@@ -56,7 +56,9 @@ SETTING_KEYS = {
     "fin_fixed_cost_items", "fin_outsourcing_monthly", "fin_platform_activity_rate",
     "fin_platform_activity_since", "fin_platform_activity_until",
     "fin_platform_handling_rate", "fin_tax_rate", "fin_custom_cost_v2",
-    "refill_freight_default",
+    "refill_freight_default", "fin_beech_freight_our_pct",
+    "fin_sample_wood_unit", "fin_sample_packing", "fin_sample_freight",
+    "fin_sample_paid_divisor", "fin_sample_max_paid",
 }
 PRIVATE_FIELDS = {
     "account_no", "customer_name", "customer_phone", "customer_address",
@@ -187,8 +189,12 @@ def snapshot_from_session(db) -> dict:
         if tables.get('wanshifu_orders'):
             from app.services.unified_finance_settlement_evidence import snapshot_installation_reviews
             installation_evidence = snapshot_installation_reviews(db, tables)
+        supplier_monthly_bills = []
+        if 'supplier_bill_intakes' in available:
+            from app.services.supplier_bill_intake import snapshot_completed_monthly_bills
+            supplier_monthly_bills = _jsonable(snapshot_completed_monthly_bills(db))
     observed = datetime.now(timezone.utc)
-    return {"observed_at": observed.isoformat(),
+    out_raw = {"observed_at": observed.isoformat(),
             "as_of": observed.astimezone(timezone(timedelta(hours=8))).date().isoformat(), "tables": tables,
             "settings": settings, "missing_tables": missing,
             "purchase_cost_evidence": purchase_evidence,
@@ -196,6 +202,9 @@ def snapshot_from_session(db) -> dict:
             "catalog_status_aggregates": status_evidence,
             "consistency": "repeatable_read_read_only" if dialect == "postgresql" else "caller_transaction",
             "version": {"source": "sqlalchemy_read_only"}}
+    if supplier_monthly_bills:
+        out_raw["supplier_monthly_bill_evidence"] = supplier_monthly_bills
+    return out_raw
 
 
 class _Normalizer:
@@ -222,6 +231,7 @@ class _Normalizer:
         from app.services.unified_finance_order_rules import load_rule_parameters
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
+        self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
         self.orders = {str(r.get("order_no")): r for r in self.tables.get("orders", [])}
         self.active_orders = {}
         self.cash_by_id = {}
@@ -1421,6 +1431,50 @@ class _Normalizer:
             self.claimed_expense_flows.add(event["id"])
             self.allocate_payment(event, key, amount, key)
 
+    def _record_beech_freight_split(self, event, total_cents: int, suffix: str) -> None:
+        from app.services.unified_finance_order_rules import half_up_cents
+        pct = int(self.rule_params.get("榉木运费我方比例百分数", 30))
+        our_share = half_up_cents(total_cents * pct, 100)
+        fac_share = total_cents - our_share
+        self._beech_stats["count"] += 1
+        self._beech_stats["total_cents"] += total_cents
+        self._beech_stats["our_cents"] += our_share
+        self._beech_stats["factory_cents"] += fac_share
+        if our_share > 0:
+            b_key = f"beech-freight:{suffix}"
+            self.component(
+                None,
+                event["date"][:7],
+                "木作",
+                our_share,
+                actual=our_share,
+                key=b_key,
+                evidence={
+                    "source_id": event["source_id"],
+                    "rule": "beech_wood_freight_split_v1",
+                    "our_pct": pct,
+                    "total_freight_cents": total_cents,
+                },
+                source_basis={
+                    "source_id": event["source_id"],
+                    "rule": "beech_wood_freight_split_v1",
+                    "our_pct": pct,
+                    "total_freight_cents": total_cents,
+                },
+            )
+            self.allocate_payment(event, b_key, our_share, b_key)
+        if fac_share > 0:
+            self.overlap_candidate(
+                f"beech-freight-factory:{suffix}",
+                event["date"][:7],
+                "木作",
+                fac_share,
+                event["source_id"],
+                event,
+            )
+        else:
+            self.claimed_expense_flows.add(event["id"])
+
     def overlap_candidate(self, key, month, category, amount, source, event=None):
         """Known payment of an already estimated cost is not a second expense.
 
@@ -1566,6 +1620,14 @@ class _Normalizer:
                         self.claimed_expense_flows.add(event["id"])
                     else:
                         self.overlap_candidate(key, month, "人工费用", amount, key, event)
+                elif (
+                    table == "daily_operations"
+                    and event is not None
+                    and __import__("app.services.unified_finance_order_rules", fromlist=["is_beech_wood_freight_flow"]).is_beech_wood_freight_flow(
+                        {"counterparty": row.get("recipient"), "remark": f"{row.get('item') or ''} {row.get('remark') or ''}"}
+                    )
+                ):
+                    self._record_beech_freight_split(event, amount, str(event["id"]).removeprefix("alipay:"))
                 elif any(word in str(category) for word in ("物流", "安装", "税费", "房租", "工资")):
                     self.overlap_candidate(key, month, category, amount, key, event)
                 else:
@@ -1633,6 +1695,8 @@ class _Normalizer:
         used_cash = {key for payment in self.n['payments'] for key in
             [payment.get('cash_event_id'), *payment.get('refund_cash_event_ids', [])]}
         from app.services.unified_finance_classification import rule_for, infer_remarked_flow_rule
+        from app.services.unified_finance_order_rules import is_beech_wood_freight_flow
+        beech_pct = int(self.rule_params.get("榉木运费我方比例百分数", 30))
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
             if not event or event["amount_cents"] >= 0 or event["id"] in self.claimed_expense_flows:
@@ -1685,6 +1749,9 @@ class _Normalizer:
                     'deduplication_confirmed': True,
                     'treatment': 'exact_platform_refund_cash_equals_saved_order_refund'})
                 continue
+            if is_beech_wood_freight_flow(row):
+                self._record_beech_freight_split(event, -event["amount_cents"], str(row.get("id")))
+                continue
             if rule['route'] == 'period':
                 key = f"cash-expense:{row.get('id')}"
                 self.period_reserve(key, event["date"][:7], rule['category'], -event["amount_cents"], event["source_id"], event)
@@ -1694,6 +1761,14 @@ class _Normalizer:
             elif rule['route'] == 'overlap':
                 self.overlap_candidate(f"cash-cost:{row.get('id')}", event["date"][:7], rule['category'],
                     -event["amount_cents"], event["source_id"], event)
+        self.n["beech_freight_summary"] = {
+            "our_pct": beech_pct,
+            "factory_pct": 100 - beech_pct,
+            "flow_count": self._beech_stats["count"],
+            "total_cents": self._beech_stats["total_cents"],
+            "our_cents": self._beech_stats["our_cents"],
+            "factory_cents": self._beech_stats["factory_cents"],
+        }
 
     def normalize_payment_evidence(self):
         # A saved explicit final-cost confirmation can be backed by an exact
@@ -2091,22 +2166,28 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
                             date_evidence=date_evidence if date_evidence is not None else raw.get("date_evidence"),
                             product_lineage_evidence=product_lineage_evidence if product_lineage_evidence is not None else raw.get('product_lineage_evidence'))
     normalized = normalizer.run()
+    monthly_bill_evidence = _jsonable(raw.get('supplier_monthly_bill_evidence') or extra.get('supplier_monthly_bill_evidence') or [])
     source_identity = {"tables": raw["tables"], "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
                            "cash_direction_evidence": raw.get('cash_direction_evidence'),
                            "installation_match_evidence": raw.get('installation_match_evidence'),
                            "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
                            "date_evidence": normalizer.date_evidence,
                            "product_lineage_evidence":normalizer.product_lineage_evidence}
+    if monthly_bill_evidence:
+        source_identity['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     if status_evidence:
         source_identity['catalog_status_aggregates'] = status_evidence
     fingerprint = _digest(source_identity)
-    financial_fingerprint = _digest({"tables": financial_tables({name: raw["tables"].get(name) for name in SOURCE_TABLES}),
-                                     "cash_direction_evidence": raw.get('cash_direction_evidence'),
-                                     "installation_match_evidence": raw.get('installation_match_evidence'),
-                                     "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
-                                     "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
-                                     "date_evidence": normalizer.date_evidence,
-                                     "product_lineage_evidence":normalizer.product_lineage_evidence})
+    fin_id = {"tables": financial_tables({name: raw["tables"].get(name) for name in SOURCE_TABLES}),
+              "cash_direction_evidence": raw.get('cash_direction_evidence'),
+              "installation_match_evidence": raw.get('installation_match_evidence'),
+              "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
+              "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
+              "date_evidence": normalizer.date_evidence,
+              "product_lineage_evidence":normalizer.product_lineage_evidence}
+    if monthly_bill_evidence:
+        fin_id['supplier_monthly_bill_evidence'] = monthly_bill_evidence
+    financial_fingerprint = _digest(fin_id)
     result = {"schema_version": SCHEMA_VERSION, "batch_id": f"source-{cutoff}-{fingerprint[:16]}",
             "as_of": cutoff, "months": normalizer.months, "source_version": fingerprint,
             "financial_source_version": financial_fingerprint,
@@ -2126,6 +2207,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
             "source_counts": catalog_record_counts(raw),
             "consistency": raw.get("consistency", "frozen_files"),
             "supplement_observed_at": extra.get("observed_at")}
+    if monthly_bill_evidence:
+        result['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     if status_evidence:
         result['catalog_status_aggregates'] = status_evidence
     result["source_datasets"] = build_source_datasets(result)

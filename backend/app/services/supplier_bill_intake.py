@@ -454,3 +454,49 @@ def complete(db, bill, actor):
            'unpaid_amount': view['unpaid_amount'], 'unpaid_reason': bill.data.get('unpaid_reason'),
            'posting': '仅预处理，不新增费用'})
     return detail(db, bill, True)
+
+
+def snapshot_completed_monthly_bills(db: Session) -> list[dict]:
+    """Read-only export of completed supplier bill archives for unified shadow finance."""
+    from app.services.supplier_bill_ocr import infer_cost_component
+    rows = db.scalars(select(SupplierBill).order_by(SupplierBill.id)).all()
+    exported: list[dict] = []
+    for bill in rows:
+        view = detail(db, bill, include_history=False)
+        if not view.get('completion_valid'):
+            continue
+        data = view.get('data') or {}
+        exp_from = str(data.get('expense_from') or '').strip()
+        exp_to = str(data.get('expense_to') or '').strip()
+        if not exp_from or not exp_to or exp_from > exp_to:
+            continue
+        comp = str(data.get('cost_component') or '').strip()
+        if not comp:
+            comp = infer_cost_component(data.get('supplier_name'), data.get('lines'), data.get('note'))
+        valid_payments = [
+            {
+                'flow_id': int(p['flow_id']),
+                'amount': str(p['amount']),
+                'transaction_no': str((p.get('snapshot') or {}).get('transaction_no') or ''),
+                'payment_month': str((p.get('snapshot') or {}).get('payment_month') or ''),
+            }
+            for p in (view.get('payments') or [])
+            if p.get('valid')
+        ]
+        exported.append({
+            'bill_id': bill.id,
+            'revision': bill.revision,
+            'evidence_signature': view.get('evidence_signature'),
+            'supplier_id': data.get('supplier_id'),
+            'supplier_name': str(data.get('supplier_name') or ''),
+            'bill_no': str(data.get('bill_no') or ''),
+            'expense_from': exp_from,
+            'expense_to': exp_to,
+            'period_basis': str(data.get('period_basis') or ''),
+            'cost_component': comp,
+            'total_amount': str(data.get('total_amount') or '0'),
+            'paid_amount': str(view.get('paid_amount') or '0'),
+            'unpaid_amount': str(view.get('unpaid_amount') or '0'),
+            'payments': valid_payments,
+        })
+    return exported

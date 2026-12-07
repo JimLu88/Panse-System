@@ -1252,12 +1252,41 @@ def _resolve_part(db: Session, part: dict, dims_map: dict) -> dict:
             "material_cost": cost, "formula": formula,
             "panse_purchased": False, "priced": wu > 0,
         }
+    from app.services import custom_quote_config_service as ccfg
     price, unit = _material_price_unit(db, material)
     # 显式换新料缺价时绝不能偷用旧料/部位名价格；否则未知新料会被误判为已定价。
     if (price is None and material != name
             and not str(part.get("material_real") or "").strip()):
         price, unit = _material_price_unit(db, name)   # 配件名直查
+    if price is None and ccfg.is_structured_glass_material(material):
+        cfg_local = ccfg.get_config(db)
+        if material in (cfg_local.get("prices") or {}):
+            price = float(cfg_local["prices"][material])
+            unit = "平方米"
     price = price or 0.0
+    if price > 0 and (ccfg.is_structured_glass_material(material) or bool(part.get("glass_craft"))):
+        cfg_local = ccfg.get_config(db)
+        cost, formula, area = ccfg.compute_glass_piece_cost(
+            cfg_local,
+            material=material,
+            unit_price=price,
+            length_cm=length_cm,
+            width_cm=width_cm,
+            qty=qty,
+            bevel=bool(part.get("bevel")),
+            holes=int(part.get("holes") or 0),
+            notches=int(part.get("notches") or 0),
+            tempered=bool(part.get("tempered", True)),
+            db=db,
+        )
+        return {
+            "name": name, "material": material, "unit": "平方米(含磨边钢化)",
+            "qty": qty, "length_cm": round(length_cm, 1), "width_cm": round(width_cm, 1),
+            "area_m2": round(area, 3), "unit_price": price,
+            "material_cost": round(cost, 2), "formula": formula,
+            "panse_purchased": True,
+            "priced": cost > 0 or (length_cm <= 0 or width_cm <= 0),
+        }
     cost, formula, area = _cost_by_unit(price, unit, qty, length_cm, width_cm)
     return {
         "name": name, "material": material, "unit": unit or "件",

@@ -199,6 +199,24 @@ def quote_from_spec(
 
     wood_lines, acc_lines = [], []
     for b in boards:
+        if cfg_svc.is_structured_glass_material(b.material) and b.length_cm and b.width_cm:
+            u_price = cfg_svc.lookup_price(cfg, b.material, db=db)
+            g_cost, _, _ = cfg_svc.compute_glass_piece_cost(
+                cfg,
+                material=b.material,
+                unit_price=u_price,
+                length_cm=float(b.length_cm),
+                width_cm=float(b.width_cm),
+                qty=float(b.qty),
+                db=db,
+            )
+            ln = Line(
+                part=b.part, material=b.material,
+                unit_price=_d(g_cost) / (_d(b.qty) if float(b.qty or 0) > 0 else Decimal("1")),
+                qty=_d(b.qty), unit="件", is_drawer_rail=b.is_drawer_rail,
+            )
+            acc_lines.append(ln)
+            continue
         ln = Line(
             part=b.part, material=b.material,
             unit_price=_d(cfg_svc.lookup_price(cfg, b.material, db=db)),

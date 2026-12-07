@@ -27,6 +27,7 @@ router = APIRouter(prefix='/api/supplier-bills', tags=['supplier-bills'])
 operator = require_role('admin', 'operator')
 Money = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2, allow_inf_nan=False)]
 Month = Annotated[str, Field(pattern=r'^$|^20\d{2}-(0[1-9]|1[0-2])$')]
+CostComponent = Annotated[str, Field(pattern=r'^$|^(glass|electric_rail|rock_slab|rail_led|hardware)$')]
 
 
 class Strict(BaseModel):
@@ -54,6 +55,7 @@ class BillData(Strict):
     bill_no: str = Field(default='', max_length=128)
     expense_from: Month = ''
     expense_to: Month = ''
+    cost_component: CostComponent = ''
     period_basis: str = Field(default='', max_length=2000)
     total_amount: Money | None = None
     freight: Money = Decimal(0)
@@ -388,6 +390,8 @@ def apply_recognition(bill_id: str, attachment_id: str, body: Revision,
         value['supplier_name'] = proposal.get('supplier_name', '')
     if not value.get('bill_no'):
         value['bill_no'] = proposal.get('bill_no', '')
+    if not value.get('cost_component') and (proposal.get('suggested_cost_component') or proposal.get('cost_component')):
+        value['cost_component'] = proposal.get('suggested_cost_component') or proposal.get('cost_component') or ''
     if not before.get('lines'):
         value['total_amount'] = proposal.get('total_amount')
         value['freight'] = proposal.get('freight') or '0'
