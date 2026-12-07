@@ -111,14 +111,18 @@ def parse_bill_period_hint(
 
 def infer_cost_component(
     supplier_name: str | None,
-    lines: list[dict] | None = None,
+    lines: list[dict] | str | None = None,
     note: str | None = '',
 ) -> str:
     """Infer order-parts subcomponent for proportional monthly-bill allocation."""
-    parts = [str(supplier_name or ''), str(note or '')]
-    for row in (lines or []):
-        if isinstance(row, dict):
-            parts.append(f"{row.get('item_name') or ''} {row.get('spec') or ''}")
+    if isinstance(lines, str):
+        parts = [str(supplier_name or ''), lines, str(note or '')]
+        line_rows: list[dict] = []
+    else:
+        parts = [str(supplier_name or ''), str(note or '')]
+        line_rows = [row for row in (lines or []) if isinstance(row, dict)]
+    for row in line_rows:
+        parts.append(f"{row.get('item_name') or ''} {row.get('spec') or ''}")
     text = ' '.join(parts)
     if any(w in text for w in ('打包', '包材', '物流', '快递', '运费专单', '榉木采购', '木皮', '房租', '工资')):
         return ''

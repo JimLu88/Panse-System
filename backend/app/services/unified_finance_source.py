@@ -740,8 +740,9 @@ class _Normalizer:
             return True
 
         from app.services.custom_order_reconcile_service import is_pure_socket_addon, socket_qty_explicit
-        if gross and gross > 0 and gross % 10000 == 0 and is_pure_socket_addon(full_note):
-            sq = socket_qty_explicit(full_note) or max(1, gross // 10000)
+        from app.services.unified_finance_order_rules import non_product_service_reason, resolve_pure_socket_package_qty
+        sq = resolve_pure_socket_package_qty(full_note, gross)
+        if sq is not None:
             p_val = self.rule_params["插座单价分"] * sq
             f_val = self.rule_params["插座每单运费分"]
             self.component(oid, month, "parts", p_val, actual=p_val,
@@ -777,10 +778,7 @@ class _Normalizer:
                 "人工确认追加小配件按净实收85%核算")
             return True
 
-        from types import SimpleNamespace
-        from app.services.order_cost_service import zero_cost_reason
-        reason = zero_cost_reason(SimpleNamespace(is_refill=False, sku=o.get("sku"),
-            sku_code=o.get("sku_code"), product_name=o.get("product_name")))
+        reason = non_product_service_reason(o)
         if reason:
             if has_positive_wood_bill:
                 ops = {}
@@ -917,9 +915,32 @@ class _Normalizer:
                 "无工厂账单且净实收低于整件预估50%(或≤500元)，按差价/微定制片段85%核算")
             return
 
-        if any(v is None for v in values.values()) and saved is not None:
+        if any(v is None for v in values.values()) and saved is not None and saved > 0:
+            from app.services.unified_finance_order_rules import is_custom_order_sku
             known = sum(v for v in values.values() if v is not None and v >= 0)
             reserve = max(saved, known)
+            is_custom_sku_unsplit = is_custom_order_sku(o.get("sku_code"), o.get("product_code"))
+            custom_v2_on = str(self.settings.get("fin_custom_cost_v2") or "0").strip().lower() in ("1", "true", "on", "yes")
+            skip_unsplit_floor = (has_wood_bill and actuals["parts"] is not None) or (
+                custom_v2_on and has_wood_bill and (original_values.get("parts") or 0) > 0
+            )
+            if (
+                is_custom_sku_unsplit
+                and not skip_unsplit_floor
+                and net_paid is not None
+                and net_paid >= self.rule_params["定制兜底起算分"]
+            ):
+                floor_target = half_up_cents(net_paid * self.rule_params["片段与定制比例百分数"], 100)
+                if reserve < floor_target:
+                    self.component(oid, month, "unallocated_product_cost", floor_target, reserve=floor_target,
+                        source_basis={"rule": "custom_floor_85_v1", "field": "orders.theoretical_cost",
+                                      "stored_components_cents": values, "net_paid_cents": net_paid,
+                                      "base_reserve_cents": reserve, "floor_target_cents": floor_target,
+                                      "missing_components": [k for k, v in values.items() if v is None]})
+                    self._record_order_rule(o, oid, gross, refund, "定制兜底85%",
+                        {"五分项预估齐全": 0, "原整单预估分": reserve},
+                        "定制大单五分项缺失且原估值低于净实收85%，按85%兜底补齐")
+                    return
             self.component(oid, month, "unallocated_product_cost", saved, reserve=reserve,
                 source_basis={"field": "orders.theoretical_cost", "stored_components_cents": values,
                               "missing_components": [k for k, v in values.items() if v is None]})
@@ -1001,12 +1022,15 @@ class _Normalizer:
             rule_ops["五分项预估齐全"] = 0
             rule_ops["原整单预估分"] = standard_sum
 
-        is_custom_sku = sku_utils.is_custom_sku_code(o.get("sku_code"), o.get("product_code"))
+        from app.services.unified_finance_order_rules import is_custom_order_sku
+        is_custom_sku = is_custom_order_sku(o.get("sku_code"), o.get("product_code"))
         is_floor_eligible = is_custom_sku or (
             bool(o.get("is_custom")) and has_wood_bill and (original_values.get("parts") or 0) <= 0
         )
         custom_v2_on = str(self.settings.get("fin_custom_cost_v2") or "0").strip().lower() in ("1", "true", "on", "yes")
-        skip_floor = custom_v2_on and has_wood_bill and (original_values.get("parts") or 0) > 0
+        skip_floor = (has_wood_bill and actuals["parts"] is not None) or (
+            custom_v2_on and has_wood_bill and (original_values.get("parts") or 0) > 0
+        )
         if (
             is_floor_eligible
             and not skip_floor

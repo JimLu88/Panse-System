@@ -81,6 +81,69 @@ ORDER_RULE_NUMERIC_FIELDS = (
 SAMPLE_KEYWORDS = ("样块", "小样", "样品")
 BARTER_MARKER = "【已核实博主置换·计入订单】"
 REFUND_KEEP_COST_MARKERS = ("【已确认退款保留成本】", "订单全额退款但成本已发生")
+_CLONE_SKU_SUFFIX_RE = re.compile(r"[A-Za-z]\d+\s*$")
+_FURNITURE_DIMENSION_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:米|m|cm|厘米|mm)(?![A-Za-z])", re.IGNORECASE)
+_PURE_SOCKET_MAX_IMPLICIT_GROSS_CENTS = 50000
+_PURE_SOCKET_MAX_UNIT_GROSS_CENTS = 15000
+
+
+def is_custom_order_sku(sku_code: str | None, product_code: str | None = None) -> bool:
+    """Detect custom SKU code (>=90 or -改), including Taobao cloned-link suffixes like B1/B2."""
+    from app.services import sku_utils
+    if sku_utils.is_custom_sku_code(sku_code, product_code):
+        return True
+    if not sku_code:
+        return False
+    raw = str(sku_code).strip()
+    stripped = _CLONE_SKU_SUFFIX_RE.sub("", raw)
+    return stripped != raw and sku_utils.is_custom_sku_code(stripped, product_code)
+
+
+def resolve_pure_socket_package_qty(full_note: str, gross_cents: int | None) -> int | None:
+    """Return socket quantity for pure 100-yuan-multiple socket addon orders, or None if mixed/furniture.
+
+    Guards against high-value custom furniture orders (e.g. 5,100 CNY with '1.7米长...再加个插座')
+    being divided by 100 into 51 sockets.
+    """
+    if not (gross_cents and gross_cents > 0 and gross_cents % 10000 == 0):
+        return None
+    from app.services.custom_order_reconcile_service import is_pure_socket_addon, socket_qty_explicit
+    if not is_pure_socket_addon(full_note) or _FURNITURE_DIMENSION_RE.search(full_note):
+        return None
+    explicit_qty = socket_qty_explicit(full_note)
+    if explicit_qty is not None:
+        return explicit_qty if gross_cents <= explicit_qty * _PURE_SOCKET_MAX_UNIT_GROSS_CENTS else None
+    if gross_cents <= _PURE_SOCKET_MAX_IMPLICIT_GROSS_CENTS:
+        return max(1, gross_cents // 10000)
+    return None
+
+
+def non_product_service_reason(order: dict[str, Any]) -> str | None:
+    """Return zero-cost reason for pure service/postage/dedicated links, without zeroing multi-item furniture.
+
+    Taobao concatenates bundled '商家安装 商家安装' or '送货入户' onto the main product_name with commas;
+    when at least one comma-separated title is real furniture and the SKU itself is not a service/dedicated SKU,
+    the order must retain its furniture cost.
+    """
+    if order.get("is_refill"):
+        return "补单(刷单)无真实生产成本, 成本在补单记录核算"
+    from app.services.order_cost_service import _OFFICIAL_SERVICE_KW, zero_cost_reason
+    sku = str(order.get("sku") or "").strip()
+    sku_code = str(order.get("sku_code") or "").strip()
+    pname = str(order.get("product_name") or "").strip()
+    sub_titles = [p.strip() for p in pname.split(",") if p.strip()]
+    has_furniture_title = any(not any(k in p for k in _OFFICIAL_SERVICE_KW) for p in sub_titles)
+    sku_is_service = any(k in f"{sku} {sku_code}" for k in _OFFICIAL_SERVICE_KW) or sku_code == "PPS0000000800000"
+    if len(sub_titles) > 1 and has_furniture_title and not sku_is_service:
+        return None
+    return zero_cost_reason(
+        SimpleNamespace(
+            is_refill=False,
+            sku=order.get("sku"),
+            sku_code=order.get("sku_code"),
+            product_name=order.get("product_name"),
+        )
+    )
 
 
 def half_up_cents(numerator: int, denominator: int) -> int:
@@ -362,15 +425,8 @@ def classify_system_mode(
                 return "退货入库仅留实损", 0, "全额退款：免除未发生商品预估，仅保留已发生打包物流安装实损"
             return "免商品本体", 0, "全额退款未发生实际生产损耗，免除整件预估"
 
-    # Non-product link check (official service / postage / dedicated link)
-    non_prod_reason = zero_cost_reason(
-        SimpleNamespace(
-            is_refill=False,
-            sku=order.get("sku"),
-            sku_code=order.get("sku_code"),
-            product_name=order.get("product_name"),
-        )
-    )
+    # Non-product link check (official service / postage / dedicated link, excluding multi-item furniture)
+    non_prod_reason = non_product_service_reason(order)
 
     # --- P2: 小件固定套餐 (样块 / 插座) — MUST precede <=500 fragment rule ---
     if is_sample_order(order, gross_cents, params):
@@ -387,9 +443,9 @@ def classify_system_mode(
         return "插座固定套餐", 1, "人工确认混合补差仅追加1个插座(55元+8元运费)"
 
     from app.services.custom_order_reconcile_service import is_pure_socket_addon, socket_qty_explicit
-    if gross_cents and gross_cents > 0 and gross_cents % 10000 == 0 and is_pure_socket_addon(full_note):
-        sq = socket_qty_explicit(full_note) or max(1, gross_cents // 10000)
-        return "插座固定套餐", sq, f"纯插座追加：{sq}个×55元+运费8元"
+    pure_sq = resolve_pure_socket_package_qty(full_note, gross_cents)
+    if pure_sq is not None:
+        return "插座固定套餐", pure_sq, f"纯插座追加：{pure_sq}个×55元+运费8元"
 
     if non_prod_reason:
         if has_wood_bill or (money_cents(order.get("actual_cost")) or 0) > 0:

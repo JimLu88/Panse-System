@@ -221,11 +221,22 @@ def _collect_monthly_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
             "source_ref": f"supplier_bill_intakes:{item['bill_id']}",
         })
 
-    # Helper to find the unique dated cash_event for a historical part_purchase
+    # Helper to find the unique dated cash_event for a historical part_purchase in O(1) lookup
     flows_by_no: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for ev in norm.get("cash_events", []):
         if ev.get("transaction_no"):
             flows_by_no[str(ev["transaction_no"])].append(ev)
+
+    flows_by_identity: dict[tuple[str, str, int], list[dict[str, Any]]] = defaultdict(list)
+    for fid, raw_flow in flows_by_id.items():
+        eid = f"alipay:{fid}"
+        ev = cash_by_id.get(eid)
+        if not ev or eid in budget_cash_ids or ev.get("kind") == "internal_transfer" or ev["amount_cents"] >= 0:
+            continue
+        cp_key = str(raw_flow.get("counterparty") or "").strip()
+        rmk_key = str(raw_flow.get("remark") or "").strip()
+        if cp_key and rmk_key:
+            flows_by_identity[(cp_key, rmk_key, -int(ev["amount_cents"]))].append(ev)
 
     def match_cash_for_purchase(pp: dict[str, Any], amount_cents: int) -> dict[str, Any] | None:
         fno = str(pp.get("alipay_flow_no") or "").strip()
@@ -245,16 +256,10 @@ def _collect_monthly_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
         mat = str(pp.get("material_name") or "").strip()
         if not sup or not mat:
             return None
-        by_identity = []
-        for fid, raw_flow in flows_by_id.items():
-            eid = f"alipay:{fid}"
-            ev = cash_by_id.get(eid)
-            if not ev or eid in claimed_cash_ids or eid in budget_cash_ids or ev.get("kind") == "internal_transfer":
-                continue
-            if ev["amount_cents"] != -amount_cents:
-                continue
-            if str(raw_flow.get("counterparty") or "").strip() == sup and str(raw_flow.get("remark") or "").strip() == mat:
-                by_identity.append(ev)
+        by_identity = [
+            e for e in flows_by_identity.get((sup, mat, amount_cents), [])
+            if e["id"] not in claimed_cash_ids
+        ]
         return by_identity[0] if len(by_identity) == 1 else None
 
     # 2. Explicit monthly/period bills in part_purchases (unlinked to single order)
@@ -344,27 +349,49 @@ def _collect_monthly_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _release_generic_reserve(norm: dict[str, Any], cash_event_id: str, amount_cents: int) -> None:
-    """Release generic management_reserve component on cash_event_id when superseded by verified bill."""
+    """Release generic management_reserve component on cash_event_id in O(N) single pass."""
+    if amount_cents <= 0:
+        return
     left = amount_cents
-    for existing in list(norm.get("components", [])):
+    moved_by_comp: dict[str, int] = {}
+    remain_by_comp: dict[str, int] = {}
+    kept_components: list[dict[str, Any]] = []
+    for existing in norm.get("components", []):
         sb = existing.get("source_basis") or {}
-        if not sb.get("management_reserve") or sb.get("payment_cash_id") != cash_event_id or left <= 0:
-            continue
-        prev = int(existing.get("estimate_cents") or 0)
-        moved = min(prev, left)
-        left -= moved
-        remain = prev - moved
-        existing["estimate_cents"] = existing["conservative_cents"] = remain
-        for alloc in norm.get("allocations", []):
-            if alloc.get("component_id") == existing["id"]:
-                alloc["amount_cents"] = max(0, int(alloc["amount_cents"]) - moved)
-        norm["allocations"] = [a for a in norm.get("allocations", []) if int(a.get("amount_cents") or 0) > 0]
-        for gap in norm.get("gaps", []):
-            if gap.get("component_id") == existing["id"]:
-                gap["reserve_cents"] = remain
-        if remain == 0:
-            norm["components"].remove(existing)
-            norm["gaps"] = [g for g in norm.get("gaps", []) if g.get("component_id") != existing["id"]]
+        if sb.get("management_reserve") and sb.get("payment_cash_id") == cash_event_id and left > 0:
+            cid = existing["id"]
+            prev = int(existing.get("estimate_cents") or 0)
+            moved = min(prev, left)
+            left -= moved
+            remain = prev - moved
+            moved_by_comp[cid] = moved
+            remain_by_comp[cid] = remain
+            if remain == 0:
+                continue
+            existing["estimate_cents"] = existing["conservative_cents"] = remain
+        kept_components.append(existing)
+    if not moved_by_comp:
+        return
+    norm["components"] = kept_components
+    kept_allocs: list[dict[str, Any]] = []
+    for alloc in norm.get("allocations", []):
+        cid = alloc.get("component_id")
+        if cid in moved_by_comp:
+            new_amt = max(0, int(alloc.get("amount_cents") or 0) - moved_by_comp[cid])
+            if new_amt <= 0:
+                continue
+            alloc["amount_cents"] = new_amt
+        kept_allocs.append(alloc)
+    norm["allocations"] = kept_allocs
+    kept_gaps: list[dict[str, Any]] = []
+    for gap in norm.get("gaps", []):
+        cid = gap.get("component_id")
+        if cid in remain_by_comp:
+            if remain_by_comp[cid] == 0:
+                continue
+            gap["reserve_cents"] = remain_by_comp[cid]
+        kept_gaps.append(gap)
+    norm["gaps"] = kept_gaps
 
 
 def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
@@ -397,6 +424,11 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
             details_by_order[str(d["order_no"])].append(d)
 
     norm_orders_by_id = {str(o["id"]): o for o in norm.get("orders", [])}
+    order_ids_by_month: dict[str, list[str]] = defaultdict(list)
+    for oid in sorted(norm_orders_by_id):
+        m_key = str(norm_orders_by_id[oid].get("month") or "")
+        if m_key:
+            order_ids_by_month[m_key].append(oid)
     rule_by_order = {
         str(r["order_id"]): r
         for r in norm.get("order_rule_rows", [])
@@ -527,10 +559,8 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
         fields = SUBCOMPONENT_PRICING_FIELDS[bill["subcomponent"]]
         order_estimates: dict[str, int] = {}
         order_fields_used: dict[str, list[str]] = {}
-        month_set = set(months_in_year)
-        for oid, ord_row in sorted(norm_orders_by_id.items()):
-            if ord_row.get("month") not in month_set:
-                continue
+        candidate_oids = sorted({oid for m_key in months_in_year for oid in order_ids_by_month.get(m_key, ())})
+        for oid in candidate_oids:
             est_val, used_f = unsettled_subcomponent_estimate(oid, fields)
             if est_val > 0:
                 order_estimates[oid] = est_val

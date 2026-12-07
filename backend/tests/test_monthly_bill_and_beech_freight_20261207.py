@@ -300,3 +300,134 @@ def test_get_config_deep_merges_new_glass_prices_with_legacy_stored_json(mem_db)
     assert total == 206.80
     assert "车边" in formula and "大片" in formula
 
+
+def test_order_by_order_audit_boundary_guards():
+    """Regression tests for 4 boundary bugs uncovered during 1,008-order full reconciliation:
+    1. 5,100 CNY custom cabinet with '1.7米长...加个插座' must NOT become 51 sockets.
+    2. Multi-item furniture order bundled with ',商家安装 商家安装' must NOT be zeroed out.
+    3. Cloned-link custom SKU like PPS2425007090198B1 must be recognized as custom (>=90).
+    4. Custom order with verified factory wood bill and explicit actual_parts=0 must skip 85% floor.
+    """
+    from app.services.unified_finance_order_rules import (
+        is_custom_order_sku,
+        non_product_service_reason,
+        resolve_pure_socket_package_qty,
+    )
+    from app.services.unified_finance_source import build_snapshot
+    from app.services.unified_finance_engine import calculate
+
+    # Guard 1: Pure socket package qty
+    assert resolve_pure_socket_package_qty("追加插座", 10000) == 1
+    assert resolve_pure_socket_package_qty("追加2个插座", 20000) == 2
+    assert resolve_pure_socket_package_qty(
+        "延迟发货，定制1.7米长，45cm深的价格是4568元。再加个插座，退432元。", 510000
+    ) is None
+    assert resolve_pure_socket_package_qty("插座", 400000) is None
+
+    # Guard 2: Multi-item furniture bundled with installation/delivery service
+    assert non_product_service_reason({
+        "is_refill": False,
+        "product_name": "畔色升降桌实木北欧日式居家电脑办公工作台智能电动学习桌书桌,商家安装 商家安装",
+        "sku": "2.1米升降桌整桌-书桌+高台",
+        "sku_code": "PPS2341003020114",
+    }) is None
+    assert non_product_service_reason({
+        "is_refill": False,
+        "product_name": "畔色木作 差价邮费补拍专链",
+        "sku": "1㎡",
+        "sku_code": "PPS0000000800000",
+    }) is not None
+
+    # Guard 3: Cloned-link custom SKU suffix B1/B2
+    assert is_custom_order_sku("PPS2425007090198B1") is True
+    assert is_custom_order_sku("PPS2525012041599B2") is True
+    assert is_custom_order_sku("PFG2521102122211B1") is False
+
+    # End-to-end snapshot check for Guard 3 (B1 unsplit custom floor) & Guard 4 (wood bill + actual_parts=0 skips floor)
+    source = {
+        "tables": {
+            "orders": [
+                {
+                    "id": 1,
+                    "order_no": "ORD-CUSTOM-B1",
+                    "order_date": "2026-09-09",
+                    "status": "signed",
+                    "platform": "淘宝",
+                    "shop": "畔色木作",
+                    "product_name": "畔色榉木实木餐边柜",
+                    "sku": "其它尺寸定制备用",
+                    "sku_code": "PPS2425007090198B1",
+                    "qty": 1,
+                    "paid_amount": "6988.00",
+                    "refund_amount": "0.00",
+                    "theoretical_cost": "870.00",
+                    "wood_cost_est": None,
+                    "est_parts": "0.00",
+                    "est_packing": "365.00",
+                    "est_logistics": "700.00",
+                    "est_install": "165.00",
+                    "is_custom": False,
+                    "is_refill": False,
+                },
+                {
+                    "id": 2,
+                    "order_no": "ORD-AUDITED-BACKBOARD",
+                    "order_date": "2026-05-22",
+                    "status": "signed",
+                    "platform": "淘宝",
+                    "shop": "畔色木作",
+                    "product_name": "畔色樱桃木餐边柜",
+                    "sku": "其他定制",
+                    "sku_code": "PPS2525010040599",
+                    "qty": 1,
+                    "paid_amount": "1605.12",
+                    "refund_amount": "0.00",
+                    "theoretical_cost": "4631.83",
+                    "wood_cost_est": "3000.00",
+                    "est_parts": "0.00",
+                    "est_packing": "170.00",
+                    "est_logistics": "350.00",
+                    "est_install": "90.00",
+                    "actual_cost": "180.00",
+                    "actual_parts": "0.00",
+                    "actual_logistics": "55.00",
+                    "actual_install": "0.00",
+                    "is_custom": True,
+                    "is_refill": False,
+                },
+            ],
+            "factory_orders": [
+                {
+                    "id": 101,
+                    "factory_order_no": "畔色0384",
+                    "platform_order_no": "ORD-AUDITED-BACKBOARD",
+                    "qty": 1,
+                    "factory_bill_amount": "180.00",
+                }
+            ],
+            "logistics_bills": [
+                {
+                    "id": 201,
+                    "order_no": "ORD-AUDITED-BACKBOARD",
+                    "freight_fee": "55.00",
+                }
+            ],
+        }
+    }
+    snap = build_snapshot(source=source, year=2026, as_of="2026-12-05")
+    res = calculate(snap)
+    rules = {r["order_id"]: r for r in snap["normalized"]["order_rule_rows"]}
+    comps_by_oid = {}
+    for c in res["datasets"]["components"]:
+        if c["order_id"] and c["category"] not in ("platform", "tax", "aftersales"):
+            comps_by_oid[c["order_id"]] = comps_by_oid.get(c["order_id"], 0) + (c["cost_cents"] or 0)
+
+    # ORD-CUSTOM-B1 must trigger 定制兜底85% (6988.00 * 85% = 5939.80 yuan = 593980 fen)
+    assert rules["ORD-CUSTOM-B1"]["effective_mode"] == "定制兜底85%"
+    assert comps_by_oid["ORD-CUSTOM-B1"] == 593980
+
+    # ORD-AUDITED-BACKBOARD has verified factory bill + explicit actual_parts=0 -> skips 85% floor (790.00 vs 1,364.35)!
+    assert rules["ORD-AUDITED-BACKBOARD"]["effective_mode"] == "常规五分项"
+    assert comps_by_oid["ORD-AUDITED-BACKBOARD"] == 79000
+
+
