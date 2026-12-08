@@ -118,6 +118,9 @@ NODES = [
     node('order.qty','原购买数量','order','OrderDetail.qty','models/order.py','class OrderDetail','原始交易事实，不能被成品数量覆盖'),
     node('order.refund','子单关闭与退款','order','OrderDetail.line_status / refund_status','services/order_line_delivery_service.py'),
     node('order.notes','备注及身份版本','order','Order.buyer_message / remark / seller_memo / production_note','services/factory_production_evidence.py','def _identity'),
+    node('order.production_hold','等待明确开工','order','platform_remark_tags / production_note / is_customer_delayed','services/order_flags.py','def is_remote','明确停工优先；平台等通知不是开工许可。延期发货与暂停制作分开，已明确开工或独立确认保留生产的订单沿原口径。'),
+    node('factory.recalled_release','已核撤回子单重新开工','factory','recall_verified / recalled_message_id / production_released_at','services/order_line_delivery_service.py','def release_recalled_line_for_production','明确开工且旧消息、子单、编号与用户撤回凭证精确一致才释放旧发送字段；行锁复核，原凭证保留；普通已发和未知发送不释放。'),
+    node('factory.number_history','历史已发编号不复用','factory','Order.factory_no / OrderDetail.factory_no / factory_no_at_render','services/order_line_delivery_service.py','def next_factory_no','父子单与历史已发图片的最大编号共同确定新号；已撤回的历史号继续保留。'),
     node('order.customer','客户和收货信息','order','Customer / Order.customer_address','models/customer.py'),
     node('quantity.card','数量询问卡','quantity','factory_quantity_request:<line_id>','services/factory_quantity_request_service.py','def request_quantity','超过飞书14天更新期限时追加一次状态回执；先持久占位，未知不重发；不重复发生产图。'),
     node('quantity.action','数量卡选择确认','quantity','card message / revision / operator','services/factory_quantity_request_service.py','def handle_card','仅可信回调、当前卡片及订单身份；立即更新确认状态，正式图沿原防重链处理。'),
@@ -197,6 +200,14 @@ def edge(a, b, action, condition, check, path, anchor='', kind='data', evidence=
 
 
 EDGES = [
+    edge('order.notes','order.production_hold','判断是否允许制作','明确停工优先，平台等通知需独立开工依据','仅发货许可不能代替制作许可；否定语境不当激活','services/order_flags.py','def is_activated'),
+    edge('order.production_hold','factory.receipt','挂起期间禁止制单发送','现有逐子单资格检查仍须通过','不因旧工厂号存在就放行；明确激活后仍走原防重复发送入口','services/order_line_delivery_service.py','def line_is_factory_eligible',kind='protect'),
+    edge('order.production_hold','factory.cards','挂起卡片显示远期单','factory_schedule判定remote','旧编号只放historical_factory_nos，不呈现当前正式号','api/orders.py','def factory_production'),
+    edge('order.production_hold','sync.factory','工厂表同步等待制作状态','逐子单is_remote为真','远期单优先分组、无正式图附件；不覆盖工厂手工列','services/factory_dispatch_feishu_service.py','def build_rows'),
+    edge('factory.archive','factory.recalled_release','核验原图撤回凭据','user_wait_for_production_recalled且recall_verified，消息/子单/编号完全一致','只在明确开工后释放旧发送字段；不删除原档、不猜撤回成功','services/order_line_delivery_service.py','def release_recalled_line_for_production'),
+    edge('factory.recalled_release','factory.receipt','已核撤回且开工后接回原发送器','reconcile发送前核验，普通sent及unknown继续拦截','未明确开工不得释放；不把释放当新图送达','services/order_sheet_archive_service.py','def reconcile_order_line_delivery'),
+    edge('factory.archive','factory.number_history','历史已发号参与新号计算','order_sheet_sent且pushed=true','已撤回号不复用；原归档保持可查','services/order_line_delivery_service.py','def next_factory_no'),
+    edge('factory.number_history','factory.sheet','父子单共用历史保留编号器','通过制单资格后按现有入口编号','不因释放旧子单字段重用旧号','services/order_sheet_archive_service.py','def _next_factory_no'),
     edge('finance.supplier_bill_archive','finance.supplier_bill_ocr','原件先存档后识别','原件哈希一致且同一识别任务','识别失败不丢原件；重试不覆盖较新结果','api/supplier_bills.py','def finish_recognition'),
     edge('finance.supplier_bill_ocr','finance.supplier_bill_match','识别明细及人工确认','账期不从付款日推断','看不清保留空；各页总额不相加；修改保留历史','api/supplier_bills.py','def apply_recognition'),
     edge('finance.supplier_bill_match','finance.supplier_bill_api','后台完成预处理','权限与版本一致；逐张原件有处理依据；金额、账期、付款问题已处理','完成前后台自动核对、校验原件字节；规则版本与证据签名存档，资料或流水变化后完成凭证失效；无新增成本','services/supplier_bill_intake.py','def complete'),
