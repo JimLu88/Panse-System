@@ -1293,8 +1293,11 @@ def _commit_shipping(db, orders, platform, rep):
         for field, value in [('customer_name', parsed.customer_name),
                              ('customer_phone', parsed.customer_phone),
                              ('customer_address', parsed.customer_address)]:
-            # A literal null in the platform address is missing source data,
-            # not a token we may remove to invent a complete delivery address.
+            # Use the same conservative cleanup as other import paths first.
+            # Only a standalone missing-district token in an otherwise complete
+            # address is removable; residual null / masked / sparse data stays held.
+            if field == 'customer_address':
+                value = _clean_address(value)
             if field == 'customer_address' and re.search(r'null', str(value or ''), re.I):
                 rep.warnings.append(f'{no}: 地址含null占位，待补完整地址')
                 continue
