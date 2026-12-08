@@ -655,6 +655,9 @@ def reconcile_order_line_delivery(
             continue
         if sub_order_no in sent or len(pushed) + len(failed) >= limit:
             continue
+        order = db.execute(select(Order).where(Order.order_no == line.order_no)).scalar_one_or_none()
+        if order is not None:
+            line_delivery.release_recalled_line_for_production(db, line, order)
         if (line.factory_delivery_state in {"rendering", "sending_caption", "sending_image", "uncertain", "sent"}
                 or line.factory_delivery_message_id or line.factory_delivery_sent_at):
             failed.append({
@@ -1024,10 +1027,9 @@ _AUTO_NUMBER_SINCE = date(2026, 6, 19)
 
 
 def _next_factory_no(db: Session) -> int:
-    """下一个工厂制单编号 = 现有最大 + 1 (新单按订单顺序往后排)。"""
-    order_max = db.execute(select(func.max(Order.factory_no))).scalar() or 241
-    line_max = db.execute(select(func.max(OrderDetail.factory_no))).scalar() or 241
-    return max(int(order_max), int(line_max)) + 1
+    """父子单共用编号，已撤回的历史已发号仍保留，不得复用。"""
+    from app.services.order_line_delivery_service import next_factory_no
+    return next_factory_no(db)
 
 
 def _next_remote_seq(db: Session) -> int:

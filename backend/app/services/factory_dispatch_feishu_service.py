@@ -345,12 +345,12 @@ def _ship_plan(order: Order, *, remote: bool, photo_requested: bool = False) -> 
         return "售后核实（暂勿发货）"
     if normalized not in {"paid", "production"}:
         return "待核实（暂勿发货）"
+    if remote:
+        return "之后发货（等通知）"
     if order_flags.shipping_delay_label(order):
         return "需拍照后通知爱群" if photo_requested else "做好后等通知发货"
     if photo_requested:
         return "需拍照后通知爱群"
-    if remote:
-        return "之后发货（等通知）"
     if order_flags.waits_for_shipping_notice(order):
         return "做好后等通知发货"
     if order.is_customer_delayed:
@@ -616,20 +616,21 @@ def build_rows(db: Session) -> list[dict[str, Any]]:
                 ps_line = db.execute(
                     select(PricingSku).where(PricingSku.sku_code == line.sku_code)
                 ).scalar_one_or_none()
+                projected = _line_projection(order, line, single=len(imported_lines) == 1, db=db)
+                remote = order_flags.is_remote(projected)
                 factory_no = line.factory_no
-                factory_label = f"畔色{factory_no}单" if factory_no else "待编号"
+                factory_label = order_flags.factory_label(projected) or "待编号"
                 image_slots = sheet_images.get(sub_order_no) or {}
                 sheet_image = image_slots.get("sent")
                 if (
-                    factory_no is None
+                    remote
+                    or factory_no is None
                     or sheet_image is None
                     or int(sheet_image.get("factory_no_at_render") or 0) != int(factory_no)
                     or str(sheet_image.get("factory_label_at_render") or "") != factory_label
                     or int(sheet_image.get("render_width") or 0) != 1684
                 ):
                     sheet_image = None
-                projected = _line_projection(order, line, single=len(imported_lines) == 1, db=db)
-                remote = order_flags.is_remote(projected)
                 schedule = order_flags.factory_schedule(projected)
                 is_custom, custom_reason = _custom_order_info(projected, ps_line)
                 production = _production_projection(db, order, line)
@@ -646,7 +647,9 @@ def build_rows(db: Session) -> list[dict[str, Any]]:
                         db, projected, ps_line, production_qty=production_qty)
                 photo_requested = _photo_requested(projected)
                 alerts = []
-                if order_flags.shipping_delay_label(projected):
+                if remote:
+                    alerts.append("等通知再制单，暂不制作")
+                elif order_flags.shipping_delay_label(projected):
                     alerts.append(order_flags.shipping_delay_label(projected))
                 elif projected.is_customer_delayed:
                     alerts.append("⏳ 远期等通知" if remote else "⏳ 客户延期（已开始制作）")
@@ -660,8 +663,9 @@ def build_rows(db: Session) -> list[dict[str, Any]]:
                     "订单号": order.order_no,
                     "子订单号": sub_order_no,
                     "工厂下单号": factory_label,
-                    "下单分组": "事实待核实" if production['blocked'] else "工厂正式单" if factory_no else "待编号",
+                    "下单分组": "远期单" if remote else "事实待核实" if production['blocked'] else "工厂正式单" if factory_no else "待编号",
                     "系统排序键": (
+                        f"2-{order.id:010d}-{line.id:010d}" if remote else
                         f"1-{factory_no:06d}" if factory_no else f"3-{order.id:010d}-{line.id:010d}"
                     ),
                     "商品名称": line.product_name or (ps_line.product_name if ps_line else None) or product_names.get(line.product_code or "") or "",

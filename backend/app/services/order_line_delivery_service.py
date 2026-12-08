@@ -144,7 +144,66 @@ def expected_active_lines(db: Session) -> list[OrderDetail]:
 def next_factory_no(db: Session) -> int:
     order_max = db.execute(select(func.max(Order.factory_no))).scalar() or 241
     line_max = db.execute(select(func.max(OrderDetail.factory_no))).scalar() or 241
-    return max(int(order_max), int(line_max)) + 1
+    # A recalled/superseded number was already seen by the factory. Never reuse
+    # it when an explicitly reactivated line releases its old ledger fields.
+    historical_max = 241
+    for summary in db.scalars(select(ImportedFile.row_summary).where(
+            ImportedFile.kind == "order_sheet_sent")):
+        summary = summary or {}
+        number = str(summary.get("factory_no_at_render") or "")
+        if summary.get("pushed") is True and number.isdigit():
+            historical_max = max(historical_max, int(number))
+    return max(int(order_max), int(line_max), historical_max) + 1
+
+
+def release_recalled_line_for_production(db: Session, line: OrderDetail, order: Order) -> bool:
+    """Release only an exactly verified user recall after explicit activation.
+
+    Ordinary sent/unknown rows and immutable old receipts remain protected.
+    This does not activate an order or send a message.
+    """
+    from datetime import datetime, timezone
+    from app.services import order_flags
+    if line.factory_delivery_state != "sent" or not line.factory_delivery_message_id:
+        return False
+    order = db.scalar(select(Order).where(Order.id == order.id).with_for_update()
+                      .execution_options(populate_existing=True))
+    if (order is None or not order_flags.is_activated(order)
+            or not order_flags.is_activated_text(order_flags.order_text(order), production_only=True)
+            or order_flags.is_remote(order)
+            or not line_is_factory_eligible(db, line, order)):
+        return False
+    locked = db.scalar(select(OrderDetail).where(OrderDetail.id == line.id)
+                       .with_for_update().execution_options(populate_existing=True))
+    if locked is None or locked.factory_delivery_state != "sent":
+        return False
+    for receipt in db.scalars(select(ImportedFile).where(
+            ImportedFile.kind == "order_sheet_sent",
+            ImportedFile.row_summary["line_id"].as_integer() == locked.id,
+            ImportedFile.row_summary["order_no"].as_string() == order.order_no,
+    ).with_for_update()):
+        proof = receipt.row_summary or {}
+        if not (proof.get("pushed") is True and proof.get("line_delivery") is True
+                and proof.get("delivery_superseded") is True
+                and proof.get("delivery_superseded_reason") == "user_wait_for_production_recalled"
+                and proof.get("recall_verified") is True
+                and not proof.get("production_released_at")
+                and proof.get("order_no") == order.order_no
+                and proof.get("line_id") == locked.id
+                and proof.get("sub_order_no") == locked.sub_order_no
+                and proof.get("factory_no_at_render") == locked.factory_no
+                and proof.get("recalled_message_id") == locked.factory_delivery_message_id):
+            continue
+        receipt.row_summary = {**proof, "production_released_at": datetime.now(timezone.utc).isoformat()}
+        locked.factory_no = None
+        locked.factory_delivery_state = None
+        locked.factory_delivery_key = None
+        locked.factory_delivery_error = None
+        locked.factory_delivery_sent_at = None
+        locked.factory_delivery_message_id = None
+        db.commit()
+        return True
+    return False
 
 
 def sent_line_evidence(db: Session) -> dict[str, ImportedFile]:

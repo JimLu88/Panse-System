@@ -301,7 +301,8 @@ def factory_production(
         days = schedule["days_left"]
         st = schedule["urgency"]
         _rdate = schedule["remote_resume_date"]
-        numbers = factory_nos[o.order_no]
+        historical_numbers = factory_nos[o.order_no] if st == "remote" else []
+        numbers = [] if st == "remote" else factory_nos[o.order_no]
         label = "、".join(f"畔色{n}单" for n in numbers)
         if not label and st == "remote":
             label = f"远期单{o.remote_seq}" if o.remote_seq else "远期单"
@@ -343,6 +344,7 @@ def factory_production(
             "status": st,   # remote/overdue/critical/urgent/normal
             "factory_no": numbers[0] if len(numbers) == 1 else None,
             "factory_nos": numbers,
+            "historical_factory_nos": historical_numbers,
             "remote_seq": o.remote_seq,
             # 工厂下单号显示 (用户 2026-07-09): 远期单→"远期单N"(内部序号, 不占工厂号); 正式单→"畔色N单"; 未排→空
             "order_label": label,
