@@ -42,6 +42,9 @@ def test_shipping_import_cleans_district_without_overwriting_clear_address(db_se
     "测试市null测试路123号",
     "广东省 东莞市 null 虎门镇龙眼 十五路********",
     "广东省 东莞市 null",
+    "广东省 东莞市 null 生活区",
+    "广东省 东莞市 null 松山湖高新技术开发区管委会",
+    "广东省 东莞市 null 松山湖管委会明诚****生活区",
 ])
 def test_shipping_still_holds_incomplete_or_masked_addresses(db_session, address):
     raw = workbook(values=[NO, "买家已付款", "柜", "洞石", "姓名", address, "13800000000"])
@@ -61,3 +64,12 @@ def test_valid_shipping_address_does_not_create_purchase_quantity_or_child(db_se
     assert order.customer_address == CLEAR
     assert order.qty == 0 and order.platform_field_state.get("shipping_only")
     assert not list(db_session.scalars(select(OrderDetail)))
+
+
+def test_named_living_area_is_preserved_without_inventing_building_number(db_session):
+    address = "广东省 东莞市 null 松山湖管委会明诚科技生活区(000000)"
+    expected = "广东省 东莞市 松山湖管委会明诚科技生活区(000000)"
+    raw = workbook(values=[NO, "买家已付款", "柜", "洞石", "姓名", address, "13800000000"])
+    importer.import_taobao_orders(db_session, "shipping.xlsx", raw)
+    db_session.expire_all()
+    assert db_session.scalar(select(Order)).customer_address == expected
