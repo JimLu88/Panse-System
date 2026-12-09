@@ -104,7 +104,7 @@ def save_note(db, *, batch_id, table_key, row_id, note, expected_revision, autho
     cash_id = _cash_id(component or {}) or _cash_id(payload)
     cash = _record(db, batch_id, "input_cash_events", cash_id) if cash_id else None
     order_anchor = None
-    if table_key in {"orders", "calculation_02"} and isinstance(payload, dict) and "gross_cents" in payload:
+    if table_key in {"orders", "calculation_02", "return_disposals"} and isinstance(payload, dict) and "gross_cents" in payload:
         order_anchor = {"id": str(row_id), "gross_cents": payload.get("gross_cents"),
                         "refund_cents": payload.get("refund_cents", 0)}
     context = {"batch_id": batch_id, "table_key": table_key, "row_id": str(row_id),
@@ -175,6 +175,24 @@ def _apply_one(snapshot, note, context):
     if not note.note.strip():
         return {**outcome, "state": "withdrawn", "reason": "备注已撤回，本次按原始来源重新计算。", "action": "需要调整时仍填写同一列。"}
     n = snapshot["normalized"]
+    if note.table_key == "return_disposals":
+        from app.services.unified_finance_return_disposal import apply_return_disposal_override
+        oid = str(note.row_id)
+        order_fact = next((o for o in n.get("orders", []) if str(o.get("id")) == oid), None)
+        refund_total = sum(int(r.get("amount_cents") or 0) for r in n.get("refunds", []) if str(r.get("order_id")) == oid)
+        current_anchor = ({"id": oid, "gross_cents": order_fact.get("gross_cents"), "refund_cents": refund_total}
+                          if order_fact else None)
+        if not context or not context.get("order_anchor") or current_anchor != context.get("order_anchor"):
+            return {**outcome, "state": "stale_source",
+                    "reason": "该退货单实付或有效退款金额发生变化，原处置备注暂停套用。",
+                    "action": "请在《退货实物处置台账》核对最新金额后重新确认【你的备注】。"}
+        applied, delta, msg = apply_return_disposal_override(
+            n, oid, note.note, origin=note.origin, note_id=note.id)
+        if not applied:
+            return {**outcome, "reason": msg,
+                    "action": "请在【你的备注】填：现货重发(可附单号) / 特价变现 金额 / 报废(或抵厂 金额) / 待处置。"}
+        return {**outcome, "state": "applied_to_preview", "category": "退货实物处置",
+                "cost_change_cents": delta, "reason": msg, "action": "等待新批次飞书公式验算。"}
     if note.table_key in {"orders", "calculation_02"} or (context and context.get("order_anchor")):
         from app.services.unified_finance_order_rules import VALID_MODES, apply_order_mode_override
         raw_text = note.note.strip()

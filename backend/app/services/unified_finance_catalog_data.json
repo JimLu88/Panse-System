@@ -5266,6 +5266,24 @@
       "dataset": "transaction_statistics",
       "read_only": true,
       "allowed_note": false
+    },
+    {
+      "table_key": "calculation_12",
+      "name": "退货实物处置台账",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "return_disposals",
+      "read_only": false,
+      "allowed_note": true
+    },
+    {
+      "table_key": "calculation_13",
+      "name": "订单参数去重与退款核对表",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "orders",
+      "read_only": true,
+      "allowed_note": false
     }
   ],
   "base_limits": [
@@ -5283,7 +5301,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 6,
-      "planned_total": 59
+      "planned_total": 61
     },
     {
       "base_key": "business_sources",

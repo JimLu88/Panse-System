@@ -111,7 +111,7 @@ class FormulaCalculation:
         return created
 
     def initialize(self):
-        for key in ['foundation_04','foundation_06','foundation_12','foundation_13','foundation_19','calculation_01','calculation_02','calculation_03','calculation_04']:
+        for key in ['foundation_04','foundation_06','foundation_12','foundation_13','foundation_19','calculation_01','calculation_02','calculation_03','calculation_04','calculation_12','calculation_13']:
             fields=self.prepare_fields(key)
             for spec in SPECIAL[key]:
                 if spec['field_name'] not in fields:

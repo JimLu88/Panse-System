@@ -22,7 +22,8 @@ from app.services.unified_finance_pricing import money_cents, positive_quantity
 
 PARAM_TABLE = "foundation_19"
 ORDER_CALC_TABLE = "calculation_02"
-RULE_VERSION = "order-rules-5mode-20261206-v1"
+ORDER_AUDIT_TABLE = "calculation_13"
+RULE_VERSION = "order-rules-5mode-20261209-v2"
 
 VALID_MODES = (
     "常规五分项",
@@ -52,6 +53,13 @@ PARAM_NUMERIC_FIELDS = (
     "榉木运费我方比例百分数",
     "本批榉木运费原总额分",
     "本批榉木运费我方合计分",
+    "保证金退款归位开关",
+    "多子单退货剔除开关",
+    "多子单退货容差分",
+    "定制凑价单价阈值分",
+    "床含铺板截止日整数",
+    "床含铺板实账门槛分",
+    "退货待处置计损百分数",
 )
 
 ORDER_RULE_TEXT_FIELDS = (
@@ -76,6 +84,18 @@ ORDER_RULE_NUMERIC_FIELDS = (
     "实账打包分",
     "实账物流分",
     "实账安装分",
+)
+
+ORDER_AUDIT_NUMERIC_FIELDS = (
+    "下单日整数",
+    "淘宝原表退款分",
+    "保证金归位退款分",
+    "表内原配件预估分",
+    "产品表床铺板分",
+    "实账木作分",
+    "实账配件分",
+    "已退子单预估分",
+    "凑价放大虚增分",
 )
 
 SAMPLE_KEYWORDS = ("样块", "小样", "样品")
@@ -175,6 +195,27 @@ def load_rule_parameters(settings: dict[str, Any] | None = None) -> dict[str, in
                 pass
         return default_pct
 
+    def flag_int(key: str, default_on: int) -> int:
+        raw = str(s.get(key) or "").strip().lower()
+        if not raw:
+            return default_on
+        if raw in ("1", "true", "on", "yes"):
+            return 1
+        if raw in ("0", "false", "off", "no"):
+            return 0
+        return default_on
+
+    def day_int(key: str, default_ymd: int) -> int:
+        raw = re.sub(r"[^0-9]", "", str(s.get(key) or "").strip())
+        if len(raw) >= 8:
+            try:
+                val = int(raw[:8])
+                if 20000101 <= val <= 20991231:
+                    return val
+            except ValueError:
+                pass
+        return default_ymd
+
     return {
         "样块单块木作分": pos_cents("fin_sample_wood_unit", "6"),
         "样块每单打包分": pos_cents("fin_sample_packing", "2"),
@@ -191,7 +232,138 @@ def load_rule_parameters(settings: dict[str, Any] | None = None) -> dict[str, in
         "榉木运费我方比例百分数": pct_int("fin_beech_freight_our_pct", 30),
         "本批榉木运费原总额分": 0,
         "本批榉木运费我方合计分": 0,
+        "保证金退款归位开关": flag_int("fin_margin_refund_reclassify_on", 1),
+        "多子单退货剔除开关": flag_int("fin_suborder_refund_exclude_on", 1),
+        "多子单退货容差分": pos_cents("fin_suborder_refund_tol_yuan", "1"),
+        "定制凑价单价阈值分": pos_cents("fin_custom_unit_qty_max_yuan", "1000"),
+        "床含铺板截止日整数": day_int("fin_bed_slat_included_until", 20261112),
+        "床含铺板实账门槛分": pos_cents("fin_bed_slat_actual_min_yuan", "2350"),
+        "退货待处置计损百分数": pct_int("fin_return_pending_loss_pct", 100),
     }
+
+
+def order_day_int(value: Any) -> int:
+    raw = re.sub(r"[^0-9]", "", str(value or "")[:10])
+    if len(raw) == 8:
+        try:
+            v = int(raw)
+            if 20000101 <= v <= 20991231:
+                return v
+        except ValueError:
+            pass
+    return 0
+
+
+_CHERRY_BED_PREFIXES = ("PPS2633010", "PPS2633011", "PPS2633012", "2633010", "2633011", "2633012")
+
+
+def bed_slat_component_cents(
+    sku_code: str | None,
+    sku_name: str | None,
+    product_name: str | None,
+    raw_parts_est_cents: int | None,
+) -> int:
+    """Return product-table bed-slat cents included in external_parts_cost for cherry-wood beds.
+
+    Matches 20261007家具产品表.xlsx (工厂价 R55-R79):
+      - Beech slats (榉木铺板): 1.2m=590, 1.35m=610, 1.5m=630, 1.8m=650 CNY
+      - Pine slats  (松木铺板): 1.2m=160, 1.35m/1.5m=180, 1.8m=200 CNY
+    """
+    if raw_parts_est_cents is None or raw_parts_est_cents <= 0:
+        return 0
+    sc = str(sku_code or "").strip()
+    sn = str(sku_name or "").strip()
+    pn = str(product_name or "").strip()
+    if "床头柜" in sn or ("床头柜" in pn and "床" not in sn):
+        return 0
+    is_cherry_bed = any(sc.startswith(p) for p in _CHERRY_BED_PREFIXES) or (
+        any(k in f"{sn} {pn}" for k in ("箱体床", "齐边床", "静音床")) and "樱桃木" in f"{sn} {pn}"
+    )
+    if not is_cherry_bed:
+        return 0
+    tail2 = sc[-2:] if len(sc) >= 2 and sc[-2:].isdigit() else ""
+    is_pine = "松木铺板" in sn or (
+        any(sc.startswith(p) for p in ("PPS2633010", "PPS2633011", "2633010", "2633011"))
+        and tail2 in {"15", "16", "17", "18"}
+    )
+    text = f"{sn} {pn}"
+    if "1.2米" in text or "120" in text or tail2 in {"11", "15", "19"}:
+        slat = 16000 if is_pine else 59000
+    elif "1.35米" in text or "135" in text or tail2 in {"12", "16", "20"}:
+        slat = 18000 if is_pine else 61000
+    elif "1.5米" in text or "150" in text or tail2 in {"13", "17", "21"} or (sc.startswith("PPS2633012") and tail2 == "11"):
+        slat = 18000 if is_pine else 63000
+    elif "1.8米" in text or "180" in text or tail2 in {"14", "18", "22"} or (sc.startswith("PPS2633012") and tail2 == "12"):
+        slat = 20000 if is_pine else 65000
+    else:
+        slat = 18000 if is_pine else 63000
+    # Special check for PPS2633012032711 (1.5m 箱体床软包=63000) & PPS2633012032712 (1.8m=65000)
+    if sc == "PPS2633012032711":
+        slat = 63000
+    elif sc in {"PPS2633012032712", "PPS2633012032714"}:
+        slat = 65000
+    elif sc == "PPS2633012032713":
+        slat = 63000
+    return slat if raw_parts_est_cents >= slat else 0
+
+
+def compute_bed_slat_deduction_cents(
+    day_int: int,
+    slat_cents: int,
+    raw_parts_est_cents: int,
+    actual_wood_cents: int | None,
+    has_actual_parts: bool,
+    params: dict[str, int],
+) -> int:
+    """Exact integer-fen mirror of calculation_02 formula 床铺板去重扣减分."""
+    if (
+        slat_cents > 0
+        and day_int > 0
+        and day_int <= int(params.get("床含铺板截止日整数", 20261112))
+        and actual_wood_cents is not None
+        and actual_wood_cents >= int(params.get("床含铺板实账门槛分", 235000))
+        and not has_actual_parts
+    ):
+        return min(max(0, int(raw_parts_est_cents)), int(slat_cents))
+    return 0
+
+
+_CUSTOM_UNIT_KW = ("定制", "咨询", "专拍", "1㎡", "补差", "差价", "改尺寸", "微调")
+
+
+def is_unit_priced_custom_line(sku_code: str | None, product_code: str | None, sku_name: str | None) -> bool:
+    if is_custom_order_sku(sku_code, product_code):
+        return True
+    sn = str(sku_name or "").strip()
+    return any(k in sn for k in _CUSTOM_UNIT_KW)
+
+
+def find_unique_amount_subset(
+    children: list[dict[str, Any]],
+    target_cents: int,
+    tol_cents: int,
+) -> list[dict[str, Any]] | None:
+    """Return the unique proper non-empty subset of children summing to target_cents ± tol_cents."""
+    n = len(children)
+    if n < 2 or n > 14 or target_cents <= 0:
+        return None
+    amounts = []
+    for c in children:
+        try:
+            amt = money_cents(c.get("amount"))
+        except ValueError:
+            amt = None
+        if amt is None or amt <= 0:
+            return None
+        amounts.append(amt)
+    matches = []
+    for mask in range(1, (1 << n) - 1):
+        s = sum(amounts[i] for i in range(n) if (mask >> i) & 1)
+        if abs(s - target_cents) <= tol_cents:
+            matches.append([children[i] for i in range(n) if (mask >> i) & 1])
+            if len(matches) > 1:
+                return None
+    return matches[0] if len(matches) == 1 else None
 
 
 BEECH_FACTORY_COUNTERPARTIES = frozenset({"**男", "*伟男", "程卫燕(**男)", "伟男(**男)", "简爱(**男)"})
@@ -505,6 +677,12 @@ def install_order_rule_inputs(calc) -> None:
     for spec in specs:
         if spec["field_name"] not in existing_orders:
             calc.ensure_input_field(ORDER_CALC_TABLE, spec)
+    if ORDER_AUDIT_TABLE in getattr(calc.client, "state", {}).get("tables", {}):
+        existing_audit = calc.prepare_fields(ORDER_AUDIT_TABLE)
+        audit_specs = [field("参数集")] + [field(n, 2, formatter="0") for n in ORDER_AUDIT_NUMERIC_FIELDS]
+        for spec in audit_specs:
+            if spec["field_name"] not in existing_audit:
+                calc.ensure_input_field(ORDER_AUDIT_TABLE, spec)
     if isinstance(getattr(calc.client, "state", None), dict):
         calc.client.state["order_manual_mode_field_ready"] = True
 
@@ -582,6 +760,37 @@ def install_order_rule_formulas(calc) -> None:
         f'{net_paid}*100>={std_cost}*{param("片段成本占比百分数")}),"疑似打折亏损单待核","")))))',
     )
 
+    tables_state = getattr(calc.client, "state", {}).get("tables", {})
+    if ORDER_AUDIT_TABLE in tables_state:
+        akey = ORDER_AUDIT_TABLE
+        ar = lambda name: calc.ref(akey, name)
+        aparam = lambda col: calc.filtered(PARAM_TABLE, col, akey, p_matches)
+        calc.formula(
+            akey,
+            "参数核算有效退款分",
+            f'({ar("淘宝原表退款分")}+IF({aparam("保证金退款归位开关")}=1,{ar("保证金归位退款分")},0))',
+        )
+        calc.formula(
+            akey,
+            "床铺板去重扣减分",
+            f'IF(AND({ar("产品表床铺板分")}>0,{ar("下单日整数")}>0,'
+            f'{ar("下单日整数")}<={aparam("床含铺板截止日整数")},'
+            f'{ar("实账木作分")}>={aparam("床含铺板实账门槛分")},{ar("实账配件分")}<0),'
+            f'MIN({ar("表内原配件预估分")},{ar("产品表床铺板分")}),0)',
+        )
+        calc.formula(
+            akey,
+            "子单与凑价去重扣减分",
+            f'(IF({aparam("多子单退货剔除开关")}=1,{ar("已退子单预估分")},0)'
+            f'+IF({aparam("定制凑价单价阈值分")}>0,{ar("凑价放大虚增分")},0))',
+        )
+        if "calculation_12" in tables_state:
+            calc.formula(
+                akey,
+                "退货台账联动计损分",
+                calc.filtered("calculation_12", "本单退货总计损分", akey, [("批次", "批次"), ("订单编号", "订单编号")]),
+            )
+
 
 def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     norm = snapshot.get("normalized") if isinstance(snapshot, dict) else {}
@@ -615,8 +824,18 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
         "logistics": "物流",
         "install": "安装",
     }
+    tables_state = getattr(calc.client, "state", {}).get("tables", {})
+    has_c12 = "calculation_12" in tables_state
+    has_c13 = ORDER_AUDIT_TABLE in tables_state
+    disposal_loss_by_oid = {
+        str(d["id"]): int(d.get("total_loss_cents") or 0)
+        for d in result.get("datasets", {}).get("return_disposals", [])
+        if isinstance(d, dict) and d.get("id")
+    }
     order_additions = []
+    audit_rows = []
     expected_orders = {}
+    expected_audit = {}
     for item in result.get("datasets", {}).get("orders", []):
         oid = str(item["id"])
         rec_id = f"{calc.batch}:{oid}"
@@ -656,6 +875,14 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
             if item.get("gross_cents") is None:
                 final_val = None
             detail_parts = [str(rule_info.get("product_label") or "").strip(), str(rule_info.get("reason") or "").strip()]
+            day_i = int(operands.get("下单日整数") or order_day_int(item.get("order_date")))
+            margin_ref = int(operands.get("保证金归位退款分") or 0)
+            total_ref = int(item.get("refund_cents") or 0)
+            tb_ref = int(operands.get("淘宝原表退款分") if "淘宝原表退款分" in operands else max(0, total_ref - margin_ref))
+            raw_parts_est = int(operands.get("表内原配件预估分") if "表内原配件预估分" in operands else (operands.get("原预估配件分") or 0))
+            slat_c = int(operands.get("产品表床铺板分") or 0)
+            ref_sub_c = int(operands.get("已退子单预估分") or 0)
+            qty_inf_c = int(operands.get("凑价放大虚增分") or 0)
             compact_ops = {
                 "允许人工模式": int(operands.get("允许人工模式", 1)),
                 "插座个数": int(operands.get("插座个数") or 0),
@@ -664,18 +891,31 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
             for cn_cat in ("木作", "配件", "打包", "物流", "安装"):
                 compact_ops[f"原预估{cn_cat}分"] = int(operands.get(f"原预估{cn_cat}分") or 0)
                 compact_ops[f"实账{cn_cat}分"] = int(operands[f"实账{cn_cat}分"]) if operands.get(f"有{cn_cat}实账") else -1
+            audit_ops = {
+                "下单日整数": day_i,
+                "淘宝原表退款分": tb_ref,
+                "保证金归位退款分": margin_ref,
+                "表内原配件预估分": raw_parts_est,
+                "产品表床铺板分": slat_c,
+                "实账木作分": compact_ops["实账木作分"],
+                "实账配件分": compact_ops["实账配件分"],
+                "已退子单预估分": ref_sub_c,
+                "凑价放大虚增分": qty_inf_c,
+            }
+            detail_str = "｜".join(p for p in detail_parts if p)
             row = {
                 "记录编号": rec_id,
                 "参数集": "default",
                 "系统识别模式": str(rule_info["system_mode"]),
                 "人工指定模式": str(rule_info.get("feishu_manual_mode") or ""),
-                "详情": "｜".join(p for p in detail_parts if p),
+                "详情": detail_str,
                 **compact_ops,
             }
         else:
             gross = item.get("gross_cents")
             known = gross is not None
             phys_cost = sum(int(c.get("cost_cents") or 0) for c in comp_by_order.get(oid, []))
+            tb_ref = int(item.get("refund_cents") or 0)
             compact_ops = {
                 "允许人工模式": 1,
                 "插座个数": 0,
@@ -683,12 +923,24 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
                 **{f"原预估{cn_cat}分": 0 for cn_cat in ("木作", "配件", "打包", "物流", "安装")},
                 **{f"实账{cn_cat}分": -1 for cn_cat in ("木作", "配件", "打包", "物流", "安装")},
             }
+            audit_ops = {
+                "下单日整数": order_day_int(item.get("order_date")),
+                "淘宝原表退款分": tb_ref,
+                "保证金归位退款分": 0,
+                "表内原配件预估分": 0,
+                "产品表床铺板分": 0,
+                "实账木作分": -1,
+                "实账配件分": -1,
+                "已退子单预估分": 0,
+                "凑价放大虚增分": 0,
+            }
+            detail_str = "合成快照基准"
             row = {
                 "记录编号": rec_id,
                 "参数集": "default",
                 "系统识别模式": "常规五分项",
                 "人工指定模式": "",
-                "详情": "合成快照基准",
+                "详情": detail_str,
                 **compact_ops,
             }
             std_val = phys_cost
@@ -699,8 +951,48 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
             "常规基准商品分": std_val,
             "规则核算商品分": final_val,
         }
+        if has_c13:
+            audit_rows.append(
+                {
+                    **calc.base_row(
+                        {
+                            "id": oid,
+                            "order_no": oid,
+                            "order_id": oid,
+                            "month": str(item.get("month") or ""),
+                            "category": "参数去重核对",
+                        }
+                    ),
+                    "参数集": "default",
+                    "详情": detail_str,
+                    **audit_ops,
+                }
+            )
+            exp_eff_ref = audit_ops["淘宝原表退款分"] + (
+                audit_ops["保证金归位退款分"] if int(params.get("保证金退款归位开关", 1)) == 1 else 0
+            )
+            exp_slat_ded = compute_bed_slat_deduction_cents(
+                audit_ops["下单日整数"],
+                audit_ops["产品表床铺板分"],
+                audit_ops["表内原配件预估分"],
+                audit_ops["实账木作分"] if audit_ops["实账木作分"] >= 0 else None,
+                audit_ops["实账配件分"] >= 0,
+                params,
+            )
+            exp_sub_ded = (
+                (audit_ops["已退子单预估分"] if int(params.get("多子单退货剔除开关", 1)) == 1 else 0)
+                + (audit_ops["凑价放大虚增分"] if int(params.get("定制凑价单价阈值分", 100000)) > 0 else 0)
+            )
+            exp_audit_row = {
+                "参数核算有效退款分": exp_eff_ref,
+                "床铺板去重扣减分": exp_slat_ded,
+                "子单与凑价去重扣减分": exp_sub_ded,
+            }
+            if has_c12:
+                exp_audit_row["退货台账联动计损分"] = disposal_loss_by_oid.get(oid, 0)
+            expected_audit[rec_id] = exp_audit_row
 
-    calc._unified_order_rule_expected = {
+    expected_map: dict[str, dict[str, dict[str, Any]]] = {
         PARAM_TABLE: {
             param_row["记录编号"]: {
                 "榉木运费工厂比例百分数": 100 - int(params["榉木运费我方比例百分数"]),
@@ -708,7 +1000,15 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
         },
         ORDER_CALC_TABLE: expected_orders,
     }
-    return {PARAM_TABLE: [param_row], ORDER_CALC_TABLE: order_additions}
+    out_rows: dict[str, list[dict[str, Any]]] = {
+        PARAM_TABLE: [param_row],
+        ORDER_CALC_TABLE: order_additions,
+    }
+    if has_c13:
+        expected_map[ORDER_AUDIT_TABLE] = expected_audit
+        out_rows[ORDER_AUDIT_TABLE] = audit_rows
+    calc._unified_order_rule_expected = expected_map
+    return out_rows
 
 
 def expected_order_rule_values(calc) -> dict[str, dict[str, dict[str, Any]]]:

@@ -59,6 +59,10 @@ SETTING_KEYS = {
     "refill_freight_default", "fin_beech_freight_our_pct",
     "fin_sample_wood_unit", "fin_sample_packing", "fin_sample_freight",
     "fin_sample_paid_divisor", "fin_sample_max_paid",
+    "fin_margin_refund_reclassify_on", "fin_suborder_refund_exclude_on",
+    "fin_suborder_refund_tol_yuan", "fin_custom_unit_qty_max_yuan",
+    "fin_bed_slat_included_until", "fin_bed_slat_actual_min_yuan",
+    "fin_return_pending_loss_pct",
 }
 PRIVATE_FIELDS = {
     "account_no", "customer_name", "customer_phone", "customer_address",
@@ -226,12 +230,15 @@ class _Normalizer:
             "payments", "allocations", "budgets", "gaps", "price_snapshots",
             "purchase_headers", "purchase_lines", "payables", "balance_sources",
             "actual_cost_evidence", "manual_decisions", "period_expense_candidates", "receivables", "price_formula_rows", "source_coverage",
-            "order_rule_rows",
+            "order_rule_rows", "return_disposals",
         )}
         from app.services.unified_finance_order_rules import load_rule_parameters
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
+        self.margin_refund_by_oid: dict[str, int] = {}
+        self.margin_refund_tx_by_oid: dict[str, set[str]] = defaultdict(set)
+        self.effective_refund_by_oid: dict[str, int] = {}
         self.orders = {str(r.get("order_no")): r for r in self.tables.get("orders", [])}
         self.active_orders = {}
         self.cash_by_id = {}
@@ -407,16 +414,123 @@ class _Normalizer:
                      component=identity, blocking=True)
         return row
 
+    def _detect_margin_order_refund(self, oid: str, gross: int | None, stored_refund: int | None) -> tuple[int, str | None, list[str]]:
+        """Identify verified enterprise Alipay guarantee-funded order refunds when stored refund_amount == 0."""
+        if int(self.rule_params.get("保证金退款归位开关", 1)) != 1:
+            return 0, None, []
+        if gross is None or gross <= 0 or (stored_refund or 0) > 0:
+            return 0, None, []
+        matched_flows = []
+        seen_identities = set()
+        for flow in self.tables.get("alipay_flows", []):
+            day = iso_day(self.cash_timestamp(flow))
+            if not day or day > self.as_of:
+                continue
+            acc = ACCOUNT_ALIASES.get(flow.get("account"), flow.get("account"))
+            if acc != "企业号":
+                continue
+            if flow.get("transaction_type") != "其它" or flow.get("reconciliation_type") not in {"refund", "refund_out"}:
+                continue
+            pno = str(flow.get("platform_order_no") or "")
+            rel = str(flow.get("related_order_no") or "")
+            rmk = str(flow.get("remark") or "")
+            if rel != "T200P" + oid or (pno and pno != oid):
+                continue
+            if "保证金退款-" not in rmk or not re.search(r"T200P" + re.escape(oid) + r"(?![0-9])", rmk):
+                continue
+            if any(w in rmk for w in ("消费券", "划转", "过户", "内部转账")):
+                continue
+            amt = self.amount(flow, "amount", f"flow:{flow.get('id')}")
+            if amt is None or amt >= 0:
+                continue
+            dedup_id = (acc, flow.get("transaction_no"), flow.get("transaction_type"), amt,
+                        self.amount(flow, "balance", f"flow:{flow.get('id')}"),
+                        self.cash_timestamp(flow) if flow.get("balance") is None else None)
+            if dedup_id in seen_identities:
+                continue
+            seen_identities.add(dedup_id)
+            matched_flows.append((flow, -amt, day))
+        if not matched_flows:
+            return 0, None, []
+        total_margin = sum(v for _, v, _ in matched_flows)
+        if total_margin <= 0 or total_margin > gross:
+            return 0, None, []
+        tx_nos = sorted({str(f.get("transaction_no") or "") for f, _, _ in matched_flows if f.get("transaction_no")})
+        latest_day = max(d for _, _, d in matched_flows)
+        return total_margin, latest_day, tx_nos
+
+    def _register_return_disposal(
+        self,
+        o: dict[str, Any],
+        oid: str,
+        month: str,
+        gross: int,
+        eff_refund: int,
+        *,
+        default_status: str,
+        wood_cents: int,
+        parts_cents: int,
+        srv_breakdown: dict[str, int],
+        has_wood_bill: bool,
+        source_state: str,
+        treatment: str,
+        default_recovery_cents: int = 0,
+    ) -> tuple[int, int, int]:
+        from app.services.unified_finance_return_disposal import compute_disposal_loss_cents
+        pending_pct = int(self.rule_params.get("退货待处置计损百分数", 100))
+        body_orig = max(0, int(wood_cents or 0)) + max(0, int(parts_cents or 0))
+        srv_total = sum(max(0, int(v or 0)) for v in srv_breakdown.values())
+        rec_c = max(0, int(default_recovery_cents or 0))
+        net_body, total_loss, saved_c = compute_disposal_loss_cents(
+            default_status, body_orig, rec_c, srv_total, pending_pct
+        )
+        label_parts = [str(o.get(k) or "").strip() for k in ("product_name", "sku", "sku_code") if str(o.get(k) or "").strip()]
+        fo_nos = ",".join(str(r.get("factory_order_no") or "") for r in self.factory.get(oid, []) if r.get("factory_order_no"))
+        self.n["return_disposals"].append({
+            "id": oid,
+            "order_id": oid,
+            "month": month,
+            "product_label": " / ".join(dict.fromkeys(label_parts))[:120],
+            "factory_nos": fo_nos,
+            "source_return_state": source_state,
+            "default_status": default_status,
+            "effective_status": default_status,
+            "human_note": "",
+            "target_order_id": "",
+            "recovery_cents": rec_c,
+            "gross_cents": int(gross or 0),
+            "refund_cents": int(eff_refund or 0),
+            "wood_actual_cents": max(0, int(wood_cents or 0)),
+            "parts_incurred_cents": max(0, int(parts_cents or 0)),
+            "service_incurred_cents": srv_total,
+            "service_breakdown_cents": {k: max(0, int(srv_breakdown.get(k) or 0)) for k in ("packing", "logistics", "install")},
+            "net_body_loss_cents": net_body,
+            "total_loss_cents": total_loss,
+            "saved_cents": saved_c,
+            "has_wood_bill": bool(has_wood_bill),
+            "treatment": treatment,
+        })
+        return net_body, total_loss, saved_c
+
     def normalize_orders(self):
         returned = {str(a.get("platform_order_no")) for a in self.tables.get("after_sales", [])
                     if a.get("second_inbound_confirmed") == "已确认"}
+        aftersales_by_oid = defaultdict(list)
+        for a in self.tables.get("after_sales", []):
+            pno = str(a.get("platform_order_no") or "")
+            aftersales_by_oid[pno].append(a)
+            if pno.startswith("T200P"):
+                aftersales_by_oid[pno[5:]].append(a)
         receipt_net = defaultdict(int)
         for flow in self.tables.get("alipay_flows", []):
             day = iso_day(self.cash_timestamp(flow))
-            if day and day <= self.as_of and flow.get("reconciliation_type") in {"customer_payment", "refund"}:
+            if day and day <= self.as_of and flow.get("reconciliation_type") in {"customer_payment", "refund", "refund_out"}:
                 value = self.amount(flow, "amount", f"flow:{flow.get('id')}")
                 if value is not None:
-                    receipt_net[str(flow.get("platform_order_no") or "")] += value
+                    pno = str(flow.get("platform_order_no") or "")
+                    if not pno and str(flow.get("related_order_no") or "").startswith("T200P"):
+                        pno = str(flow.get("related_order_no"))[5:]
+                    receipt_net[pno] += value
         for o in self.tables.get("orders", []):
             oid = str(o.get("order_no") or o.get("id"))
             month = self.month(o.get("order_date"))
@@ -445,10 +559,16 @@ class _Normalizer:
                     self.gap("missing_order_receipt", "订单实付未知，未虚构收入", key=oid, blocking=True, month=month)
             if gross is not None and gross <= 0:
                 continue
-            refund = self.amount(o, "refund_amount", oid)
+            stored_refund = self.amount(o, "refund_amount", oid)
             gross_evidence = None
             if gross is not None:
-                gross, gross_evidence = self.verified_refunded_gross(o, gross, refund)
+                gross, gross_evidence = self.verified_refunded_gross(o, gross, stored_refund)
+            margin_refund, margin_day, margin_txs = self._detect_margin_order_refund(oid, gross, stored_refund)
+            if margin_refund > 0:
+                self.margin_refund_by_oid[oid] = margin_refund
+                self.margin_refund_tx_by_oid[oid].update(margin_txs)
+            refund = (stored_refund or 0) + margin_refund if (stored_refund is not None or margin_refund > 0) else None
+            self.effective_refund_by_oid[oid] = refund or 0
             self.active_orders[oid] = o
             self.n["orders"].append({"id": oid, "month": month, "gross_cents": gross,
                 **({"receipt_amount_unknown": True} if gross is None else {}),
@@ -457,10 +577,18 @@ class _Normalizer:
                 "quantity": positive_quantity(o.get("qty")), "is_custom": bool(o.get("is_custom")),
                 "is_customer_delayed": bool(o.get("is_customer_delayed")), "source_id": f"orders:{o.get('id')}",
                 **({"gross_evidence": gross_evidence} if gross_evidence else {})})
-            if refund and refund > 0:
+            if stored_refund and stored_refund > 0:
                 self.n["refunds"].append({"id": f"order:{oid}:refund", "order_id": oid,
-                    "month": month, "amount_cents": refund, "event_date": iso_day(o.get("refund_date")),
+                    "month": month, "amount_cents": stored_refund, "event_date": iso_day(o.get("refund_date")),
                     "source_basis": "stored_order_refund; order-month operating view"})
+            if margin_refund > 0:
+                self.n["refunds"].append({"id": f"order:{oid}:margin_refund", "order_id": oid,
+                    "month": month, "amount_cents": margin_refund, "event_date": margin_day,
+                    "source_basis": "verified_alipay_guarantee_refund; parameter_switched_order_refund"})
+                self.n["manual_decisions"].append({
+                    "order_id": oid, "decision": "margin_refund_reclassified_to_order_refund",
+                    "amount_cents": margin_refund, "transaction_nos": margin_txs, "legacy_write": False,
+                })
             if gross is not None and refund is not None and refund > gross:
                 self.gap("refund_exceeds_receipt", "退款超过原实付，保留原数待核", key=oid, reserve=refund, month=month)
             price = resolve_order_pricing(o, self.source, lineage_index=self.price_lineage)
@@ -491,19 +619,20 @@ class _Normalizer:
                 self.n["manual_decisions"].append({"order_id": oid,
                     "amounts_cents": override["amounts_cents"], "metadata": safe_meta,
                     "issues": override["issues"], "source_id": f"orders:{o.get('id')}:parts_override"})
-            if self.manual_physical(o, oid, month, override, gross=gross, refund=refund):
-                pass
-            elif oid in returned and gross is not None and refund is not None and refund >= gross:
-                # Only confirmed physical return removes recovered goods. Service
-                # losses remain at actual incurred amount (or estimate if unbilled).
+            from app.services.unified_finance_order_rules import detect_primary_order_transfer, is_sample_order
+            primary_transfer_early = detect_primary_order_transfer(o, oid, self.orders)
+            if oid in returned and not primary_transfer_early and not is_sample_order(o, gross, self.rule_params) and gross is not None and refund is not None and refund >= gross:
+                # Confirmed physical return enters return_disposals with default "已当现货原价重发"
                 sunk_operands = {
                     "原实付输入分": gross, "原退款输入分": refund, "商品规则已知": 1,
                     "实收已知": 1, "五分项预估齐全": 1,
                 }
+                srv_map = {}
                 for category, estimate_field, actual_field in COMPONENTS[2:]:
                     actual = self.amount(o, actual_field, oid)
                     estimate = self.amount(o, estimate_field, oid)
                     settled_val = actual if actual is not None else (estimate or 0)
+                    srv_map[category] = settled_val
                     self.component(
                         oid, month, category, settled_val,
                         actual=actual if actual is not None else None,
@@ -515,8 +644,29 @@ class _Normalizer:
                     sunk_operands[f"有{cn}实账"] = 1
                 self.n["manual_decisions"].append({"order_id": oid, "decision": "confirmed_return_recovered_goods",
                                                    "source": "after_sales.second_inbound_confirmed"})
+                from app.services.unified_finance_order_rules import is_sample_order
+                w_act = self.amount(o, "actual_cost", oid) or 0
+                fo_bills = [self.amount(r, "factory_bill_amount", f"factory:{r.get('id')}") or 0 for r in self.factory.get(oid, []) if r.get("factory_bill_amount") is not None]
+                w_orig = max(w_act, sum(fo_bills))
+                if not is_sample_order(o, gross, self.rule_params) and (
+                    w_orig > 0
+                    or gross >= 50000
+                    or str(o.get("sku") or "").strip() in {"大件家具定制", "小件家具定制"}
+                ):
+                    self._register_return_disposal(
+                        o, oid, month, gross, refund,
+                        default_status="已当现货原价重发",
+                        wood_cents=w_orig,
+                        parts_cents=self.amount(o, "actual_parts", oid) or 0,
+                        srv_breakdown=srv_map,
+                        has_wood_bill=w_orig > 0,
+                        source_state="ERP售后已确认二次入库",
+                        treatment="ERP售后已确认二次入库：默认按已当现货原价重发免除重复本体成本，仅留履约实损",
+                    )
                 self._record_order_rule(o, oid, gross, refund, "退货入库仅留实损", sunk_operands,
                                         "确认退货入库：商品收回不计损，仅计实际打包物流安装")
+            elif self.manual_physical(o, oid, month, override, gross=gross, refund=refund):
+                pass
             else:
                 self.physical(o, oid, month, price, gross=gross, refund=refund)
             self.platform_and_tax(o, oid, month, gross)
@@ -564,11 +714,15 @@ class _Normalizer:
         return refund, evidence
 
     def _record_order_rule(self, o, oid, gross, refund, system_mode, operands, reason, *, manual_mode=""):
+        from app.services.unified_finance_order_rules import order_day_int
         label_parts = [str(o.get(k) or "").strip() for k in ("product_name", "sku", "sku_code") if str(o.get(k) or "").strip()]
         eff = manual_mode if manual_mode else system_mode
+        margin_ref = int(self.margin_refund_by_oid.get(oid, 0))
+        eff_ref = int(refund or 0)
+        tb_ref = max(0, eff_ref - margin_ref)
         base_ops = {
             "原实付输入分": gross or 0,
-            "原退款输入分": refund or 0,
+            "原退款输入分": eff_ref,
             "商品规则已知": int(gross is not None or system_mode == "常规五分项"),
             "实收已知": int(gross is not None),
             "订单件数": positive_quantity(o.get("qty")) or 1,
@@ -578,8 +732,17 @@ class _Normalizer:
             "原整单预估分": 0, "五分项预估齐全": 1,
             "实账木作分": 0, "实账配件分": 0, "实账打包分": 0, "实账物流分": 0, "实账安装分": 0,
             "有木作实账": 0, "有配件实账": 0, "有打包实账": 0, "有物流实账": 0, "有安装实账": 0,
+            "下单日整数": order_day_int(o.get("order_date")),
+            "淘宝原表退款分": tb_ref,
+            "保证金归位退款分": margin_ref,
+            "表内原配件预估分": 0,
+            "产品表床铺板分": 0,
+            "已退子单预估分": 0,
+            "凑价放大虚增分": 0,
         }
         base_ops.update(operands or {})
+        if "表内原配件预估分" not in (operands or {}):
+            base_ops["表内原配件预估分"] = int(base_ops.get("原预估配件分") or 0)
         self.n["order_rule_rows"].append({
             "order_id": oid,
             "product_label": " / ".join(dict.fromkeys(label_parts))[:120],
@@ -663,7 +826,7 @@ class _Normalizer:
             gross is not None and gross > 0 and refund is not None
             and refund * 100 >= gross * 99
             and not parent_match
-            and not any(m in note for m in (BARTER_MARKER, *REFUND_KEEP_COST_MARKERS))
+            and BARTER_MARKER not in note
             and not (str(o.get("sku") or "").strip() in {"大件家具定制", "小件家具定制"} and "开始制作" in full_note and "抵消" not in note)
         ):
             sunk = {}
@@ -671,19 +834,59 @@ class _Normalizer:
                 v = self.amount(o, af, oid)
                 if v is not None and v > 0:
                     sunk[cat] = v
+            raw_wood_act = self.amount(o, "actual_cost", oid) or 0
+            raw_parts_act = self.amount(o, "actual_parts", oid) or 0
             if has_positive_wood_bill:
-                w = self.amount(o, "actual_cost", oid) or 0
-                self.component(oid, month, "wood", w, actual=w,
-                    evidence={"source_id": f"orders:{o.get('id')}:actual_cost", "decision": "refunded_order_incurred_wood"})
-                ops = {"实账木作分": w, "有木作实账": 1}
+                w = raw_wood_act
+                if not is_sample_order(o, gross, self.rule_params):
+                    net_body, _, _ = self._register_return_disposal(
+                        o, oid, month, gross, refund,
+                        default_status="待处置压库中",
+                        wood_cents=w,
+                        parts_cents=raw_parts_act,
+                        srv_breakdown=sunk,
+                        has_wood_bill=True,
+                        source_state="已出厂账全退待核处置",
+                        treatment="已出工厂账单全额退款：自动记入退货实物处置台账，默认按参数表待处置比例保守计损（不虚加未发生配件/安装预估）",
+                    )
+                else:
+                    net_body = w
+                ops = {}
+                w_loss = min(w, net_body)
+                p_loss = max(0, net_body - w_loss) if raw_parts_act > 0 else 0
+                if w_loss + p_loss < net_body:
+                    w_loss = net_body
+                if w_loss > 0:
+                    self.component(oid, month, "wood", w_loss, actual=w_loss,
+                        evidence={"source_id": f"orders:{o.get('id')}:actual_cost", "decision": "refunded_order_incurred_wood"})
+                    ops["实账木作分"] = w_loss
+                    ops["有木作实账"] = 1
+                if p_loss > 0:
+                    self.component(oid, month, "parts", p_loss, actual=p_loss,
+                        evidence={"source_id": f"orders:{o.get('id')}:actual_parts", "decision": "refunded_order_incurred_parts"})
+                    ops["实账配件分"] = p_loss
+                    ops["有配件实账"] = 1
                 for cat, val in sunk.items():
                     self.component(oid, month, cat, val, actual=val,
                         evidence={"source_id": f"orders:{o.get('id')}", "decision": "refunded_order_incurred_service"})
                     cn = {"packing": "打包", "logistics": "物流", "install": "安装"}[cat]
                     ops[f"实账{cn}分"] = val
                     ops[f"有{cn}实账"] = 1
-                self._record_order_rule(o, oid, gross, refund, "纯实账直取", ops, "全额退款但已发生工厂及履约实账")
+                mode_name = "纯实账直取" if net_body > 0 else ("退货入库仅留实损" if sunk else "免商品本体")
+                self._record_order_rule(o, oid, gross, refund, mode_name, ops, "全额退款但已发生工厂及履约实账（已同步退货实物处置台账）")
                 return True
+            if raw_wood_act > 0 and "抵消" in note and not is_sample_order(o, gross, self.rule_params):
+                self._register_return_disposal(
+                    o, oid, month, gross, refund,
+                    default_status="已报废或抵厂拆料",
+                    wood_cents=raw_wood_act,
+                    parts_cents=0,
+                    srv_breakdown=sunk,
+                    has_wood_bill=False,
+                    source_state="工厂货款已抵消",
+                    treatment="已确认工厂货款全额抵消：商品本体净损0元，仅计已发生履约实损",
+                    default_recovery_cents=raw_wood_act,
+                )
             if sunk:
                 ops = {}
                 for cat, val in sunk.items():
@@ -828,9 +1031,162 @@ class _Normalizer:
             return True
         return False
 
+    def _resolve_suborder_and_qty_adjustments(
+        self,
+        o: dict[str, Any],
+        oid: str,
+        price: dict[str, Any],
+        values: dict[str, int | None],
+        *,
+        gross: int | None,
+        refund: int | None,
+        actual_wood: int | None,
+    ) -> tuple[dict[str, int | None], int, int]:
+        """Return (adjusted_values, refunded_suborder_est_cents, qty_inflation_est_cents) driven by foundation_19."""
+        from app.services.unified_finance_order_rules import (
+            find_unique_amount_subset,
+            is_unit_priced_custom_line,
+        )
+        out = dict(values)
+        refunded_sub_est = 0
+        qty_inflation_est = 0
+        sub_on = int(self.rule_params.get("多子单退货剔除开关", 1)) == 1
+        tol = int(self.rule_params.get("多子单退货容差分", 100))
+        unit_max = int(self.rule_params.get("定制凑价单价阈值分", 100000))
+
+        raw_children = [
+            r for r in self.tables.get("order_details", [])
+            if str(r.get("order_no")) == oid and r.get("source") == "import"
+            and r.get("sub_order_no") and str(r["sub_order_no"]) != oid
+            and not r.get("bom_material_code")
+        ]
+        dedup_children = []
+        seen_sub = set()
+        for c in raw_children:
+            sk = str(c["sub_order_no"])
+            if sk not in seen_sub:
+                seen_sub.add(sk)
+                dedup_children.append(c)
+
+        # 1. Multi-suborder partial-refund exclusion OR unpaid/dropped sub-order exclusion
+        if sub_on and len(dedup_children) >= 2 and gross is not None and gross > 0:
+            eff_ref = int(refund or 0)
+            retained = None
+            if 0 < eff_ref and eff_ref * 100 < gross * 99:
+                ref_subset = find_unique_amount_subset(dedup_children, eff_ref, tol)
+                if ref_subset:
+                    ref_subs = {str(x["sub_order_no"]) for x in ref_subset}
+                    retained = [x for x in dedup_children if str(x["sub_order_no"]) not in ref_subs]
+            elif eff_ref == 0:
+                total_c = sum((money_cents(x.get("amount")) or 0) for x in dedup_children)
+                if total_c > gross + tol:
+                    paid_subset = find_unique_amount_subset(dedup_children, gross, tol)
+                    if paid_subset:
+                        retained = paid_subset
+
+            if retained:
+                ret_snaps = [
+                    resolve_order_pricing(
+                        {"order_no": str(c["sub_order_no"]), "sku_code": c.get("sku_code"),
+                         "qty": c.get("qty"), "order_date": o.get("order_date")},
+                        self.source, lineage_index=self.price_lineage,
+                    )
+                    for c in retained
+                ]
+                if all(
+                    p["status"] in {"historical", "current_dated", "composed_children"}
+                    and p["quantity"]
+                    and all(p["unit_components_cents"].get(cat) is not None for cat in ("wood", "parts", "packing", "logistics", "install"))
+                    for p in ret_snaps
+                ):
+                    ret_totals = {
+                        cat: sum(int(p["unit_components_cents"][cat]) * int(p["quantity"]) for p in ret_snaps)
+                        for cat in ("wood", "parts", "packing", "logistics", "install")
+                    }
+                    # Guard: never remove refunded sub-order estimate if actual factory bill exceeds retained wood
+                    if (actual_wood or 0) <= ret_totals["wood"] + 20000:
+                        prev_sum = sum(int(v or 0) for v in out.values())
+                        new_sum = sum(ret_totals.values())
+                        if prev_sum > new_sum:
+                            refunded_sub_est = prev_sum - new_sum
+                            out.update(ret_totals)
+
+        # 2. Custom unit-pricing qty>=2 de-inflation on packing / logistics / install
+        if unit_max > 0 and refunded_sub_est == 0:
+            fo_qty_bills = [
+                positive_quantity(r.get("qty")) or 1
+                for r in self.factory.get(oid, [])
+                if r.get("factory_bill_amount") is not None
+            ]
+            # Check multi-child where one child is a custom unit-priced line with qty >= 2
+            if len(dedup_children) >= 2:
+                inflated_custom = []
+                for c in dedup_children:
+                    cq = positive_quantity(c.get("qty")) or 1
+                    camt = money_cents(c.get("amount")) or 0
+                    if cq >= 2 and camt > 0 and (camt // cq) < unit_max and is_unit_priced_custom_line(
+                        c.get("sku_code"), o.get("product_code"), c.get("sku_name")
+                    ):
+                        inflated_custom.append((c, cq))
+                if inflated_custom and not fo_qty_bills:
+                    # Estimate single-piece fulfillment for non-inflated standard siblings + 1 piece for each custom line
+                    other_pack, other_log, other_inst = 0, 0, 0
+                    valid_siblings = True
+                    inflated_subs = {str(c["sub_order_no"]) for c, _ in inflated_custom}
+                    for c in dedup_children:
+                        if str(c["sub_order_no"]) in inflated_subs:
+                            continue
+                        sp = resolve_order_pricing(
+                            {"order_no": str(c["sub_order_no"]), "sku_code": c.get("sku_code"),
+                             "qty": c.get("qty"), "order_date": o.get("order_date")},
+                            self.source, lineage_index=self.price_lineage,
+                        )
+                        if sp["status"] in {"historical", "current_dated"} and sp["quantity"]:
+                            other_pack += int(sp["unit_components_cents"].get("packing") or 0) * int(sp["quantity"])
+                            other_log += int(sp["unit_components_cents"].get("logistics") or 0) * int(sp["quantity"])
+                            other_inst += int(sp["unit_components_cents"].get("install") or 0) * int(sp["quantity"])
+                        else:
+                            valid_siblings = False
+                    if valid_siblings:
+                        for cat, sib_v in (("packing", other_pack), ("logistics", other_log), ("install", other_inst)):
+                            cur_v = out.get(cat)
+                            if cur_v is not None and cur_v > sib_v:
+                                rem = cur_v - sib_v
+                                # Check if remainder was multiplied by custom qty
+                                _, cq0 = inflated_custom[0]
+                                if cq0 >= 2 and rem >= cq0 * 3000:
+                                    one_unit = rem // cq0
+                                    fixed_v = sib_v + one_unit
+                                    qty_inflation_est += (cur_v - fixed_v)
+                                    out[cat] = fixed_v
+            else:
+                oq = positive_quantity(o.get("qty")) or 1
+                if (
+                    oq >= 2
+                    and gross is not None
+                    and gross > 0
+                    and (gross // oq) < unit_max
+                    and is_unit_priced_custom_line(o.get("sku_code"), o.get("product_code"), o.get("sku"))
+                    and (not fo_qty_bills or sum(fo_qty_bills) == 1)
+                ):
+                    for cat in ("packing", "logistics", "install"):
+                        cur_v = out.get(cat)
+                        if cur_v is not None and cur_v >= oq * 5000 and cur_v > (gross // 2):
+                            one_unit = cur_v // oq
+                            qty_inflation_est += (cur_v - one_unit)
+                            out[cat] = one_unit
+
+        return out, refunded_sub_est, qty_inflation_est
+
     def physical(self, o, oid, month, price, *, gross=None, refund=None):
         from app.services import sku_utils
-        from app.services.unified_finance_order_rules import half_up_cents
+        from app.services.unified_finance_order_rules import (
+            bed_slat_component_cents,
+            compute_bed_slat_deduction_cents,
+            half_up_cents,
+            is_custom_order_sku,
+            order_day_int,
+        )
         if gross is None and o.get("paid_amount") is not None:
             gross = self.amount(o, "paid_amount", oid)
             if refund is None:
@@ -890,8 +1246,57 @@ class _Normalizer:
         if values["wood"] is None and actuals["wood"] is not None:
             values["wood"] = actuals["wood"]
 
+        values, refunded_sub_est, qty_inflation_est = self._resolve_suborder_and_qty_adjustments(
+            o, oid, price, values, gross=gross, refund=refund, actual_wood=actuals["wood"]
+        )
+        raw_parts_before_slat = int(values["parts"] or 0) if values.get("parts") is not None else 0
+        slat_cents = bed_slat_component_cents(
+            o.get("sku_code"), o.get("sku"), o.get("product_name"), values.get("parts")
+        )
+        day_i = order_day_int(o.get("order_date"))
+        eff_wood_act = actuals["wood"] if (has_wood_bill and actuals["wood"] is not None) else None
+        slat_deduction = compute_bed_slat_deduction_cents(
+            day_i, slat_cents, raw_parts_before_slat, eff_wood_act, confirmed_parts, self.rule_params
+        )
+        if slat_deduction > 0 and values.get("parts") is not None:
+            values["parts"] = max(0, int(values["parts"]) - slat_deduction)
+
+        # Small custom shelf/part orders (<= 小额片段阈值分, e.g. 200 CNY shelf) with real wood bill
+        # must not inherit whole-cabinet 750 CNY trunk-freight/packing/install estimates
+        is_custom_sku_early = is_custom_order_sku(o.get("sku_code"), o.get("product_code"))
+        if (
+            is_custom_sku_early
+            and has_wood_bill
+            and gross is not None
+            and 0 < gross <= self.rule_params["小额片段阈值分"]
+            and (actuals["wood"] or 0) <= gross
+        ):
+            ops_small = {
+                "表内原配件预估分": raw_parts_before_slat,
+                "产品表床铺板分": slat_cents,
+                "已退子单预估分": refunded_sub_est,
+                "凑价放大虚增分": qty_inflation_est,
+            }
+            for cat, _, af in COMPONENTS:
+                av = actuals[cat]
+                if av is not None and av > 0:
+                    self.component(oid, month, cat, av, actual=av,
+                        evidence={"source_id": f"orders:{o.get('id')}:{af}", "decision": "small_custom_accessory_actual_only"})
+                    cn_s = {"wood": "木作", "parts": "配件", "packing": "打包", "logistics": "物流", "install": "安装"}[cat]
+                    ops_small[f"实账{cn_s}分"] = av
+                    ops_small[f"有{cn_s}分" if False else f"有{cn_s}实账"] = 1
+            self._record_order_rule(o, oid, gross, refund, "纯实账直取", ops_small,
+                "小额定制配件单已有真实工厂木作账单，按纯实账直取免套整柜运费模板")
+            return
+
+        extra_audit_ops = {
+            "表内原配件预估分": raw_parts_before_slat,
+            "产品表床铺板分": slat_cents,
+            "已退子单预估分": refunded_sub_est,
+            "凑价放大虚增分": qty_inflation_est,
+        }
         known_est_sum = sum(v for v in values.values() if v is not None and v >= 0)
-        whole_ref_est = max(saved or 0, known_est_sum)
+        whole_ref_est = known_est_sum if (refunded_sub_est > 0 or qty_inflation_est > 0) else max(saved or 0, known_est_sum)
         if (
             not has_wood_bill
             and net_paid is not None
@@ -908,7 +1313,7 @@ class _Normalizer:
                               "whole_reference_estimate_cents": whole_ref_est,
                               "formula_description": "无工厂账单小额补差/差价片段：净实收×85%"})
             cn_map = {"wood": "木作", "parts": "配件", "packing": "打包", "logistics": "物流", "install": "安装"}
-            ops = {f"原预估{cn_map[k]}分": (values[k] or 0) for k in cn_map}
+            ops = {**extra_audit_ops, **{f"原预估{cn_map[k]}分": (values[k] or 0) for k in cn_map}}
             ops["五分项预估齐全"] = int(all(v is not None for v in values.values()))
             ops["原整单预估分"] = whole_ref_est
             self._record_order_rule(o, oid, gross, refund, "片段比例85%", ops,
@@ -918,7 +1323,8 @@ class _Normalizer:
         if any(v is None for v in values.values()) and saved is not None and saved > 0:
             from app.services.unified_finance_order_rules import is_custom_order_sku
             known = sum(v for v in values.values() if v is not None and v >= 0)
-            reserve = max(saved, known)
+            eff_saved = max(0, saved - refunded_sub_est - qty_inflation_est) if (refunded_sub_est > 0 or qty_inflation_est > 0) else saved
+            reserve = known if (refunded_sub_est > 0 or qty_inflation_est > 0) and known > 0 else max(eff_saved, known)
             is_custom_sku_unsplit = is_custom_order_sku(o.get("sku_code"), o.get("product_code"))
             custom_v2_on = str(self.settings.get("fin_custom_cost_v2") or "0").strip().lower() in ("1", "true", "on", "yes")
             skip_unsplit_floor = (has_wood_bill and actuals["parts"] is not None) or (
@@ -938,21 +1344,22 @@ class _Normalizer:
                                       "base_reserve_cents": reserve, "floor_target_cents": floor_target,
                                       "missing_components": [k for k, v in values.items() if v is None]})
                     self._record_order_rule(o, oid, gross, refund, "定制兜底85%",
-                        {"五分项预估齐全": 0, "原整单预估分": reserve},
+                        {**extra_audit_ops, "五分项预估齐全": 0, "原整单预估分": reserve},
                         "定制大单五分项缺失且原估值低于净实收85%，按85%兜底补齐")
                     return
-            self.component(oid, month, "unallocated_product_cost", saved, reserve=reserve,
+            self.component(oid, month, "unallocated_product_cost", eff_saved, reserve=reserve,
                 source_basis={"field": "orders.theoretical_cost", "stored_components_cents": values,
                               "missing_components": [k for k, v in values.items() if v is None]})
             self.gap("legacy_cost_unsplit", "原总估值不能可靠拆分；保留整项与已知分项较大额，不重复相加",
                      key=oid, reserve=reserve, component=f"order:{oid}:unallocated_product_cost")
             self._record_order_rule(o, oid, gross, refund, "常规五分项",
-                {"五分项预估齐全": 0, "原整单预估分": reserve}, "五分项预估不完整，保留整项与已知分项较大额")
+                {**extra_audit_ops, "五分项预估齐全": 0, "原整单预估分": reserve}, "五分项预估不完整，保留整项与已知分项较大额")
             return
         product_whole = price["unit_components_cents"].get("physical")
         extra_formula_adj = 0
         if (not o.get("is_custom") and price["status"] in {"historical", "current_dated", "composed_children"}
-                and product_whole is not None and price["quantity"] and all(v is not None for v in values.values())):
+                and product_whole is not None and price["quantity"] and all(v is not None for v in values.values())
+                and refunded_sub_est == 0 and qty_inflation_est == 0 and slat_deduction == 0):
             computed = sum(values.values())
             reference = product_whole * price["quantity"] + manual_parts_delta
             if reference != computed:
@@ -970,7 +1377,7 @@ class _Normalizer:
                     key=oid, reserve=reference - computed if reference > computed else None,
                     component=cid if reference > computed else None)
         cn_map = {"wood": "木作", "parts": "配件", "packing": "打包", "logistics": "物流", "install": "安装"}
-        rule_ops = {}
+        rule_ops = dict(extra_audit_ops)
         standard_sum = extra_formula_adj
         for category, ef, af in COMPONENTS:
             estimate, actual = values[category], actuals[category]
@@ -1101,8 +1508,21 @@ class _Normalizer:
             key=oid, reserve=max(amount, known), component=f'order:{oid}:unallocated_product_cost',
             action='保留整单预估，按对应订单及费用范围核实后覆盖')
         eff_total = max(amount, known)
-        if eff_total > amount or (refund or 0) > 0:
-            self._record_order_rule(o, oid, gross if gross is not None else formula['unit_amount_cents'], refund or 0,
+        eff_gross = gross if gross is not None else formula['unit_amount_cents']
+        eff_ref = int(refund or 0)
+        if eff_gross > 0 and eff_ref * 100 >= eff_gross * 99:
+            self._register_return_disposal(
+                o, oid, month, eff_gross, eff_ref,
+                default_status="待处置压库中",
+                wood_cents=eff_total,
+                parts_cents=0,
+                srv_breakdown={},
+                has_wood_bill=bool((actuals.get("wood") or 0) > 0),
+                source_state="定制备注开始制作全退待核",
+                treatment="通用定制单备注开始制作且全额退款：同步进入退货实物处置台账，核实未产或重售可在台账冲回",
+            )
+        if eff_total > amount or eff_ref > 0:
+            self._record_order_rule(o, oid, eff_gross, eff_ref,
                 "常规五分项", {"五分项预估齐全": 0, "原整单预估分": eff_total},
                 formula['formula_description'])
         else:
@@ -1135,7 +1555,8 @@ class _Normalizer:
                     raise ValueError("invalid rate")
                 # Refunds reduce the estimated selling base. Any real fee kept
                 # by the platform remains separate statement evidence below.
-                fee_base=max(0,gross-(self.amount(o,'refund_amount',oid) or 0))
+                eff_refund_base = self.effective_refund_by_oid.get(oid, self.amount(o, 'refund_amount', oid) or 0)
+                fee_base = max(0, gross - eff_refund_base)
                 estimate = int((Decimal(fee_base) * rate).quantize(Decimal(1), rounding=ROUND_HALF_UP))
             except Exception:
                 estimate = None
@@ -1691,12 +2112,23 @@ class _Normalizer:
                         prefixed_payment = None
             if not order:
                 continue
+            # Skip automatic guarantee-refund mirror rows already reclassified into order refunds
+            raw_reason = str(row.get("reason") or "")
+            flow_no = str(row.get("alipay_flow_no") or "")
+            is_reclassified_margin_refund = (
+                oid in self.margin_refund_by_oid
+                and "保证金退款-" in raw_reason
+                and flow_no in self.margin_refund_tx_by_oid.get(oid, set())
+                and not row.get("payment_link_managed")
+            )
             # In-platform compensation can already be the order refund. Only
             # separately identified service/direct-payment fields are candidates.
             fields = ["direct_compensation", "second_visit_fee", "return_pack_freight", "refill_freight"]
             if row.get("payment_link_managed"):
                 fields.append("good_review_refund")
             for field in fields:
+                if field == "direct_compensation" and is_reclassified_margin_refund:
+                    continue
                 amount = self.amount(row, field, f"aftersales:{row.get('id')}")
                 if amount is not None and amount > 0:
                     key = f"aftersales:{row.get('id')}:{field}"
@@ -1912,6 +2344,8 @@ class _Normalizer:
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
             oid = str(row.get("platform_order_no") or "")
+            if not oid and str(row.get("related_order_no") or "").startswith("T200P"):
+                oid = str(row.get("related_order_no"))[5:]
             if event and oid in self.active_orders and ACCOUNT_ALIASES.get(row.get("account"), row.get("account")) == "企业号":
                 exact[oid].append((row, event))
         flow_ref_owners = defaultdict(list)
@@ -1932,12 +2366,12 @@ class _Normalizer:
                 # as "其它". Require its original T200P identity and refund text,
                 # plus agreement of ALL customer refund amounts with the order.
                 guarantee_refunds = [(r, e) for r, e in exact[oid]
-                    if r.get("transaction_type") == "其它" and r.get("reconciliation_type") == "refund"
+                    if r.get("transaction_type") == "其它" and r.get("reconciliation_type") in {"refund", "refund_out"}
                     and e["amount_cents"] < 0 and r.get("related_order_no") == "T200P" + oid
                     and "保证金退款-" in str(r.get("remark") or "")
                     and re.search(r"T200P" + re.escape(oid) + r"(?![0-9])", str(r.get("remark") or ""))
                     and not any(word in str(r.get("remark") or "") for word in ("消费券", "划转", "过户", "内部转账"))]
-                expected_refund = self.amount(self.active_orders[oid], "refund_amount", oid)
+                expected_refund = self.effective_refund_by_oid.get(oid, self.amount(self.active_orders[oid], "refund_amount", oid))
                 if guarantee_refunds and expected_refund == -sum(e["amount_cents"] for _, e in cash_refunds + guarantee_refunds):
                     cash_refunds.extend(guarantee_refunds)
                 matched = set()
@@ -2001,7 +2435,7 @@ class _Normalizer:
                     evidence_ids = [e["source_id"] for e in linked]
                 else:
                     receipts = [e for r, e in exact[oid] if r.get("reconciliation_type") == "customer_payment" and e["amount_cents"] > 0]
-                    refunds = [e for r, e in exact[oid] if r.get("reconciliation_type") == "refund" and e["amount_cents"] < 0]
+                    refunds = [e for r, e in exact[oid] if r.get("reconciliation_type") in {"refund", "refund_out"} and e["amount_cents"] < 0]
                     observed = sum(e["amount_cents"] for e in receipts + refunds) if receipts else None
                     evidence_ids = [e["source_id"] for e in receipts + refunds]
                     received = observed

@@ -45,6 +45,15 @@ POLICY_ROWS = [
     {'id':'beech_wood_freight_split','name':'榉木材料运费参数化比例分摊(默认三七开)',
      'formula':'我方承担 = ROUND(原运费 × 参数表[榉木运费我方比例百分数] / 100)；工厂抵扣 = 原运费 - 我方承担',
      'treatment':'比例公开存放在飞书参数表(foundation_19，默认30%我方/70%工厂货款抵扣)，我方部分计入当月成本，工厂承担部分留待核销货款，不重复计费。'},
+    {'id':'return_disposal_ledger_v2','name':'独立退货实物处置台账(calculation_12)与参数化计损',
+     'formula':'应计商品本体净损 = IF(现货重发, 0, IF(特价变现或报废抵厂, MAX(0, 原本体成本 - 回收抵扣额), ROUND(原本体成本 × 参数表[退货待处置计损百分数] / 100)))',
+     'treatment':'已出厂账或备注开始制作的全额退款家具单集中进入《退货实物处置台账》，默认按参数表待处置比例(100%)保守计损；同事在【你的备注】选填现货重发/特价变现/报废抵厂即自动由表格公式冲抵，避免一件退货扣两次成本。'},
+    {'id':'bed_slat_cutoff_dedup','name':'实木床包干木作含床铺板参数化截止日去重',
+     'formula':'床铺板去重扣减 = IF(下单日整数 <= 参数表[床含铺板截止日整数] AND 实账木作 >= 参数表[床含铺板实账门槛分], 产品表床铺板单价, 0)',
+     'treatment':'双11结束前(默认<=20261112)博冠2400元床账单已含床铺板(1770+630=2400 / 1750+650=2400)，表格公式自动从外采配件预估中扣回重复的床铺板；截止日之后的新单自动不扣减。'},
+    {'id':'margin_refund_and_suborder_rules','name':'保证金退款归位与多子单部分退货/凑价份数去重',
+     'formula':'有效退款 = 淘宝原表退款 + IF(参数表[保证金退款归位开关]=1, 保证金归位退款, 0)；去重扣减 = 已退子单预估 + 凑价放大虚增',
+     'treatment':'核实企业支付宝流水的T200P保证金退款归位为订单有效退款，不再重复记售后直赔；多子单买A+B退A按参数容差精确剔除已退子单预估，定制凑总价份数(单价<参数阈值)按真实1台计履约预估。'},
 ]
 
 def category(value):
@@ -113,6 +122,8 @@ def attach(result, snapshot):
     result['datasets']['calculation_policies'] = deepcopy(POLICY_ROWS)
     from app.services.unified_finance_cost_tables import attach as attach_cost_tables
     attach_cost_tables(result, snapshot)
+    from app.services.unified_finance_return_disposal import attach as attach_return_disposals
+    attach_return_disposals(result, snapshot)
     # Pending cannot silently be called a finished reconciliation even if all
     # arithmetic/formula checks match. It must remain in the lifecycle queue.
 

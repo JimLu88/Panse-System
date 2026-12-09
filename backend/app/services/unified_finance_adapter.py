@@ -404,6 +404,10 @@ class UnifiedFinanceFeishuAdapter:
                     visible|={n for n in ('系统识别模式','人工指定模式','详情') if n in fields}
                 if key=='foundation_19':
                     visible|={n for n in ('参数集','规则版本') if n in fields}
+                if key=='calculation_12':
+                    visible|={n for n in ('商品与规格','工厂单号','退货来源状态','系统默认状态','解析处置状态','关联接盘单号','操作填写说明','你的备注','详情') if n in fields}
+                if key=='calculation_13':
+                    visible|={n for n in ('参数集','详情') if n in fields}
                 if key in {'calculation_10','foundation_25'}:
                     desired = ({'名称','月份','分类组','计算方式','原预估','替换预估','实际费用','应扣费用','待核销'}
                         if key=='calculation_10' else {'名称','内容/订单','付款月份','分类组','待核金额','处理结果'})

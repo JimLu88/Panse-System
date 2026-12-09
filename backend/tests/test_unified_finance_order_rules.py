@@ -85,14 +85,31 @@ def eval_feishu_formula(
     import math
 
     expr = expr.strip()
-    filter_pat = re.compile(
-        r"(SUM|COUNTA)\(bitable::\$table\[([^\]]+)\]\.FILTER\(((?:[^()]+|\((?:[^()]+|\([^()]*\))*\))*)\)\.\$field\[([^\]]+)\]\)"
-    )
+    head_pat = re.compile(r"(SUM|COUNTA)\(bitable::\$table\[([^\]]+)\]\.FILTER\(")
+    tail_pat = re.compile(r"\)\.\$field\[([^\]]+)\]\)" )
     while True:
-        m = filter_pat.search(expr)
-        if not m:
+        hm = head_pat.search(expr)
+        if not hm:
             break
-        func_name, src_tbl, cond_expr, target_fid = m.groups()
+        func_name, src_tbl = hm.group(1), hm.group(2)
+        cond_start = hm.end()
+        depth, pos, in_q = 1, cond_start, False
+        while pos < len(expr) and depth > 0:
+            ch = expr[pos]
+            if ch == '"':
+                in_q = not in_q
+            elif not in_q:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+            pos += 1
+        assert depth == 0, f"Unbalanced FILTER parens in {expr}"
+        cond_expr = expr[cond_start : pos - 1]
+        tm = tail_pat.match(expr, pos - 1)
+        assert tm is not None, f"Expected ).$field[...] at {expr[pos - 1 : pos + 30]}"
+        target_fid = tm.group(1)
+        m_start, m_end = hm.start(), tm.end()
         col_name = target_fid.split("__", 1)[1]
         matched_vals = []
         for cand in all_rows.get(src_tbl, []):
@@ -121,7 +138,7 @@ def eval_feishu_formula(
             if func_name == "SUM"
             else sum(1 for v in matched_vals if v not in (None, ""))
         )
-        expr = expr[: m.start()] + str(agg) + expr[m.end() :]
+        expr = expr[:m_start] + str(agg) + expr[m_end:]
 
     def repl_local(match):
         t_name, c_name = match.group(1).split("__", 1)
@@ -172,6 +189,7 @@ def eval_feishu_formula(
         "NOT": lambda x: not bool(x),
         "MAX": max,
         "MIN": min,
+        "ABS": abs,
         "INT": math.floor,
         "ROUNDDOWN": lambda val, digits=0: int(val),
         "MOD": lambda a, b: a % b,

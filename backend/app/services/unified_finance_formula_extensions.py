@@ -68,6 +68,8 @@ def install_extension_inputs(calc):
     purchase_formulas.install(calc)
     center.install_inputs(calc)
     cost_tables.install_inputs(calc)
+    from app.services.unified_finance_return_disposal import install_return_disposal_inputs
+    install_return_disposal_inputs(calc)
     from app.services.unified_finance_order_rules import install_order_rule_inputs
     install_order_rule_inputs(calc)
     calc._extensions_inputs_ready = True
@@ -133,6 +135,8 @@ def install_extensions(calc):
     calc.formula(key, "剩余流水分", f"{cash}+{future}")
     center.install_formulas(calc)
     cost_tables.install_formulas(calc)
+    from app.services.unified_finance_return_disposal import install_return_disposal_formulas
+    install_return_disposal_formulas(calc)
     from app.services.unified_finance_order_rules import install_order_rule_formulas
     install_order_rule_formulas(calc)
 
@@ -231,6 +235,12 @@ def build_extension_rows(calc, result, snapshot):
         for value in values:
             existing.setdefault(value['记录编号'], {}).update(value)
         rows[key] = list(existing.values())
+    from app.services.unified_finance_return_disposal import build_return_disposal_rows
+    for key, values in build_return_disposal_rows(calc, result, snapshot).items():
+        existing = {r['记录编号']: r for r in rows.get(key, [])}
+        for value in values:
+            existing.setdefault(value['记录编号'], {}).update(value)
+        rows[key] = list(existing.values())
     from app.services.unified_finance_order_rules import build_order_rule_rows
     for key, values in build_order_rule_rows(calc, result, snapshot).items():
         existing = {r['记录编号']:r for r in rows.get(key, [])}
@@ -279,6 +289,11 @@ def expected_extension_values(calc, result):
     expected.update(center.expected_values(calc,result))
     expected.update(purchase_formulas.expected_values(calc))
     expected.update(cost_tables.expected_values(calc, result))
+    from app.services.unified_finance_return_disposal import expected_return_disposal_values
+    for key, values in expected_return_disposal_values(calc).items():
+        target = expected.setdefault(key, {})
+        for rec_id, fields_map in values.items():
+            target.setdefault(rec_id, {}).update(fields_map)
     from app.services.unified_finance_order_rules import expected_order_rule_values
     for key, values in expected_order_rule_values(calc).items():
         target = expected.setdefault(key, {})

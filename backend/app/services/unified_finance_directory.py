@@ -15,7 +15,7 @@ from app.services.unified_finance_catalog import get_catalog
 from app.services.unified_finance_schema import physical_specs
 
 
-FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 12)} | {
+FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 14)} | {
     'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13', 'foundation_14', 'foundation_19', 'foundation_20', 'foundation_21', 'foundation_25'}
 from app.services.unified_finance_cost_tables import TABLES as COST_TABLES
 FORMULA_OWNED.update(COST_TABLES)
