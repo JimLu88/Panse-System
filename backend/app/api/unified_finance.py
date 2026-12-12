@@ -218,7 +218,13 @@ def batch_parameters(batch_id:int, db:Session=Depends(get_db)):
         raise HTTPException(409,'本批计价参数或订单快照不完整')
     orders=[{k:r.get(k) for k in ("id","gross_cents","order_date","income_deferred")}
             for r in facts if r.get("platform")=="小红书"]
-    return {"rules":rows[0]["rules"],"orders":orders}
+    response={"rules":rows[0]["rules"],"orders":orders}
+    if "cost_switches" in rows[0]:
+        costs=_sealed_finance_rows(db,batch,"cost_resolutions")
+        if costs is None:
+            raise HTTPException(409,"缺少逐项核定存档")
+        response.update(cost_switches=rows[0]["cost_switches"],costs=costs)
+    return response
 
 
 @router.get('/batches/{batch_id}/drilldown')

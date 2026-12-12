@@ -107,15 +107,34 @@ function Details({ row }: { row: FinanceRow }) {
 }
 
 function IncomeParameters({ batchId }: { batchId: string }) {
+  const [search, setSearch] = useState('');
   const params = useQuery({queryKey:['finance-parameters',batchId],queryFn:()=>getFinanceParameters(batchId)});
   if (params.isLoading) return <Spin />;
   if (params.isError || !params.data) return <Alert type="error" message="参数读取失败，请检查本批存档。" />;
-  const { rules, orders } = params.data;
+  const { rules, orders, cost_switches, costs = [] } = params.data;
+  const filtered = costs.filter(r => [r.order_id,r.rule,r.month,r.category,r.status,r.basis].some(v => v.includes(search.trim())));
   if (!rules) return <Empty description="历史批次未保存渠道参数。不会用今天的规则倒推旧账。" />;
   const day = (v:number) => String(v).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
   const held = orders.filter(o=>o.income_deferred);
   const total = held.reduce((sum,o)=>sum+(o.gross_cents ?? 0),0);
   return <Space direction="vertical" className="uf-full-width">
+    {cost_switches && <Card title="订单成本核定" extra={costs.length+' 项'}>
+      <Space wrap>{Object.entries(cost_switches).map(([name,on]) =>
+        <Tag key={name} color={on?'blue':'default'}>{name} · {on?'启用':'暂停'}</Tag>)}</Space>
+      <p>核定预算只替换对应预估。月结已覆盖的部分按实账计入，付款不再扣一次。</p>
+      <Input.Search allowClear placeholder="搜订单号、月份、规则或状态" style={{maxWidth:400}}
+        value={search} onChange={e=>setSearch(e.target.value)} />
+      <Table rowKey="id" size="small" scroll={{x:1080}} dataSource={filtered}
+        pagination={{pageSize:10,showSizeChanger:false}} columns={[
+        {title:'月份',dataIndex:'month',width:94},{title:'订单号',dataIndex:'order_id',width:200},
+        {title:'规则',dataIndex:'rule',width:116},{title:'费用',dataIndex:'category',width:88},
+        {title:'核定前',render:(_,r)=>formatFinanceCents(r.before_cents),width:104},
+        {title:'核定预算',render:(_,r)=>formatFinanceCents(r.target_cents),width:104},
+        {title:'计入成本',render:(_,r)=>r.effective_cents==null?'待核':formatFinanceCents(r.effective_cents),width:108},
+        {title:'状态',render:(_,r)=><Tag color={r.status==='已采用'?'green':'orange'}>{r.status}</Tag>,width:100},
+        {title:'依据',dataIndex:'basis'},
+      ]}/>
+    </Card>}
     <Card title="小红书收入计入利润">
       <Descriptions column={2} items={[
         {key:'on',label:'本批口径',children:<Tag color={rules.小红书收入计入利润?'green':'orange'}>{rules.小红书收入计入利润?'计入':'暂不计入'}</Tag>},

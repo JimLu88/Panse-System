@@ -116,7 +116,7 @@ class FormulaCalculation:
             for spec in SPECIAL[key]:
                 if spec['field_name'] not in fields:
                     self.ensure_input_field(key,spec)
-            extras = ['实际依据已知'] if key=='calculation_01' else list(SUMMARY_BASIS_FIELDS) if key in ('calculation_02','calculation_03','calculation_04') else []
+            extras = ['实际依据已知','逐项核定','核定总额分','另项已含分'] if key=='calculation_01' else list(SUMMARY_BASIS_FIELDS) if key in ('calculation_02','calculation_03','calculation_04') else []
             if key=="foundation_04":
                 extras += ["小红书标识","下单日整数","实收已知"]
             if key=="foundation_06":
@@ -222,6 +222,7 @@ class FormulaCalculation:
         if '预算预留' in self.fields[key]:
             from app.services.unified_finance_formula_extensions import budget_estimate_expression
             total_expr=f'IF({r("预算预留")}=1,{budget_estimate_expression(self)},{total_expr})'
+        total_expr=f'IF({r("逐项核定")}=1,{r("核定总额分")}-{r("另项已含分")},{total_expr})'
         total=self.formula(key,'总依据分',total_expr)
         estimate_known=self.formula(key,'预估已知',f'IF({known_expr}=1,1,0)')
         estimate=(f'IF({r("固定分摊")}=1,INT({r("分子")}/{r("分母")})+IF({r("末月")}=1,MOD({r("分子")},{r("分母")}),0),'
@@ -301,6 +302,12 @@ class FormulaCalculation:
             # Fixed and legacy exact source values still enter as original operands.
             if item.get('source_estimate_cents') is None and item.get('source_conservative_cents') is None and item.get('estimate_total_cents') is not None:
                 row['原预估分']=item['estimate_total_cents']
+            review=item.get('cost_review') or {}
+            row.update({'逐项核定':int(bool(review)), '核定总额分':review.get('target_cents',0),
+                        '另项已含分':review.get('included_cents',0)})
+            if review:
+                row.update({'原预估分':review.get('original_estimate_cents') or 0,
+                            '保守分':review.get('original_conservative_cents') or 0})
             spans.append(row)
             for ident,amount in zip(item['actual_ids'],item['actual_amounts_cents']):
                 a=self.base_row({**item,'id':ident});a['覆盖编号']=self.batch+':'+item['id'];a['实际分']=amount;actuals.append(a)

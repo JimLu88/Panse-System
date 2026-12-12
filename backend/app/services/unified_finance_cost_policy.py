@@ -1,0 +1,340 @@
+"""One registry for Feishu cost decisions. Never edit imported data or book a payment."""
+from __future__ import annotations
+
+from collections import defaultdict
+from hashlib import sha256
+from decimal import Decimal
+import json
+
+KEY = 'fin_reviewed_order_costs'
+RULE_TABLE = '00｜财务参数 · 订单成本'
+ITEM_TABLE = '00｜逐单核定 · 成本覆盖'
+RULE_FIELDS = ('规则', '设置', '处理说明')
+ITEM_FIELDS = ('订单号', '月份', '规则', '费用项', '原金额', '核定金额', '核定依据', '核对码')
+PRICE_FIELDS = {
+    "样块单块木作分": ("fin_sample_wood_unit", "pos_cents", "6"),
+    "样块每单打包分": ("fin_sample_packing", "pos_cents", "2"),
+    "样块每单运费分": ("fin_sample_freight", "pos_cents", "5"),
+    "样块除数分": ("fin_sample_paid_divisor", "pos_cents", "21"),
+    "样块实付上限分": ("fin_sample_max_paid", "pos_cents", "200"),
+    "插座销售计数单位分": ("fin_socket_increment", "pos_cents", "100"),
+    "插座无数量上限分": ("fin_socket_implicit_max", "pos_cents", "500"),
+    "插座每件实收上限分": ("fin_socket_unit_max", "pos_cents", "150"),
+    "退货入库复核门槛分": ("fin_return_review_threshold", "pos_cents", "500"),
+    "插座单价分": ("fin_socket_unit", "pos_cents", "55"),
+    "插座每单运费分": ("fin_socket_freight", "pos_cents", "8"),
+    "片段与定制比例百分数": ("fin_custom_pct", "pct_int", 85),
+    "纯材料比例百分数": ("fin_material_pct", "pct_int", 80),
+    "小额片段阈值分": ("fin_fragment_limit", "pos_cents", "500"),
+    "片段成本占比百分数": ("fin_fragment_pct", "pct_int", 50),
+    "定制兜底起算分": ("fin_custom_min", "pos_cents", "1500"),
+    "榉木运费我方比例百分数": ("fin_beech_freight_our_pct", "pct_int", 30),
+    "保证金退款归位开关": ("fin_margin_refund_reclassify_on", "flag_int", 1),
+    "多子单退货剔除开关": ("fin_suborder_refund_exclude_on", "flag_int", 1),
+    "多子单退货容差分": ("fin_suborder_refund_tol_yuan", "pos_cents", "1"),
+    "定制凑价单价阈值分": ("fin_custom_unit_qty_max_yuan", "pos_cents", "1000"),
+    "床含铺板截止日整数": ("fin_bed_slat_included_until", "day_int", 20261112),
+    "床含铺板实账门槛分": ("fin_bed_slat_actual_min_yuan", "pos_cents", "2350"),
+    "退货待处置计损百分数": ("fin_return_pending_loss_pct", "pct_int", 100),
+}
+
+PRICE_KEYS = frozenset(spec[0] for spec in PRICE_FIELDS.values())
+
+RULES = {
+    '补差单': '主单已包含的费用，补差单不再预估。收入、税、平台费保留。',
+    '打包与送装': '只替换对应分项。合并送装按核定拆分，不能再扣独立安装。',
+    '配件核定值': '按整单核定总额保留未结部分，已结清的分项不再叠加。',
+    '木作核价': '逐单核价优先于通用产品估价，不覆盖已结清的工厂单。',
+    '样品改按实账': '仅移除已核定不适用的常规产品预估，保留已发生费用。',
+    '维修漏列': '成功维修工单与售后记录一一对应，已有费用或归属冲突时暂缓。',
+}
+LABELS = {'wood':'木作','packing':'打包','parts':'配件','logistics':'物流',
+          'install':'安装','unallocated_product_cost':'整单暂估',
+          'product_formula_adjustment':'整单补差','aftersales':'维修'}
+CATEGORIES = {v:k for k,v in LABELS.items()}
+SCOPES = {
+    '补差单': set(LABELS)-{'aftersales'},
+    '打包与送装': {'packing','logistics','install'},
+    '配件核定值': {'parts','unallocated_product_cost'},
+    '木作核价': {'wood'},
+    '样品改按实账': {'logistics','product_formula_adjustment'},
+    '维修漏列': {'aftersales'},
+}
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def digest(obj):
+    return sha256(encode(obj).encode()).hexdigest()
+
+
+def cents(text):
+    from decimal import InvalidOperation
+    try:
+        val = Decimal(str(text))
+    except InvalidOperation as exc:
+        raise ValueError('费用金额缺失或格式无效') from exc
+    if not val.is_finite() or not 0 <= val <= 999999999 or val*100 != int(val*100):
+        raise ValueError('核定金额应为非负数，最多两位小数')
+    return int(val*100)
+
+
+def rule_rows(params):
+    rows = [dict(zip(RULE_FIELDS,(name,'启用',text))) for name,text in RULES.items()]
+    for name,(_,kind,_) in PRICE_FIELDS.items():
+        unit = {'pos_cents':'金额单位为元','flag_int':'1 启用，0 暂停','day_int':'日期格式为年月日，共八位','pct_int':'整数百分比，85 表示 85%'}[kind]
+        value = f"{params[name]/100:.2f}" if kind=='pos_cents' else str(params[name])
+        label = name.removesuffix('分')+'（元）' if kind=='pos_cents' else name
+        rows.append(dict(zip(RULE_FIELDS,(label,value,unit))))
+    return rows
+
+
+def parse(rules, items, manifest):
+    switches = {}
+    pricing = {}
+    from app.services.unified_finance_order_rules import load_rule_parameters
+    for row in rules:
+        name, value, help_text = (str(row.get(k) or '').strip() for k in RULE_FIELDS)
+        if name in PRICE_FIELDS and PRICE_FIELDS[name][1]=='pos_cents':
+            raise ValueError('飞书金额列必须标明元')
+        if name.endswith('（元）'):
+            name = name.removesuffix('（元）')+'分'
+            if name not in PRICE_FIELDS or PRICE_FIELDS[name][1]!='pos_cents':
+                raise ValueError('飞书参数单位不匹配')
+        if name in RULES and name not in switches and value in ('启用','暂停') and help_text == RULES[name]:
+            switches[name] = value == '启用'
+        elif name in PRICE_FIELDS and value and PRICE_FIELDS[name][0] not in pricing:
+            pricing[PRICE_FIELDS[name][0]] = value
+        else:
+            raise ValueError('成本参数重复、冲突或无效：'+name)
+    if set(switches)!=set(RULES) or len(pricing)!=len(PRICE_FIELDS):
+        raise ValueError('飞书成本参数不完整')
+    params = load_rule_parameters(pricing)
+    labels = {r['规则']:r['处理说明'] for r in rule_rows(params)}
+    if any(labels.get(r['规则'])!=r['处理说明'] for r in rules):
+        raise ValueError('财务参数单位或说明已更改')
+    records = canonical_records(items)
+    if not records or digest(records)!=manifest:
+        raise ValueError('逐单核定凭据有增删或变更，请复核后再生成新版本')
+    return {**pricing,KEY:encode(dict(switches=switches,records=records))}
+
+
+def canonical_records(items):
+    records = []
+    seen = set()
+    for row in items:
+        oid, month, rule, label, before, target, basis, proof = (row.get(k) for k in ITEM_FIELDS)
+        category = CATEGORIES.get(label)
+        if (not isinstance(oid,str) or not oid.strip() or category not in SCOPES.get(rule,())
+                or not isinstance(basis,str) or not basis.strip() or not isinstance(proof,str)
+                or len(proof)!=64 or (oid,category) in seen):
+            raise ValueError('逐单核定缺少依据、范围不符或重复')
+        seen.add((oid,category))
+        records.append(dict(order_id=oid,month=month,rule=rule,category=category,
+                            before=cents(before),target=cents(target),basis=basis,proof=proof))
+    return sorted(records,key=lambda r:(r['order_id'],r['category']))
+
+
+def read_controls(client,base,config):
+    from app.services.unified_finance_feishu import scalar
+    def rows(key):
+        path = '/bitable/v1/apps/'+base['app_token']+'/tables/'+config[key]+'/records'
+        return [{k:scalar(v) for k,v in row['fields'].items()} for row in client.page_all(path)]
+    return parse(rows('rules'), rows('items'), config['manifest'])
+
+
+def freeze(normalizer):
+    value = normalizer.settings.get(KEY)
+    if value is not None:
+        policy = json.loads(value)
+        normalizer.n['cost_policy'] = policy
+        normalizer.n['parameter_snapshot'][0]['cost_switches'] = policy['switches']
+        ids = {x['order_id'] for x in policy['records'] if policy['switches'][x['rule']]}
+        for row in normalizer.n['order_rule_rows']:
+            if row['order_id'] in ids:
+                row['allow_manual_mode'] = 0
+
+
+class Evidence:
+    """Detect a changed order, coverage, match, or payment at the point of use."""
+    def __init__(self,snapshot):
+        n = snapshot['normalized']
+        self.orders = {r['id']:r for r in n['orders']}
+        self.components = defaultdict(list)
+        self.sales = defaultdict(list)
+        self.service = defaultdict(list)
+        self.refunds = defaultdict(list)
+        self.paid = defaultdict(list)
+        self.review = snapshot.get('installation_match_evidence') or {}
+        self.raw = {r['order_no']:r for r in snapshot['tables']['orders']}
+        for x in n['components']:
+            self.components[x.get('order_id'),x['category']].append(x)
+        for x in n.get('refunds',[]):
+            self.refunds[x['order_id']].append(x)
+        for x in n.get('allocations',[]):
+            self.paid[x['component_id']].append(x)
+        for x in snapshot['tables'].get('after_sales',[]):
+            self.sales[str(x.get('platform_order_no') or '').removeprefix('T200P')].append(x)
+        for x in snapshot['tables'].get('wanshifu_orders',[]):
+            self.service[x.get('matched_order_no')].append(x)
+
+    def anchor(self,oid,category):
+        raw = self.raw[oid]
+        fields = ('remark','order_date','status','sku_code','qty','paid_amount','refund_amount',
+                  'actual_parts','actual_cost','actual_logistics','actual_install','actual_packing',
+                  'est_parts','est_logistics','est_install','est_packing','wood_cost_est')
+        parts = self.components[oid,category]
+        stable = lambda seq: sorted(seq,key=lambda v:str(v['id']))
+        data = [self.orders[oid],{k:raw.get(k) for k in fields}, stable(self.refunds[oid]),
+                stable(parts),stable([a for z in parts for a in self.paid[z['id']]])]
+        if category in ('aftersales','install'):
+            data.extend([stable(self.service[oid]),stable(self.sales[oid]),
+                         [self.review.get(str(v['id'])) for v in stable(self.service[oid])]])
+        return digest(data)
+
+    def repair(self,oid,amount):
+        if not amount or self.components[oid,'aftersales']:
+            return None
+        matches = []
+        for x in self.service[oid]:
+            ticket = x.get('wsf_order_no')
+            if (not ticket or x.get('status')!='交易成功' or not str(x.get('service_type')).endswith('维修')
+                    or not self.review.get(str(x['id']),{}).get('review',{}).get('allow_cost_write')
+                    or x.get('net_amount') is None or cents(x['net_amount'])!=amount):
+                continue
+            for sale in self.sales[oid]:
+                if ticket in str(sale.get('remark') or '') and cents(sale.get('wanshifu_deduction') or 0)==amount:
+                    matches.append((x['id'],sale['id']))
+        if len(matches)!=1:
+            return None
+        service, sale = matches[0]
+        for part in self.components[oid,'install']:
+            for event in part.get('actuals',[]):
+                refs=(event.get('evidence') or {}).get('source_ids',[])
+                if (f'wanshifu_orders:{service}' in refs or f'after_sales:{sale}' in refs
+                        or event['amount_cents']==amount):
+                    return None
+        return {'source':'verified_repair','source_ids':[f'wanshifu_orders:{service}',f'after_sales:{sale}']}
+
+
+def apply(snapshot):
+    n = snapshot.get('normalized',{})
+    policy = n.get('cost_policy') if isinstance(n,dict) else None
+    if not policy:
+        return []
+    evidence = Evidence(snapshot)
+    changes = []
+    groups = defaultdict(list)
+    for d in policy['records']:
+        groups[d['order_id'],d['rule']].append(d)
+    for group in groups.values():
+        staged = []
+        error = None
+        for decision in group:
+            row, reason = assess(snapshot,evidence,decision,staged)
+            changes.append(row)
+            error = error or reason
+        if error:
+            for row in changes[-len(group):]:
+                row['status']='待复核'
+                n['gaps'].append(dict(id='stale_'+row['id'],code='reviewed_cost_conflict',blocking=True,
+                    month=row['month'],message=f"{row['order_id']} {row['rule']}：{error}",
+                    action='核对来源和结算范围，保留原实账，暂停该组核定。'))
+        else:
+            for action in staged:
+                action()
+    return changes
+
+
+def assess(snapshot,evidence,decision,staged):
+    n = snapshot['normalized']
+    oid, cat, rule = (decision[k] for k in ('order_id','category','rule'))
+    order = evidence.orders.get(oid)
+    key = f'review:{oid}:{cat}'
+    row = dict(id=key,order_id=oid,month=decision['month'],rule=rule,category=LABELS[cat],product_cost=cat!='aftersales',
+               before_cents=decision['before'],target_cents=decision['target'],
+               basis=decision['basis'],status='暂停')
+    if not n['cost_policy']['switches'][rule]:
+        return row, None
+    if decision['month'] > snapshot['as_of'][:7]:
+        row['status']='未到月份'
+        return row, None
+    if not order or oid not in evidence.raw or order['month']!=row['month'] or evidence.anchor(oid,cat)!=decision['proof']:
+        reason='订单、退款或覆盖凭据变化'
+    else:
+        reason = replace(n,evidence,decision,staged)
+    row['status']='已采用'
+    return row, reason
+
+
+def replace(n,evidence,d,staged):
+    oid,cat,target=d['order_id'],d['category'],d['target']
+    parts=evidence.components[oid,cat]
+    basis={'rule':d['rule'],'basis':d['basis'],'before_cents':d['before'],'target_cents':target}
+    if cat=='aftersales':
+        proof=evidence.repair(oid,target)
+        if not proof or d['before']!=0:
+            return '维修与售后凭证不再唯一或已有扣费'
+        ident='repair:'+str(oid)
+        staged.append(lambda: n['components'].append(dict(id=ident,order_id=oid,month=d['month'],category=cat,
+            quantity=1,estimate_cents=target,conservative_cents=None,source_basis={'review':basis},
+            actuals=[dict(id=ident+':actual',start=0,quantity=1,amount_cents=target,final=True,evidence=proof)])))
+        return None
+    if len(parts)!=1:
+        return '费用项不存在或未拆清'
+    item=parts[0]
+    actuals=item.get('actuals',[])
+    paid=sum(x['amount_cents'] for x in evidence.paid[item['id']])
+    actual=sum(a['amount_cents'] for a in actuals)
+    final=any(a['final'] for a in actuals)
+    qty=item['quantity']
+    basis.update(original_estimate_cents=item.get('estimate_cents'),original_conservative_cents=item.get('conservative_cents'))
+    if qty!=1:
+        if (cat!='parts' or not actuals or not qty==item.get('estimate_cents')==item.get('conservative_cents')):
+            return '非月结整单拆分'
+        used=0
+        for a in sorted(actuals,key=lambda v:v['start']):
+            link=a.get('evidence',{}).get('link_key','')
+            if (not a['final'] or a['start']!=used or a['quantity']<=0 or not link.startswith('monthly:')
+                    or a['id']!='purchase-cost:'+link or not link.endswith(':'+oid)
+                    or a['evidence'].get('source')!='verified_monthly_supplier_bill'):
+                return '月结覆盖依据冲突'
+            used+=a['quantity']
+        if used>=qty or target<used or qty-used+actual!=d['before'] or target-used+actual<paid:
+            return '月结已覆盖或核定金额不足'
+        basis.update(covered_estimate_cents=used,settled_cents=actual)
+        staged.append(lambda: item.update(quantity=target,estimate_cents=target,conservative_cents=target))
+        staged.append(lambda: mark_review(item,basis))
+        return None
+    before=actual if final else max(actual,item.get('estimate_cents') or 0,item.get('conservative_cents') or 0)
+    if before!=d['before'] or target<max(actual,paid):
+        return '与已有实账或付款冲突'
+    if final:
+        if cat!='packing' or target<=actual:
+            return '已有结清凭据'
+        basis["included_cents"]=actual
+        # Only the uncovered package is reserved. Keep the paid package intact.
+        staged.append(lambda: n['components'].append(dict(id='review:remainder:'+item['id'],order_id=oid,
+            month=d['month'],category=cat,quantity=1,estimate_cents=target-actual,
+            conservative_cents=None,source_basis={'review':basis,'covered_component':item['id']},actuals=[])))
+        return None
+    for gap in n.get('gaps', []):
+        if gap.get('component_id')!=item['id'] or (gap.get('reserve_cents') or 0)<=target:
+            continue
+        if (cat!='product_formula_adjustment' or gap.get('code')!='historical_product_formula_difference'
+                or gap.get('blocking',True) or gap['reserve_cents']!=before):
+            return '原异常预留未核清'
+        staged.append(lambda gap=gap: gap.update(reserve_cents=target,
+            message='历史产品总额与分项有差异，已按本批逐单核定调整预留',
+            action='原差额留档，核定与实计金额见财务参数。'))
+    staged.append(lambda: item.update(estimate_cents=target,conservative_cents=None))
+    staged.append(lambda: mark_review(item,basis))
+    return None
+
+
+def mark_review(item,basis):
+    source=item.setdefault('source_basis',{})
+    source['review']=basis
+    source['original_formula_id']=source.pop('estimate_formula_id',None)

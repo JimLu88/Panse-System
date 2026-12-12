@@ -17,6 +17,7 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
+from app.services.unified_finance_cost_policy import PRICE_FIELDS
 from app.services.unified_finance_feishu import field
 from app.services.unified_finance_pricing import money_cents, positive_quantity
 
@@ -73,7 +74,7 @@ ORDER_RULE_TEXT_FIELDS = (
 # Compact operand set on calculation_02 (keeps total columns well within 100-field budget
 # across multiple sharded formula generations). Settled actuals use -1 when absent and >=0 in fen.
 ORDER_RULE_NUMERIC_FIELDS = (
-    "商品金额齐全", "木作余估分", "配件余估分", "打包余估分", "物流余估分", "安装余估分",
+    "商品金额齐全", "逐项核定", "木作余估分", "配件余估分", "打包余估分", "物流余估分", "安装余估分",
     "允许人工模式",
     "插座个数",
     "原预估木作分",
@@ -215,6 +216,7 @@ def load_rule_parameters(settings: dict[str, Any] | None = None) -> dict[str, in
         date(int(ymd[:4]), int(ymd[4:6]), int(ymd[6:]))
         return int(ymd)
 
+    readers = {"day_int":day_int, "pos_cents":pos_cents, "pct_int":pct_int, "flag_int":flag_int}
     start = day_int("fin_xhs_income_from", 20260101)
     end = day_int("fin_xhs_income_until", 20261231)
     if start > end:
@@ -222,32 +224,8 @@ def load_rule_parameters(settings: dict[str, Any] | None = None) -> dict[str, in
     return {
         "小红书收入计入利润": flag_int("fin_xhs_income_enabled", 1),
         "小红书生效日": start, "小红书截止日": end,
-        "样块单块木作分": pos_cents("fin_sample_wood_unit", "6"),
-        "样块每单打包分": pos_cents("fin_sample_packing", "2"),
-        "样块每单运费分": pos_cents("fin_sample_freight", "5"),
-        "样块除数分": pos_cents("fin_sample_paid_divisor", "21"),
-        "样块实付上限分": pos_cents("fin_sample_max_paid", "200"),
-        "插座销售计数单位分": pos_cents("fin_socket_increment","100"),
-        "插座无数量上限分": pos_cents("fin_socket_implicit_max","500"),
-        "插座每件实收上限分": pos_cents("fin_socket_unit_max","150"),
-        "退货入库复核门槛分": pos_cents("fin_return_review_threshold","500"),
-        "插座单价分": pos_cents("fin_socket_unit", "55"),
-        "插座每单运费分": pos_cents("fin_socket_freight", "8"),
-        "片段与定制比例百分数": pct_int("fin_custom_pct", 85),
-        "纯材料比例百分数": pct_int("fin_material_pct", 80),
-        "小额片段阈值分": pos_cents("fin_fragment_limit", "500"),
-        "片段成本占比百分数": pct_int("fin_fragment_pct", 50),
-        "定制兜底起算分": pos_cents("fin_custom_min", "1500"),
-        "榉木运费我方比例百分数": pct_int("fin_beech_freight_our_pct", 30),
-        "本批榉木运费原总额分": 0,
-        "本批榉木运费我方合计分": 0,
-        "保证金退款归位开关": flag_int("fin_margin_refund_reclassify_on", 1),
-        "多子单退货剔除开关": flag_int("fin_suborder_refund_exclude_on", 1),
-        "多子单退货容差分": pos_cents("fin_suborder_refund_tol_yuan", "1"),
-        "定制凑价单价阈值分": pos_cents("fin_custom_unit_qty_max_yuan", "1000"),
-        "床含铺板截止日整数": day_int("fin_bed_slat_included_until", 20261112),
-        "床含铺板实账门槛分": pos_cents("fin_bed_slat_actual_min_yuan", "2350"),
-        "退货待处置计损百分数": pct_int("fin_return_pending_loss_pct", 100),
+        "本批榉木运费原总额分": 0, "本批榉木运费我方合计分": 0,
+        **{name: readers[kind](key, default) for name,(key,kind,default) in PRICE_FIELDS.items()},
     }
 
 
@@ -745,17 +723,21 @@ def install_order_rule_formulas(calc) -> None:
     )
     returned_expr = f'(MAX(0,{r("实账打包分")})+MAX(0,{r("实账物流分")})+MAX(0,{r("实账安装分")}))'
 
+    category = calc.ref("calculation_01", "分类", True)
+    reviewed_cost = calc.filtered("calculation_01", "核算分", key,
+        [("批次", "批次"), ("订单编号", "订单编号")],
+        extra=[f'NOT(OR({category}="tax",{category}="platform",{category}="aftersales"))'])
     calc.formula(
         key,
         "规则核算商品分",
-        f'IF({r("商品金额齐全")}=0,"待核金额",IF({mode}="免商品本体",0,'
+        f'IF({r("商品金额齐全")}=0,"待核金额",IF({r("逐项核定")}=1,{reviewed_cost},IF({mode}="免商品本体",0,'
         f'IF({mode}="退货入库仅留实损",{returned_expr},'
         f'IF({mode}="样块固定套餐",{sample_expr},'
         f'IF({mode}="插座固定套餐",{socket_expr},'
         f'IF({mode}="纯实账直取",{pure_actual_expr},'
         f'IF({mode}="纯材料比例80%",{ratio80_expr},'
         f'IF({mode}="片段比例85%",{ratio85_expr},'
-        f'IF({mode}="定制兜底85%",{floor85_expr},{std_cost})))))))))',
+        f'IF({mode}="定制兜底85%",{floor85_expr},{std_cost}))))))))))',
     )
     calc.formula(
         key,
@@ -821,6 +803,8 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
         for r in norm.get("order_rule_rows", [])
         if isinstance(r, dict) and r.get("order_id")
     }
+    reviewed = {row["order_id"] for row in result.get("datasets", {}).get("cost_resolutions", [])
+                if row["status"] == "已采用" and row["product_cost"]}
     comp_by_order: dict[str, list[dict[str, Any]]] = {}
     for c in result.get("datasets", {}).get("components", []):
         if c.get("order_id") and c.get("category") not in {"platform", "tax", "aftersales"}:
@@ -958,6 +942,10 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
         own = comp_by_order.get(oid, [])
         complete = item.get("gross_cents") is not None and all(c.get("cost_cents") is not None for c in own)
         row["商品金额齐全"] = int(complete)
+        row["逐项核定"] = int(oid in reviewed)
+        if oid in reviewed:
+            row["允许人工模式"] = 0
+            final_val = sum(int(c["cost_cents"]) for c in own) if complete else None
         if not complete:
             final_val = None
         for cat, label in cat_map.items():

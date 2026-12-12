@@ -249,12 +249,17 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
                 direction_path=root/'cash-direction-evidence.json'
                 direction_evidence=json.loads(direction_path.read_text(encoding='utf-8')) if direction_path.is_file() else None
                 income_settings = None
+                if "cost_controls" in config and not config.get("income_table_id"):
+                    raise ValueError("缺少财务参数表配置")
                 if config.get("income_table_id"):
                     from app.services.unified_finance_income_policy import read_policy, DATE_KEY
                     policy_client = adapter.client({},lambda value:None)
                     try:
                         base = policy_client.state["bases"]["calculation"]
                         income_settings = read_policy(policy_client, dict(base,income_table_id=config["income_table_id"]))
+                        if "cost_controls" in config:
+                            from app.services.unified_finance_cost_policy import read_controls
+                            income_settings.update(read_controls(policy_client,base,config["cost_controls"]))
                         if config.get("verified_channel_order_dates"):
                             income_settings[DATE_KEY] = json.dumps(config["verified_channel_order_dates"],sort_keys=True,ensure_ascii=False)
                     finally:

@@ -261,6 +261,8 @@ class _Calculation:
                            "ROUNDDOWN(estimate_total_cents/estimate_quantity,0)*quantity+MAX(0,MIN(start+quantity,MOD(estimate_total_cents,estimate_quantity))-MIN(start,MOD(estimate_total_cents,estimate_quantity)))"),
                        "actual_formula": "SUM(actual_amounts_cents)",
                        "cost_formula": "IF(final,actual_cents,MAX(estimate_cents,actual_cents))"}
+                if source_basis.get("review"):
+                    row["cost_review"] = copy.deepcopy(source_basis["review"])
                 if item.get("budget_formula"):
                     row.update(copy.deepcopy(item["budget_formula"]))
                 rows.append(row)
@@ -994,7 +996,18 @@ def calculate(snapshot: dict) -> dict:
     monthly_bill_rows = apply_monthly_supplier_bills(calculation_snapshot)
     if monthly_bill_rows:
         purchase_rows = list(purchase_rows) + monthly_bill_rows
+    from app.services.unified_finance_cost_policy import apply as apply_cost_controls
+    reviewed = apply_cost_controls(calculation_snapshot)
     result = _Calculation(calculation_snapshot).run()
+    if reviewed:
+        by_pair = defaultdict(list)
+        for span in result["formula_rows"]:
+            by_pair[span["order_id"], span["category"]].append(span["cost_cents"])
+        from app.services.unified_finance_cost_policy import CATEGORIES
+        for row in reviewed:
+            costs = by_pair[row["order_id"], CATEGORIES[row["category"]]]
+            row["effective_cents"] = sum(costs) if costs and None not in costs else None
+        result["datasets"]["cost_resolutions"] = reviewed
     # A captured, empty source is different from an older snapshot without
     # the purchase integration. Keep the empty dataset in the batch manifest.
     purchase_source_connected = all(name in snapshot.get('tables', {}) for name in (
@@ -1028,7 +1041,7 @@ def calculate(snapshot: dict) -> dict:
             "legacy_writes": False})
     if "account_control_evidence" in snapshot:
         _attach_account_controls(result, snapshot)
-    if inventory is not None or "account_control_evidence" in snapshot or purchase_rows or purchase_source_connected:
+    if reviewed or inventory is not None or "account_control_evidence" in snapshot or purchase_rows or purchase_source_connected:
         # Bind original facts, not the derived procurement/inventory coverage.
         result["input_hash"] = digest(snapshot)
         result["can_publish"] = not any(row.get("blocking", True) for row in result["datasets"]["exceptions"])

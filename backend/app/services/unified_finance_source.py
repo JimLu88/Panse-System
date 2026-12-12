@@ -54,20 +54,15 @@ SOURCE_COLUMN_ALLOWLIST = {
 }
 from app.services import unified_finance_income_policy as income_policy
 
+from app.services import unified_finance_cost_policy as cost_policy
+
 SETTING_KEYS = {
+    cost_policy.KEY,
     *income_policy.KEYS, income_policy.DATE_KEY,
     "fin_fixed_cost_items", "fin_outsourcing_monthly", "fin_platform_activity_rate",
     "fin_platform_activity_since", "fin_platform_activity_until",
     "fin_platform_handling_rate", "fin_tax_rate", "fin_custom_cost_v2",
-    "refill_freight_default", "fin_beech_freight_our_pct",
-    "fin_sample_wood_unit", "fin_sample_packing", "fin_sample_freight",
-    "fin_sample_paid_divisor", "fin_sample_max_paid",
-    "fin_margin_refund_reclassify_on", "fin_suborder_refund_exclude_on",
-    "fin_suborder_refund_tol_yuan", "fin_custom_unit_qty_max_yuan",
-    "fin_bed_slat_included_until", "fin_bed_slat_actual_min_yuan",
-    "fin_return_pending_loss_pct","fin_socket_increment","fin_socket_implicit_max","fin_socket_unit_max",
-    "fin_return_review_threshold",
-    "fin_socket_unit", "fin_socket_freight", "fin_custom_pct", "fin_material_pct", "fin_fragment_limit", "fin_fragment_pct", "fin_custom_min",
+    "refill_freight_default", *cost_policy.PRICE_KEYS,
 }
 PRIVATE_FIELDS = {
     "account_no", "customer_name", "customer_phone", "customer_address",
@@ -2623,6 +2618,7 @@ class _Normalizer:
         from app.services.unified_finance_platform_extras import normalize as platform_extras
         platform_extras(self)
         self.n["parameter_snapshot"] = [{"id":"rules","rules":copy.deepcopy(self.n["order_rule_parameters"])}]
+        cost_policy.freeze(self)
         self.add_source_coverage()
         from app.services.unified_finance_classification import rule_rows
         self.n['classification_rules'] = rule_rows(self.n['cash_events'])
@@ -2713,7 +2709,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
     del tables
     raw["settings"] = [_jsonable(r) for r in raw.get("settings", []) if r.get("key") in SETTING_KEYS and not r.get("is_secret")]
     if income_settings is not None:
-        if set(income_settings)-{*income_policy.KEYS, income_policy.DATE_KEY} or not set(income_policy.KEYS)<=set(income_settings):
+        optional = {cost_policy.KEY, *cost_policy.PRICE_KEYS}
+        if set(income_settings)-{*income_policy.KEYS, income_policy.DATE_KEY, *optional} or not set(income_policy.KEYS)<=set(income_settings):
             raise ValueError("渠道配置字段不完整")
         raw["settings"] = [r for r in raw["settings"] if r["key"] not in income_settings]
         raw["settings"].extend({"key":k, "value_plain":income_settings[k]} for k in sorted(income_settings))
