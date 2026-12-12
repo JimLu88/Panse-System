@@ -684,7 +684,11 @@ class _Calculation:
             if order["gross_cents"] is None:
                 order["revenue_cents"] = None
             elif order["refund_cents"] > order["gross_cents"]:
-                self.error("refund_exceeds_revenue", order["id"], "订单退款超过实际收入", incomplete=True)
+                excess = order["refund_cents"] - order["gross_cents"]
+                order["refund_excess_cents"] = excess
+                self.error("refund_exceeds_revenue", order["id"],
+                           f"退款比实付多 {excess/100:.2f} 元，月度试算已含此差额，订单净额待核",
+                           month=order["month"], incomplete=True)
                 order["revenue_cents"] = None
             else:
                 order["revenue_cents"] -= order["refund_cents"]
@@ -838,6 +842,8 @@ class _Calculation:
             rent = self.total(row["cost_cents"] for row in month_components
                               if row["category"] == "rent" or
                               (row.get("fixed_source_id") and "房租" in str(row["category"])))
+            fixed = self.total(row["cost_cents"] for row in month_components
+                               if row.get("fixed_source_id") or row["category"]=="rent")
             known_gross = self.total(row["gross_cents"] or 0 for row in orders.values() if row["month"] == month)
             known_net = None if known_gross is None or refund is None else self.total((known_gross, -refund))
             cost_ready = not unknown_cost and cost is not None
@@ -860,7 +866,7 @@ class _Calculation:
             month_row = {"id": month, "month": month, "gross_cents": gross, "refund_cents": refund,
                                "revenue_cents": revenue, "order_cost_cents": order_cost,
                                "period_cost_cents": period_cost, "cost_cents": cost, "profit_cents": profit,
-                               "fixed_cost_cents": rent, "rent_cents": rent,
+                               "fixed_cost_cents": fixed, "rent_cents": rent, "fixed_scope": "all_fixed_v1",
                                "estimated_cents": estimated, "confirmed_cents": confirmed,
                                "unremarked_reserve_cents": unremarked_reserve,
                                "conservative_profit_cents": conservative_profit,

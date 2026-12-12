@@ -238,6 +238,7 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
             inventory_previous = None
             inventory_basis_selected = False
             inventory_initialized=(root/'inventory-policy.json').is_file()
+            captures = []
             def live_capture():
                 nonlocal fixed_rules,inventory_initialized
                 if rules_path.is_file() and fixed_rules is not None and json.loads(rules_path.read_text(encoding='utf-8'))!=fixed_rules:
@@ -249,19 +250,13 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
                 direction_path=root/'cash-direction-evidence.json'
                 direction_evidence=json.loads(direction_path.read_text(encoding='utf-8')) if direction_path.is_file() else None
                 income_settings = None
-                if "cost_controls" in config and not config.get("income_table_id"):
-                    raise ValueError("缺少财务参数表配置")
-                if config.get("income_table_id"):
-                    from app.services.unified_finance_income_policy import read_policy, DATE_KEY
+                if "cost_controls" in config or config.get("income_table_id"):
+                    from app.services.unified_finance_cost_policy import read_parameters, digest as parameter_digest
                     policy_client = adapter.client({},lambda value:None)
                     try:
-                        base = policy_client.state["bases"]["calculation"]
-                        income_settings = read_policy(policy_client, dict(base,income_table_id=config["income_table_id"]))
-                        if "cost_controls" in config:
-                            from app.services.unified_finance_cost_policy import read_controls
-                            income_settings.update(read_controls(policy_client,base,config["cost_controls"]))
-                        if config.get("verified_channel_order_dates"):
-                            income_settings[DATE_KEY] = json.dumps(config["verified_channel_order_dates"],sort_keys=True,ensure_ascii=False)
+                        income_settings = read_parameters(policy_client, config)
+                        if income_settings is not None:
+                            captures.append(parameter_digest(income_settings))
                     finally:
                         policy_client.close()
                 snapshot=capture_live(as_of=as_of,year=year,session_factory=source_factory,
@@ -333,7 +328,8 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
                     db.add(verified)
                 if batch.note_revision>=verified.revision:
                     verified.revision=batch.note_revision
-                    verified.payload={'batch_id':batch.id,'state':receipt['state']}
+                    verified.payload={'batch_id':batch.id,'state':receipt['state'],
+                        **({'parameter_hash':captures[0]} if captures else {})}
                 db.commit()
                 # The human input column has no conditional-write API. Never
                 # overwrite it; ERP annotations are projected as result text.
@@ -354,8 +350,16 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
             return summary
 
 
+def parameter_change(client, config, verified):
+    """Compare the effective settings to the last batch, never to the last poll."""
+    from app.services.unified_finance_cost_policy import read_parameters, digest
+    settings = read_parameters(client, config)
+    saved = (verified.payload or {}).get("parameter_hash") if verified else None
+    return (digest(settings) if settings is not None else None) != saved
+
+
 def poll_feishu_notes_job(_legacy_session=None):
-    """Only note columns every 15 minutes; changed notes queue one calculation."""
+    """Watch notes and financial parameters on the same existing queue."""
     root=state_directory()
     try:
         config=read_activation(root)
@@ -386,17 +390,18 @@ def poll_feishu_notes_job(_legacy_session=None):
                     records_reader=client.notes_records)
                 after=store.control(db,'publication');changed=bool(after and after.revision!=revision)
                 verified=store.control(db,'note_verification')
+                parameters_changed=parameter_change(client,config,verified)
                 needs_compute=bool(after and after.revision>(verified.revision if verified else 0))
                 db.commit();credentials.rollback()
             from app.services.unified_finance_triggers import mark_dirty,status as queue_status
             queue=queue_status(root=root)
             queued=False
-            if changed or (needs_compute and (not queue.get('pending') or queue.get('state')=='queue_unavailable')):
-                enqueue=mark_dirty('feishu_notes_changed',root=root)
+            if changed or ((parameters_changed or needs_compute) and (not queue.get('pending') or queue.get('state')=='queue_unavailable')):
+                enqueue=mark_dirty('financial_settings' if parameters_changed else 'feishu_notes_changed',root=root)
                 if enqueue.get('state') not in ('queued','spooled'):
                     raise ValueError('finance_note_enqueue_not_persisted')
                 queued=True
-            result={'state':'queued' if queued else 'unchanged','notes':receipt,'changed':changed,
+            result={'state':'queued' if queued else 'unchanged','notes':receipt,'changed':changed or parameters_changed,'parameters_changed':parameters_changed,
                 'observed_at':datetime.now(ZoneInfo('Asia/Shanghai')).isoformat()}
             write_json(root/'latest-note-poll.json',result)
             return result

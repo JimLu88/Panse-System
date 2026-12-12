@@ -55,7 +55,7 @@ const FIELD_LABELS: Record<string, string> = {
   revenue_cents: '收入', gross_cents: '实付', refund_cents: '退款', actual_cents: '已确认费用', reserve_cents: '保留预估',
   cost_cents: '成本', amount_cents: '金额', balance_cents: '余额', profit_cents: '利润', net_profit_cents: '净利润',
   paid_cents: '已付', outstanding_cents: '仍欠', order_cost_cents: '订单成本', period_cost_cents: '期间费用',
-  fixed_cost_cents: '固定费用', total_expense_cents: '支出合计', expected_cents: '应有金额', actual_value_cents: '读回金额',
+  fixed_scope:'固定费用口径', refund_excess_cents:'退款超过实付（待核）', fixed_cost_cents: '固定费用', total_expense_cents: '支出合计', expected_cents: '应有金额', actual_value_cents: '读回金额',
   rent_cents: '其中：房租', received_cents: '已到账净额', receivable_cents: '待收净额',
   refund_due_cents: '待退款', settlement_fee_cents: '结算扣费', net_future_cents: '预计净流入',
   available_cents: '可用现金', forecast_cents: '预计剩余现金', remaining_cash_cents: '预计剩余现金',
@@ -118,6 +118,10 @@ function IncomeParameters({ batchId }: { batchId: string }) {
   const held = orders.filter(o=>o.income_deferred);
   const total = held.reduce((sum,o)=>sum+(o.gross_cents ?? 0),0);
   return <Space direction="vertical" className="uf-full-width">
+    {!!params.data.fee_rows?.length && <Card title="本批费率和生效日期">
+      <Descriptions column={2} items={params.data.fee_rows.map(r=>({key:r.规则,label:r.规则,children:r.设置}))} />
+      {params.data.coupon_windows?.map(w=><p key={w.start_date}>临时消费券预估 {w.start_date} 至 {w.end_date} 按 {Number(w.estimate_rate)*100}%，优先于常规费率。实账按原订单核对。</p>)}
+    </Card>}
     {cost_switches && <Card title="订单成本核定" extra={costs.length+' 项'}>
       <Space wrap>{Object.entries(cost_switches).map(([name,on]) =>
         <Tag key={name} color={on?'blue':'default'}>{name} · {on?'启用':'暂停'}</Tag>)}</Space>
@@ -203,6 +207,8 @@ function MonthResults({ data, loading, onAmount }: { data?: FinanceResults; load
     { title: '收入', align: 'right', render: (_, row) => amount(row, 'revenue_cents', '收入') },
     { title: '订单成本', align: 'right', render: (_, row) => amount(row, 'order_cost_cents', '订单成本') },
     { title: '期间费用', align: 'right', render: (_, row) => amount(row, 'period_cost_cents', '期间费用') },
+    { title: '其中固定费用', align:'right', render: (_,row) => row.fixed_scope==='all_fixed_v1'
+        ? amount(row,'fixed_cost_cents','固定费用') : <Text type="secondary">旧批见期间费用</Text> },
     { title: '其中：房租', align: 'right', render: (_, row) => amount(row, 'rent_cents', '房租', firstFinanceAmount(row, 'rent_cents', 'fixed_cost_cents')) },
     { title: '净利润', align: 'right', render: (_, row) => <strong>{amount(row, 'profit_cents', '净利润', firstFinanceAmount(row, 'profit_cents', 'net_profit_cents'))}</strong> },
     { title: '核对情况', render: (_, row) => <StatusTag state={typeof row.status === 'string' ? row.status : data?.verification?.state} /> },
@@ -627,7 +633,7 @@ export default function UnifiedFinancePage() {
         message="本批资料尚未齐全，完整汇总仍待核实。"
         description={months.data.message || '下方仅显示已采集范围。待核金额没有按 0 计算，也不能据此认定完整利润。'} />}
       <MonthResults data={months.data} loading={months.isFetching} onAmount={openAmount} />
-      <Text type="secondary">房租已包含在期间费用中，不会再加一遍。</Text>
+      <Text type="secondary">房租和人工已计入期间费用。固定费用含房租，两列不再相加。</Text>
       <OperatingSummary data={months.data} onAmount={openAmount} />
     </>}
   </Space>;

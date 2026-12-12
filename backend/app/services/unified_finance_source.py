@@ -57,11 +57,8 @@ from app.services import unified_finance_income_policy as income_policy
 from app.services import unified_finance_cost_policy as cost_policy
 
 SETTING_KEYS = {
-    cost_policy.KEY,
     *income_policy.KEYS, income_policy.DATE_KEY,
-    "fin_fixed_cost_items", "fin_outsourcing_monthly", "fin_platform_activity_rate",
-    "fin_platform_activity_since", "fin_platform_activity_until",
-    "fin_platform_handling_rate", "fin_tax_rate", "fin_custom_cost_v2",
+    "fin_fixed_cost_items", "fin_outsourcing_monthly", *cost_policy.FEE_DEFAULTS,
     "refill_freight_default", *cost_policy.PRICE_KEYS,
 }
 PRIVATE_FIELDS = {
@@ -240,6 +237,9 @@ class _Normalizer:
         self.margin_refund_tx_by_oid: dict[str, set[str]] = defaultdict(set)
         self.effective_refund_by_oid: dict[str, int] = {}
         self.orders = {str(r.get("order_no")): r for r in self.tables.get("orders", [])}
+        self.board_rows = defaultdict(list)
+        for product in self.tables.get("pricing_sku_costs", []):
+            self.board_rows[product.get("sku_code")].append(product)
         self.active_orders = {}
         self.cash_by_id = {}
         self.flows_by_no = defaultdict(list)
@@ -416,7 +416,7 @@ class _Normalizer:
 
     def _detect_margin_order_refund(self, oid: str, gross: int | None, stored_refund: int | None) -> tuple[int, str | None, list[str]]:
         """Identify verified enterprise Alipay guarantee-funded order refunds when stored refund_amount == 0."""
-        if int(self.rule_params.get("保证金退款归位开关", 1)) != 1:
+        if int(self.rule_params["保证金退款归位开关"]) != 1:
             return 0, None, []
         if gross is None or gross <= 0 or (stored_refund or 0) > 0:
             return 0, None, []
@@ -477,7 +477,7 @@ class _Normalizer:
         default_recovery_cents: int = 0,
     ) -> tuple[int, int, int]:
         from app.services.unified_finance_return_disposal import compute_disposal_loss_cents
-        pending_pct = int(self.rule_params.get("退货待处置计损百分数", 100))
+        pending_pct = int(self.rule_params["退货待处置计损百分数"])
         body_orig = max(0, int(wood_cents or 0)) + max(0, int(parts_cents or 0))
         srv_total = sum(max(0, int(v or 0)) for v in srv_breakdown.values())
         rec_c = max(0, int(default_recovery_cents or 0))
@@ -824,8 +824,18 @@ class _Normalizer:
             and parent_match.group(1) == incoming_match.group(2) == oid
             and incoming_match.group(1) != oid and incoming_match.group(1) in self.orders)
         has_positive_wood_bill = (self.amount(o, "actual_cost", oid) or 0) > 0 and "抵消" not in note
+        if (not primary_transfer and not parent_match and "用户核定" in note
+                and not re.search(r"关联主订单[：:]?\s*\d{12,30}",note)
+                and all(marker in note for marker in cost_policy.SUPPLEMENT_ZERO)
+                and not any((self.amount(o,field,oid) or 0)>0 for _,_,field in COMPONENTS)):
+            self.component(oid,month,"transferred_product_cost",0,actual=0,
+                evidence={"source_id":f"orders:{o.get('id')}", "decision":"confirmed_zero_supplement"})
+            self.gap("supplement_parent_missing","已确认补差不另扣成本，缺明确主单号，未猜配",
+                key=oid,month=month,blocking=False)
+            self._record_order_rule(o,oid,gross,refund,"免商品本体",{},"已核定不重复扣费，主单号待补")
+            return True
         if not incoming_transfer and (primary_transfer or parent_match) and not (
-            "仅追加1个插座" in note and "插座成本55元" in note
+            cost_policy.historical_socket_quote(note)
         ):
             is_reorder = bool(re.search(r"(?:重拍为|重下新单|退款重拍成本归属)", note))
             has_comp_actuals = any((self.amount(o, field, oid) or 0) > 0 for _, _, field in COMPONENTS)
@@ -956,7 +966,7 @@ class _Normalizer:
                     "人工确认插座成本与运费")
                 return True
 
-        if "仅追加1个插座" in note and "插座成本55元" in note and "快递8元" in note:
+        if cost_policy.historical_socket_quote(note):
             # A literal historical quote is evidence for this order only.
             p_val = money_cents(re.search(r"插座成本([0-9]+)元",note)[1])
             f_val = money_cents(re.search(r"快递([0-9]+)元",note)[1])
@@ -1080,9 +1090,9 @@ class _Normalizer:
         out = dict(values)
         refunded_sub_est = 0
         qty_inflation_est = 0
-        sub_on = int(self.rule_params.get("多子单退货剔除开关", 1)) == 1
-        tol = int(self.rule_params.get("多子单退货容差分", 100))
-        unit_max = int(self.rule_params.get("定制凑价单价阈值分", 100000))
+        sub_on = int(self.rule_params["多子单退货剔除开关"]) == 1
+        tol = int(self.rule_params["多子单退货容差分"])
+        unit_max = int(self.rule_params["定制凑价单价阈值分"])
 
         raw_children = [
             r for r in self.tables.get("order_details", [])
@@ -1280,9 +1290,11 @@ class _Normalizer:
             o, oid, price, values, gross=gross, refund=refund, actual_wood=actuals["wood"]
         )
         raw_parts_before_slat = int(values["parts"] or 0) if values.get("parts") is not None else 0
-        slat_cents = bed_slat_component_cents(
-            o.get("sku_code"), o.get("sku"), o.get("product_name"), values.get("parts")
-        )
+        slat_cents = bed_slat_component_cents(o.get("sku_code"), values.get("parts"), self.board_rows)
+        if slat_cents is None:
+            self.gap("bed_board_source_missing", "床铺板缺少唯一可用的同编码产品金额，未抵扣配件预估",
+                     key=oid, month=month, blocking=False)
+            slat_cents = 0
         day_i = order_day_int(o.get("order_date"))
         eff_wood_act = actuals["wood"] if (has_wood_bill and actuals["wood"] is not None) else None
         slat_deduction = compute_bed_slat_deduction_cents(
@@ -1369,7 +1381,7 @@ class _Normalizer:
             eff_saved = max(0, saved - refunded_sub_est - qty_inflation_est) if (refunded_sub_est > 0 or qty_inflation_est > 0) else saved
             reserve = known if (refunded_sub_est > 0 or qty_inflation_est > 0) and known > 0 else max(eff_saved, known)
             is_custom_sku_unsplit = is_custom_order_sku(o.get("sku_code"), o.get("product_code"))
-            custom_v2_on = str(self.settings.get("fin_custom_cost_v2") or "0").strip().lower() in ("1", "true", "on", "yes")
+            custom_v2_on = cost_policy.custom_floor_enabled(self.settings)
             skip_unsplit_floor = (has_wood_bill and actuals["parts"] is not None) or (
                 custom_v2_on and has_wood_bill and (original_values.get("parts") or 0) > 0
             )
@@ -1477,7 +1489,7 @@ class _Normalizer:
         is_floor_eligible = is_custom_sku or (
             bool(o.get("is_custom")) and has_wood_bill and (original_values.get("parts") or 0) <= 0
         )
-        custom_v2_on = str(self.settings.get("fin_custom_cost_v2") or "0").strip().lower() in ("1", "true", "on", "yes")
+        custom_v2_on = cost_policy.custom_floor_enabled(self.settings)
         skip_floor = (has_wood_bill and actuals["parts"] is not None) or (
             custom_v2_on and has_wood_bill and (original_values.get("parts") or 0) > 0
         )
@@ -1579,23 +1591,20 @@ class _Normalizer:
         from decimal import Decimal, ROUND_HALF_UP
         state = o.get("platform_field_state") or {}
         window=self.coupon_window(o)
-        for category, rate_key, default in (("platform", "fin_platform_handling_rate", "0.006"),
-                                             ("tax", "fin_tax_rate", "0.02")):
+        for category, rate_key in cost_policy.RATE_KEYS.items():
             if category not in categories:
                 continue
             try:
-                configured = self.settings.get(rate_key)
-                rate = Decimal(str(default if configured in (None, "") else configured))
+                rate = Decimal(str(cost_policy.setting(self.settings,rate_key)))
                 if category == "platform" and o.get("platform")=="小红书":
                     rate=Decimal(0)
                 elif category == "platform":
-                    start = iso_day(self.settings.get("fin_platform_activity_since") or "2026-05-01")
-                    end = iso_day(self.settings.get("fin_platform_activity_until") or "2027-12-31")
+                    start = iso_day(cost_policy.setting(self.settings,"fin_platform_activity_since"))
+                    end = iso_day(cost_policy.setting(self.settings,"fin_platform_activity_until"))
                     if window:
                         rate += Decimal(str(window['estimate_rate']))
                     elif start and end and start <= iso_day(o["order_date"]) <= end:
-                        activity = self.settings.get("fin_platform_activity_rate")
-                        rate += Decimal(str("0.02" if activity in (None, "") else activity))
+                        rate += Decimal(str(cost_policy.setting(self.settings,"fin_platform_activity_rate")))
                 if not rate.is_finite() or not 0 <= rate <= 1:
                     raise ValueError("invalid rate")
                 # Refunds reduce the estimated selling base. Any real fee kept
@@ -1785,6 +1794,10 @@ class _Normalizer:
                     if other.get("transaction_type")=="转账红包" and not other.get("reconciliation_type") and not other.get("platform_order_no"):
                         paired.update((first["id"], other["id"]))
                 mirrors[second["id"]]=first["id"]
+                if not others:
+                    self.gap('transfer_credit_missing_debit','两份导出为同一入账，未找到对方扣款，保留现金不计营业收入',
+                        key=f"alipay:{first['id']}", month=day[:7], blocking=True,
+                        action="按交易号核对付款账户，不增记营业收入或费用")
             except (ValueError,TypeError):
                 continue
         return mirrors, paired
@@ -1975,7 +1988,7 @@ class _Normalizer:
 
     def _record_beech_freight_split(self, event, total_cents: int, suffix: str) -> None:
         from app.services.unified_finance_order_rules import half_up_cents
-        pct = int(self.rule_params.get("榉木运费我方比例百分数", 30))
+        pct = int(self.rule_params["榉木运费我方比例百分数"])
         our_share = half_up_cents(total_cents * pct, 100)
         fac_share = total_cents - our_share
         self._beech_stats["count"] += 1
@@ -2249,7 +2262,7 @@ class _Normalizer:
             [payment.get('cash_event_id'), *payment.get('refund_cash_event_ids', [])]}
         from app.services.unified_finance_classification import rule_for, infer_remarked_flow_rule
         from app.services.unified_finance_order_rules import is_beech_wood_freight_flow
-        beech_pct = int(self.rule_params.get("榉木运费我方比例百分数", 30))
+        beech_pct = int(self.rule_params["榉木运费我方比例百分数"])
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
             if not event or event["amount_cents"] >= 0 or event["id"] in self.claimed_expense_flows:
@@ -2709,7 +2722,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
     del tables
     raw["settings"] = [_jsonable(r) for r in raw.get("settings", []) if r.get("key") in SETTING_KEYS and not r.get("is_secret")]
     if income_settings is not None:
-        optional = {cost_policy.KEY, *cost_policy.PRICE_KEYS}
+        optional = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS}
         if set(income_settings)-{*income_policy.KEYS, income_policy.DATE_KEY, *optional} or not set(income_policy.KEYS)<=set(income_settings):
             raise ValueError("渠道配置字段不完整")
         raw["settings"] = [r for r in raw["settings"] if r["key"] not in income_settings]

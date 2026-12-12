@@ -81,6 +81,86 @@ def cents(text):
     return int(val*100)
 
 
+# Single definition of display names, units, ERP fallback and Feishu binding.
+FEE_FIELDS = {
+    '平台手续费率（%）': ('fin_platform_handling_rate', '0.006', '按百分数填写，0.6 表示 0.6%'),
+    '税率（%）': ('fin_tax_rate', '0.02', '按百分数填写，2 表示 2%'),
+    '常规消费券预估率（%）': ('fin_platform_activity_rate', '0.02', '仅用于下方日期内的预估，已确认临时活动优先'),
+    '常规消费券起始日': ('fin_platform_activity_since', '2026-05-01', '含当天，格式 YYYY-MM-DD'),
+    '常规消费券截止日': ('fin_platform_activity_until', '2027-12-31', '含当天，格式 YYYY-MM-DD'),
+    '定制成本兜底': ('fin_custom_cost_v2', '0', '1 启用，0 暂停'),
+}
+FEE_DEFAULTS = {k:default for k,default,_ in FEE_FIELDS.values()}
+RATE_KEYS = {'platform':'fin_platform_handling_rate','tax':'fin_tax_rate'}
+CUSTOM_KEY = 'fin_custom_cost_v2'
+SLAT_PRODUCTS = ('PPS2633010','PPS2633011','PPS2633012','2633010','2633011','2633012')
+SUPPLEMENT_ZERO = ('商品成本归主订单','本单配件及商品成本为零')
+COVERAGE_FIELDS = ('月结覆盖预估','月结实账')
+
+
+def setting(settings,key):
+    return FEE_DEFAULTS[key] if settings.get(key) in ('',None) else settings[key]
+
+
+def historical_socket_quote(note):
+    # An explicitly recorded historical quote. Never apply these amounts to a new order.
+    return all(token in note for token in ("仅追加1个插座","插座成本55元","快递8元"))
+
+
+def custom_floor_enabled(settings):
+    return str(setting(settings,CUSTOM_KEY)).strip().lower() in ('1','true','on','yes')
+
+
+def fee_rows(settings):
+    result=[]
+    for label,(k,_,help_text) in FEE_FIELDS.items():
+        raw=str(setting(settings,k))
+        if label.endswith('（%）'):
+            raw=format((Decimal(raw)*100).normalize(),'f')
+        result.append(dict(zip(RULE_FIELDS,(label,raw,help_text))))
+    return result
+
+
+def parse_fees(rows):
+    from datetime import date
+    values={}
+    for r in rows:
+        key,_,text=FEE_FIELDS[r['规则']]
+        value=str(r['设置']).strip()
+        if key in values or r.get('处理说明')!=text:
+            raise ValueError('重复参数或费率说明变化')
+        if key==CUSTOM_KEY:
+            if value not in ('0','1'):
+                raise ValueError('定制成本开关无效')
+        elif r['规则'].endswith('（%）'):
+            pct=Decimal(value)
+            if not pct.is_finite() or not 0<=pct<=100 or pct!=pct.quantize(Decimal('0.0001')):
+                raise ValueError('百分数不在有效范围')
+            value=format((pct/100).normalize(),'f')
+        elif date.fromisoformat(value).isoformat()!=value:
+            raise ValueError('活动日期格式错误')
+        values[key]=value
+    if (set(values)!=set(FEE_DEFAULTS) or values['fin_platform_activity_since']>values['fin_platform_activity_until']
+            or Decimal(values['fin_platform_activity_rate'])+Decimal(values['fin_platform_handling_rate'])>1):
+        raise ValueError('缺少费率参数、起止日倒置或合计超过100%')
+    return values
+
+
+def coverage_digest(items):
+    return digest(sorted((r['核对码'],*(cents(r.get(k)) for k in COVERAGE_FIELDS)) for r in items))
+
+
+def verify_projection(items,signature):
+    if not signature or signature!=coverage_digest(items):
+        raise ValueError('月结覆盖金额与原核定批不一致')
+    for r in items:
+        used,paid=(cents(r[k]) for k in COVERAGE_FIELDS)
+        total=cents(r['核定金额'])-used+paid
+        if (total<0 or cents(r['本批计入成本'])!=total or
+                Decimal(str(r['本批利润变化']))*100!=cents(r['原金额'])-total):
+            raise ValueError('核定表公式与该批核定凭据不符')
+
+
 def rule_rows(params):
     rows = [dict(zip(RULE_FIELDS,(name,'启用',text))) for name,text in RULES.items()]
     for name,(_,kind,_) in PRICE_FIELDS.items():
@@ -137,12 +217,39 @@ def canonical_records(items):
     return sorted(records,key=lambda r:(r['order_id'],r['category']))
 
 
+def read_parameters(client, config):
+    from app.services.unified_finance_income_policy import read_policy, DATE_KEY
+    if not config.get('income_table_id'):
+        if 'cost_controls' in config:
+            raise ValueError("缺少财务参数表配置")
+        return None
+    base=client.state['bases']['calculation']
+    values=read_policy(client,dict(base,income_table_id=config['income_table_id']))
+    if 'cost_controls' in config:
+        values.update(read_controls(client,base,config['cost_controls']))
+    if config.get('verified_channel_order_dates'):
+        values[DATE_KEY]=json.dumps(config['verified_channel_order_dates'],sort_keys=True,ensure_ascii=False)
+    return values
+
+
 def read_controls(client,base,config):
     from app.services.unified_finance_feishu import scalar
     def rows(key):
         path = '/bitable/v1/apps/'+base['app_token']+'/tables/'+config[key]+'/records'
         return [{k:scalar(v) for k,v in row['fields'].items()} for row in client.page_all(path)]
-    return parse(rows('rules'), rows('items'), config['manifest'])
+    rules,items=rows('rules'),rows('items')
+    fees=[r for r in rules if r.get('规则') in FEE_FIELDS]
+    if 'coverage_manifest' in config:
+        verify_projection(items,config['coverage_manifest'])
+        switches={r['规则']:r['设置'] for r in rules if r['规则'] in RULES}
+        for r in items:
+            expected=Decimal(str(r['本批利润变化'])) if switches.get(r['规则'])=='启用' else Decimal(0)
+            if r.get('当前开关试算利润变化') is None or Decimal(str(r['当前开关试算利润变化']))!=expected:
+                raise ValueError('逐项试算与规则开关不一致，请等飞书重算完成后重读')
+        return {**parse_fees(fees),**parse([r for r in rules if r not in fees],items,config['manifest'])}
+    if any(k in r for k in COVERAGE_FIELDS for r in items):
+        raise ValueError('缺少月结金额核对版本')
+    return parse(rules,items,config['manifest'])
 
 
 def freeze(normalizer):
@@ -150,6 +257,9 @@ def freeze(normalizer):
     if value is not None:
         policy = json.loads(value)
         normalizer.n['cost_policy'] = policy
+        windows=(normalizer.coupon_policy or {}).get('payload',{}).get('windows',[])
+        normalizer.n['parameter_snapshot'][0].update(fee_rows=fee_rows(normalizer.settings),
+            coupon_windows=[{k:w[k] for k in ('start_date','end_date','estimate_rate','mode')} for w in windows])
         normalizer.n['parameter_snapshot'][0]['cost_switches'] = policy['switches']
         ids = {x['order_id'] for x in policy['records'] if policy['switches'][x['rule']]}
         for row in normalizer.n['order_rule_rows']:

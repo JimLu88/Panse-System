@@ -174,7 +174,7 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
 
 
 DRILLDOWN_METRICS = {'gross_cents':'订单实付', 'refund_cents':'退款', 'revenue_cents':'收入',
-    'order_cost_cents':'订单成本', 'period_cost_cents':'期间费用', 'rent_cents':'房租',
+    'order_cost_cents':'订单成本', 'period_cost_cents':'期间费用', 'rent_cents':'房租', 'fixed_cost_cents':'固定费用',
     'cost_cents':'成本合计', 'profit_cents':'净利润'}
 
 
@@ -223,14 +223,15 @@ def batch_parameters(batch_id:int, db:Session=Depends(get_db)):
         costs=_sealed_finance_rows(db,batch,"cost_resolutions")
         if costs is None:
             raise HTTPException(409,"缺少逐项核定存档")
-        response.update(cost_switches=rows[0]["cost_switches"],costs=costs)
+        response.update(cost_switches=rows[0]["cost_switches"],costs=costs,
+                        fee_rows=rows[0].get("fee_rows",[]),coupon_windows=rows[0].get("coupon_windows",[]))
     return response
 
 
 @router.get('/batches/{batch_id}/drilldown')
 def financial_drilldown(batch_id:int,
         metric:Literal['gross_cents','refund_cents','revenue_cents','order_cost_cents',
-            'period_cost_cents','rent_cents','cost_cents','profit_cents'],
+            'period_cost_cents','rent_cents','fixed_cost_cents','cost_cents','profit_cents'],
         from_month:str|None=Query(None,pattern=r'^\d{4}-\d{2}$'),
         to_month:str|None=Query(None,pattern=r'^\d{4}-\d{2}$'),
         scope:Literal['month','period']='period',
@@ -263,6 +264,8 @@ def financial_drilldown(batch_id:int,
         raise HTTPException(409,'本批同一月份有多份汇总，不能选择其中一份作为依据。')
     month_set=set(month_ids)
     aliases={'rent_cents':'fixed_cost_cents','profit_cents':'net_profit_cents'}
+    if metric=='fixed_cost_cents' and any(r.get('fixed_scope')!='all_fixed_v1' for r in monthly):
+        raise HTTPException(409,'历史批次只存了房租口径，请从期间费用核对人工。')
     amounts=[r.get(metric,r.get(aliases.get(metric,''))) for r in monthly]
     expected=sum(amounts) if amounts and all(type(v) is int for v in amounts) else None
     # Match the existing results endpoint's older-draft uncertainty semantics.
@@ -272,7 +275,7 @@ def financial_drilldown(batch_id:int,
     required=[]
     if metric in ('gross_cents','revenue_cents','profit_cents'):required.append('orders')
     if metric in ('refund_cents','revenue_cents','profit_cents'):required.append('refunds')
-    if metric in ('order_cost_cents','period_cost_cents','rent_cents','cost_cents','profit_cents'):required.append('components')
+    if metric in ('order_cost_cents','period_cost_cents','rent_cents','fixed_cost_cents','cost_cents','profit_cents'):required.append('components')
     missing=[];details=[];missing_summary_months=set()
     if all_months is None:missing.append(month_key)
     def input_index(dataset):
@@ -303,6 +306,7 @@ def financial_drilldown(batch_id:int,
             if dataset=='components':
                 if metric=='order_cost_cents' and is_period:continue
                 if metric=='period_cost_cents' and not is_period:continue
+                if metric=='fixed_cost_cents' and not (row.get('fixed_source_id') or row.get('category')=='rent'):continue
                 if metric=='rent_cents' and (not is_period or not is_rent):continue
             if month not in month_set:missing_summary_months.add(month)
             amount=row.get('gross_cents' if dataset=='orders' else 'amount_cents' if dataset=='refunds' else 'cost_cents')
@@ -320,6 +324,8 @@ def financial_drilldown(batch_id:int,
             evidence={'stored_result':row,'input_dataset':origin_key if origin is not None else None,
                 'original_input':origin,'coverage':coverage}
             category='订单实付' if dataset=='orders' else '退款' if dataset=='refunds' else row.get('category')
+            if dataset=='orders' and row.get('refund_excess_cents'):
+                category+=f"（退款多于实付 {row['refund_excess_cents']/100:.2f} 元，试算已扣，待核）"
             details.append({'id':dataset+':'+row['id'],'dataset':dataset,'source_row_id':row['id'],
                 'month':month,'order_id':order_id,'category':category,
                 'scope':'收入' if dataset=='orders' else '退款' if dataset=='refunds' else '期间费用' if is_period else '订单成本',
@@ -343,7 +349,8 @@ def financial_drilldown(batch_id:int,
         'missing_datasets':missing,'missing_summary_months':sorted(missing_summary_months),
         'missing_source_evidence_count':sum(not r['source_evidence_available'] for r in details),
         'rows':details[offset:offset+limit],'total':len(details),'offset':offset,'limit':limit,
-        'note':'房租已包含在期间费用中，仅列出对应子项。' if metric=='rent_cents' else
+        'note':'固定费用含房租和人工，已计入期间费用。' if metric=='fixed_cost_cents' else
+            '房租已包含在期间费用中，仅列出对应子项。' if metric=='rent_cents' else
             '逐笔贡献直接来自本批存档；合计相等不代表凭证已经全部核实。',
         'read_only':True,'production_unchanged':True}
 

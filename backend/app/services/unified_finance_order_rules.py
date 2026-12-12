@@ -17,7 +17,7 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
-from app.services.unified_finance_cost_policy import PRICE_FIELDS
+from app.services.unified_finance_cost_policy import PRICE_FIELDS, historical_socket_quote
 from app.services.unified_finance_feishu import field
 from app.services.unified_finance_pricing import money_cents, positive_quantity
 
@@ -241,57 +241,20 @@ def order_day_int(value: Any) -> int:
     return 0
 
 
-_CHERRY_BED_PREFIXES = ("PPS2633010", "PPS2633011", "PPS2633012", "2633010", "2633011", "2633012")
-
-
-def bed_slat_component_cents(
-    sku_code: str | None,
-    sku_name: str | None,
-    product_name: str | None,
-    raw_parts_est_cents: int | None,
-) -> int:
-    """Return product-table bed-slat cents included in external_parts_cost for cherry-wood beds.
-
-    Matches 20261007家具产品表.xlsx (工厂价 R55-R79):
-      - Beech slats (榉木铺板): 1.2m=590, 1.35m=610, 1.5m=630, 1.8m=650 CNY
-      - Pine slats  (松木铺板): 1.2m=160, 1.35m/1.5m=180, 1.8m=200 CNY
-    """
-    if raw_parts_est_cents is None or raw_parts_est_cents <= 0:
+def bed_slat_component_cents(sku_code, raw_parts_est_cents, board_rows):
+    """Only the exact product record may supply a board amount. Never infer it from a title."""
+    from app.services.unified_finance_cost_policy import SLAT_PRODUCTS
+    code = str(sku_code or "").strip()
+    if not code.startswith(SLAT_PRODUCTS) or not raw_parts_est_cents:
         return 0
-    sc = str(sku_code or "").strip()
-    sn = str(sku_name or "").strip()
-    pn = str(product_name or "").strip()
-    if "床头柜" in sn or ("床头柜" in pn and "床" not in sn):
-        return 0
-    is_cherry_bed = any(sc.startswith(p) for p in _CHERRY_BED_PREFIXES) or (
-        any(k in f"{sn} {pn}" for k in ("箱体床", "齐边床", "静音床")) and "樱桃木" in f"{sn} {pn}"
-    )
-    if not is_cherry_bed:
-        return 0
-    tail2 = sc[-2:] if len(sc) >= 2 and sc[-2:].isdigit() else ""
-    is_pine = "松木铺板" in sn or (
-        any(sc.startswith(p) for p in ("PPS2633010", "PPS2633011", "2633010", "2633011"))
-        and tail2 in {"15", "16", "17", "18"}
-    )
-    text = f"{sn} {pn}"
-    if "1.2米" in text or "120" in text or tail2 in {"11", "15", "19"}:
-        slat = 16000 if is_pine else 59000
-    elif "1.35米" in text or "135" in text or tail2 in {"12", "16", "20"}:
-        slat = 18000 if is_pine else 61000
-    elif "1.5米" in text or "150" in text or tail2 in {"13", "17", "21"} or (sc.startswith("PPS2633012") and tail2 == "11"):
-        slat = 18000 if is_pine else 63000
-    elif "1.8米" in text or "180" in text or tail2 in {"14", "18", "22"} or (sc.startswith("PPS2633012") and tail2 == "12"):
-        slat = 20000 if is_pine else 65000
-    else:
-        slat = 18000 if is_pine else 63000
-    # Special check for PPS2633012032711 (1.5m 箱体床软包=63000) & PPS2633012032712 (1.8m=65000)
-    if sc == "PPS2633012032711":
-        slat = 63000
-    elif sc in {"PPS2633012032712", "PPS2633012032714"}:
-        slat = 65000
-    elif sc == "PPS2633012032713":
-        slat = 63000
-    return slat if raw_parts_est_cents >= slat else 0
+    matches = board_rows.get(code, [])
+    if len(matches) != 1 or matches[0].get("stale_reason"):
+        return None
+    try:
+        amount = money_cents(matches[0].get("bed_board"))
+    except (ValueError, ArithmeticError):
+        return None
+    return amount if amount is not None and 0 <= amount <= raw_parts_est_cents else None
 
 
 def compute_bed_slat_deduction_cents(
@@ -306,9 +269,9 @@ def compute_bed_slat_deduction_cents(
     if (
         slat_cents > 0
         and day_int > 0
-        and day_int <= int(params.get("床含铺板截止日整数", 20261112))
+        and day_int <= int(params["床含铺板截止日整数"])
         and actual_wood_cents is not None
-        and actual_wood_cents >= int(params.get("床含铺板实账门槛分", 235000))
+        and actual_wood_cents >= int(params["床含铺板实账门槛分"])
         and not has_actual_parts
     ):
         return min(max(0, int(raw_parts_est_cents)), int(slat_cents))
@@ -418,6 +381,12 @@ def detect_primary_order_transfer(order: dict[str, Any], oid: str, all_orders: d
     if incoming_match and incoming_match.group(2) == oid and incoming_match.group(1) != oid:
         return None
 
+    explicit = set(re.findall(r"定制补差价主订单[：:]\s*(\d{12,30})(?!\d)",seller_note))
+    if len(explicit)==1 and "用户确认" in seller_note and "全部成本已计入主单" in seller_note:
+        target=next(iter(explicit))
+        if target!=oid and target in all_orders:
+            return target
+
     parent_match = re.search(
         r"(?:成本(?:归|计入|已含在)|材料成本归|全部成本账单归入)(?:新|重拍|原)?(?:主订单|主单)\s*(\d{12,30})",
         seller_note,
@@ -434,21 +403,7 @@ def detect_primary_order_transfer(order: dict[str, Any], oid: str, all_orders: d
             prelinked = str(order.get("bigger_main_order_no") or "")
             if prelinked and prelinked != oid and prelinked in all_orders:
                 return prelinked
-            # Taobao order_no embeds a stable 6-digit buyer hash at the tail of 18/19-digit order numbers
-            if re.fullmatch(r"\d{18,19}", oid):
-                suffix = oid[-6:]
-                my_paid = money_cents(order.get("paid_amount")) or 0
-                candidates = [
-                    other_id for other_id, other in all_orders.items()
-                    if other_id != oid
-                    and re.fullmatch(r"\d{18,19}", other_id)
-                    and other_id[-6:] == suffix
-                    and not other.get("is_refill")
-                    and other.get("status") in {"paid", "shipped", "signed", "completed", "success", "finished", "aftersales"}
-                    and (money_cents(other.get("paid_amount")) or 0) > max(my_paid, 100000)
-                ]
-                if candidates:
-                    return sorted(candidates)[0]
+            # A repeated buyer or order-number suffix does not establish a cost transfer.
     return None
 
 
@@ -557,7 +512,7 @@ def classify_system_mode(
     if primary_no and not has_wood_bill and not (
         override_meta.get("socket_addon_confirmed") or override_meta.get("confirmed_socket_qty")
     ):
-        if not ("仅追加1个插座" in seller_note and "插座成本55元" in seller_note):
+        if not historical_socket_quote(seller_note):
             return "免商品本体", 0, f"补差/重拍单成本归主订单 {primary_no}"
 
     # Full refund (at least the full gross) without explicit keep-cost / started-custom-production marker
@@ -788,7 +743,6 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
     norm = norm if isinstance(norm, dict) else {}
     params = dict(norm.get("order_rule_parameters") or load_rule_parameters())
     beech_summary = norm.get("beech_freight_summary") or {}
-    params.setdefault("榉木运费我方比例百分数", 30)
     params["本批榉木运费原总额分"] = int(beech_summary.get("total_cents") or 0)
     params["本批榉木运费我方合计分"] = int(beech_summary.get("our_cents") or 0)
     param_row = {
@@ -993,7 +947,7 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
             )
             exp_sub_ded = (
                 (audit_ops["已退子单预估分"] if int(params.get("多子单退货剔除开关", 1)) == 1 else 0)
-                + (audit_ops["凑价放大虚增分"] if int(params.get("定制凑价单价阈值分", 100000)) > 0 else 0)
+                + (audit_ops["凑价放大虚增分"] if int(params["定制凑价单价阈值分"]) > 0 else 0)
             )
             exp_audit_row = {
                 "参数核算有效退款分": exp_eff_ref,

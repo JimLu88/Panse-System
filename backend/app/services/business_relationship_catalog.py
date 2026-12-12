@@ -619,7 +619,7 @@ NODES += [
     node('finance.unified_adapter','公式与整表回读核对','sync','输入/公式/逐行结果/目录','services/unified_finance_adapter.py','class UnifiedFinanceFeishuAdapter','仅全行集合与每分一致才承认公式核对通过；不把系统测试当财务已核平。'),
     node('finance.unified_pipeline','同批流程与中途变更保护','automation','capture/stage/readback/freshness','services/unified_finance_pipeline.py','def run_shadow','操作持久化、单写锁；源账金额或备注变动重新算，不重放未知写入。外部与来源复核通过才记录计算复核时间；凭据未齐仍不发布。'),
     node('finance.unified_runtime','每日并行财务运行','automation','activation/tenant/只读源/单写锁','services/unified_finance_runtime.py','def synchronize','仅畔色shadow配置；默认未启用；同一storage状态，不发送外部消息。'),
-    node('finance.unified_triggers','财务变更合并重算','automation','事务提交/revision/120秒静默/有界重试','services/unified_finance_triggers.py','def mark_dirty','ORM或构造型DML提交后才入队；原生SQL另由每日全量兜底；飞书仅轮询备注列，不回写人工列。'),
+    node('finance.unified_triggers','财务变更合并重算','automation','事务提交/revision/120秒静默/有界重试','services/unified_finance_triggers.py','def mark_dirty','ORM或构造型DML提交后才入队；原生SQL另由每日全量兜底；飞书同时核对参数快照与备注变更，共用原队列，不回写人工列。'),
     node('finance.unified_api','新财务只读结果与备注','governance','admin/批次/原始依据/备注','api/unified_finance.py','router=APIRouter','管理员查看完整依据；无修改旧账或切换旧报表接口。'),
     node('finance.unified_cli','隔离财务维护入口','automation','run/resume/status','cli/unified_finance.py','def main','拒绝复用旧业务数据库；本地试算与真实飞书验收分别标记。'),
 ]
@@ -781,6 +781,8 @@ EDGES += [
         '先核实收再计算经营收入，按原批次回看','api/unified_finance.py','def batch_parameters'),
     edge('finance.unified_source','finance.unified_return_review','退货去向校验','入库不等于已售',
         '没有处置凭据时保留商品成本','services/unified_finance_return_disposal.py','def apply_return_disposal_override'),
+    edge('finance.unified_cost_policy','finance.unified_triggers','飞书核定明细、费率与开关变化合并到原队列','核对最近一批参数、月结覆盖和公式结果',
+        '已排队不重复创建，未通过不写历史账','services/unified_finance_runtime.py','def parameter_change'),
     edge('finance.unified_source','finance.unified_cost_policy','冻结飞书成本参数和核定明细','单号、费用和证据唯一',
         '同范围不允许人工模式覆盖','services/unified_finance_cost_policy.py','def freeze'),
     edge('finance.unified_cost_policy','finance.unified_engine','月结后仅替换未覆盖预估','按单按项核对后再算利润',

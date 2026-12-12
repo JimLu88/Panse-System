@@ -122,7 +122,7 @@ export interface FinanceNoteInput {
 }
 
 export type FinanceMetric = 'gross_cents' | 'refund_cents' | 'revenue_cents' | 'order_cost_cents'
-  | 'period_cost_cents' | 'rent_cents' | 'cost_cents' | 'profit_cents';
+  | 'period_cost_cents' | 'fixed_cost_cents' | 'rent_cents' | 'cost_cents' | 'profit_cents';
 export interface FinanceDrilldownScope {
   batchId: string;
   metric: FinanceMetric;
@@ -174,6 +174,8 @@ export const getUnifiedFinanceArchive = (batchId: string) =>
 export const getUnifiedFinanceCatalog = () => api.get<UnifiedFinanceCatalog>('/api/unified-finance/catalog').then(r => r.data);
 export const getFinanceParameters = (batchId:string) =>
   api.get<{ rules: Record<string, number> | null; cost_switches?: Record<string,boolean>;
+    fee_rows?: Array<{规则:string;设置:string;处理说明:string}>;
+    coupon_windows?: Array<{start_date:string;end_date:string;estimate_rate:string;mode:string}>;
     costs?: Array<{id:string;order_id:string;month:string;rule:string;category:string;status:string;
       before_cents:number;target_cents:number;effective_cents:number|null;basis:string}>;
     orders: Array<{id:string;order_date:string;gross_cents:number|null;income_deferred:boolean}> }>(
