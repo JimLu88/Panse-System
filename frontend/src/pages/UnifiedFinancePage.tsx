@@ -5,6 +5,7 @@ import { CheckCircleOutlined, DownloadOutlined, FileSearchOutlined, ReloadOutlin
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   FinanceCatalogTable, FinanceNoteInput, FinanceResults, FinanceRow, editFinanceNoteDraft, financeStatusFingerprint, financeBatchReviewState, financeResultReviewState, firstFinanceAmount, financeAccountAmount, financeAccountLabel, financeCashFormulaText, formatFinanceCents, getUnifiedFinanceBatches, getUnifiedFinanceCatalog,
+  getFinanceParameters,
   getUnifiedFinanceArchive, getUnifiedFinanceResults, getUnifiedFinanceStatus, restoreFinanceNoteDrafts, safeFinanceLink, saveUnifiedFinanceNote,
   FinanceAccountControl, FinancePeriodAction, changeFinancePeriod, createFinancePeriodRequestId, getFinanceAccountControls,
   getFinancePeriod, getFinancePeriodReport, getFinancePeriodStatus,
@@ -103,6 +104,35 @@ function Details({ row }: { row: FinanceRow }) {
       && !(key === 'remaining_cash_cents' && row.forecast_cents !== undefined && row.forecast_cents === value))
     .map(([key, value]) => ({ key, label: FIELD_LABELS[key] || key,
       children: key.endsWith('_cents') ? formatFinanceCents(value) : <span className="uf-detail-value">{displayField(key, value)}</span> }))} />;
+}
+
+function IncomeParameters({ batchId }: { batchId: string }) {
+  const params = useQuery({queryKey:['finance-parameters',batchId],queryFn:()=>getFinanceParameters(batchId)});
+  if (params.isLoading) return <Spin />;
+  if (params.isError || !params.data) return <Alert type="error" message="参数读取失败，请检查本批存档。" />;
+  const { rules, orders } = params.data;
+  if (!rules) return <Empty description="历史批次未保存渠道参数。不会用今天的规则倒推旧账。" />;
+  const day = (v:number) => String(v).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+  const held = orders.filter(o=>o.income_deferred);
+  const total = held.reduce((sum,o)=>sum+(o.gross_cents ?? 0),0);
+  return <Space direction="vertical" className="uf-full-width">
+    <Card title="小红书收入计入利润">
+      <Descriptions column={2} items={[
+        {key:'on',label:'本批口径',children:<Tag color={rules.小红书收入计入利润?'green':'orange'}>{rules.小红书收入计入利润?'计入':'暂不计入'}</Tag>},
+        {key:'dates',label:'按下单日',children:day(rules.小红书生效日)+' 至 '+day(rules.小红书截止日)},
+        {key:'held',label:'暂缓计入的已知实收',children:formatFinanceCents(total)},
+        {key:'missing',label:'暂缓订单中实收待补',children:held.filter(o=>o.gross_cents==null).length+' 笔'},
+      ]} />
+      <Text>暂缓范围内，销售和对应退款同时移出经营收入。订单成本继续扣，收款记录保留。历史批次按当时参数展示。</Text>
+    </Card>
+    <Table rowKey="id" size="small" dataSource={orders} columns={[
+      {title:'小红书订单',dataIndex:'id'}, {title:'下单日',dataIndex:'order_date'},
+      {title:'实收',render:(_,o)=>o.gross_cents==null?'待补':formatFinanceCents(o.gross_cents)},
+      {title:'收入处理',render:(_,o)=>o.income_deferred?'暂缓':'计入'},
+    ]}/>
+    <Collapse items={[{key:'all',label:'全部计价参数',children:<Descriptions column={2}
+      items={Object.entries(rules).map(([k,v])=>({key:k,label:k,children:k.endsWith('分')?formatFinanceCents(v):String(v)}))}/>}]} />
+  </Space>;
 }
 
 function NoteCell({ row, batchId, tableKey, writable }: { row: FinanceRow; batchId: string; tableKey: string; writable: boolean }) {
@@ -628,6 +658,7 @@ export default function UnifiedFinancePage() {
     <Tabs activeKey={activeTab} onChange={setActiveTab} items={[
       { key: 'monthly', label: '月度经营', children: batchId ? monthlyPanel : noBatch },
       { key: 'operating', label: '经营状况', children: batchId ? monthlyPanel : noBatch },
+      { key: 'parameters', label: '财务参数', children: batchId && activeTab==='parameters' ? <IncomeParameters batchId={batchId} /> : noBatch },
       { key: 'periods', label: '月结记录', children: batchId ? <PeriodRecords batchId={batchId} version={version} active={visible && activeTab === 'periods'} cutoff={currentBatch?.cutoff || currentBatch?.as_of} onEditing={setPeriodEditing} /> : noBatch },
       { key: 'cash', label: '资产与剩余流水', children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         <Select aria-label="选择资金结果" value={cashTableKey} onChange={setCashTableKey} options={[{ value: 'assets', label: '账户与资产来源' }, { value: 'cashflow', label: '预计支出与剩余流水' }]} style={{ width: 240 }} />

@@ -210,6 +210,12 @@ def resolve_order_pricing(order: Mapping[str, Any], snapshot: Mapping[str, Any],
             amounts = [money_cents(r.get("amount")) for r in children.values()]
             gross = money_cents(order.get("paid_amount"))
             complete = all(v is not None for v in amounts) and gross is not None and sum(amounts) == gross
+            if not complete and gross is not None and all(v is not None and v>=0 for v in amounts):
+                freight = money_cents(order.get("buyer_freight"))
+                merchandise = money_cents(order.get("buyer_payable_amount"))
+                if freight and freight>0 and sum(amounts)==merchandise and merchandise+freight==gross:
+                    complete = True
+                    result["buyer_freight_in_gross_cents"] = freight
         except ValueError:
             complete = False
         if not complete:
@@ -378,3 +384,52 @@ def normalize_parts_override(value: Any) -> dict:
         else:
             result["amounts_cents"][key] = amount
     return result
+
+
+def composite_reserve(order, price, tables):
+    """Provisional whole-price comparison only. Never creates a dated SKU version."""
+    if (price.get("issues")!=["child_product_version_unproven"] or order.get("is_custom")
+            or order.get("theoretical_cost") is not None or not order.get("order_date")):
+        return
+    children = price["child_price_snapshots"]
+    purchased = {r["product_code"] for r in tables.get("purchased_products", [])}
+    main = [c for c in children if c.get("issues")==["missing_or_duplicate_exact_sku"]]
+    if len(children)!=2 or len(main)!=1 or any(c.get("quantity")!=1 for c in children):
+        return
+    sku=main[0]["sku_code"]
+    if not sku or sku!=order.get("sku_code"):
+        return
+    chair=next(c for c in children if c is not main[0])
+    if chair["status"]!="current_dated":
+        return
+    unit=chair["unit_components_cents"]
+    records=[r for r in tables.get("pricing_sku",[]) if r.get("sku_code")==chair["sku_code"]]
+    if (len(records)!=1 or records[0].get("product_code") not in purchased
+            or not unit.get("physical") or unit["wood"]!=unit["physical"]
+            or any(unit.get(k) not in (None,0) for k in ("parts","packing","logistics","install"))):
+        return
+    lines=[r for r in tables.get("order_details",[]) if r.get("sku_code")==sku
+           and r.get("source")=="import" and not r.get("bom_material_code")]
+    specs={r.get("sku_name") for r in lines if r.get("order_no")==order["order_no"]}
+    if len(specs)!=1 or not all(specs):
+        return
+    ids={r["order_no"] for r in lines if r.get("sku_name") in specs}
+    peers=[o for o in tables.get("orders",[]) if o.get("order_no") in ids
+           and o.get("sku_code")==sku and o.get("platform")==order.get("platform")
+           and positive_quantity(o.get("qty"))==1 and not o.get("is_custom")
+           and o.get("status") in {"signed","shipped","paid"} and iso_day(o.get("order_date"))
+           and iso_day(o["order_date"])<iso_day(order["order_date"])]
+    if len({r["order_no"] for r in peers})<3:
+        return
+    fields=("theoretical_cost","wood_cost_est","est_parts","est_packing","est_logistics","est_install")
+    versions={tuple(money_cents(r.get(k)) for k in fields) for r in peers}
+    if len(versions)!=1:
+        return
+    amounts=versions.pop()
+    if any(a is None or a<0 for a in amounts) or not amounts[0]:
+        return
+    comparison=max(amounts[0],sum(amounts[1:]))
+    return {"rule":"identical_spec_composite_reserve","peer_order_ids":sorted({r["order_no"] for r in peers}),
+            "sku":sku,"table_cents":comparison,"whole_purchase_sku":chair["sku_code"],
+            "whole_purchase_version":chair["version_id"],"whole_purchase_cents":unit["physical"],
+            "amount_cents":comparison+unit["physical"]}

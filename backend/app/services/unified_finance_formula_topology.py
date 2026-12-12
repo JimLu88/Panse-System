@@ -42,7 +42,7 @@ def normalized_parts(parts):
 def topology_generation(parts):
     """Stable for the same ordered physical ownership; grows on new shards."""
     canonical = normalized_parts(parts)
-    value = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    value = 'income-20261212-v1:' + json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return 'g' + hashlib.sha256(value.encode('utf-8')).hexdigest()[:12]
 
 

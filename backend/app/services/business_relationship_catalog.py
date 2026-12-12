@@ -763,11 +763,21 @@ EDGES += [
 ]
 
 NODES += [
+    node('finance.unified_channel','渠道收入参数与暂缓明细','finance','小红书起止日、是否计入、原实收与日期凭据',
+        'services/unified_finance_income_policy.py','def parse_policy','从专用飞书表唯一记录读取，在批次内冻结；原始收款和退款不变。'),
+    node('finance.unified_return_review','退货去向与预留','finance','退货入库、接收单与回收凭证',
+        'services/unified_finance_return_disposal.py','def parse_disposal_note','未证实再售不释放商品预留。'),
     node('finance.unified_order_rules','飞书五模式参数与订单公式表','finance','foundation_19 / calculation_02 / order_rule_rows',
         'services/unified_finance_order_rules.py','def install_order_rule_formulas',
         '公开参数表驱动常规五分项、样块插座套餐、比例计价、纯实账及免本体模式；飞书全公式计算与Python逐分双算零差额。'),
 ]
 EDGES += [
+    edge('finance.unified_channel','finance.unified_source','读取渠道收入范围','仅在有效期内按平台暂缓销售和相应退款',
+        '收款和订单成本仍保留，原始订单不改','services/unified_finance_runtime.py','def live_capture'),
+    edge('finance.unified_channel','finance.unified_engine','批次渠道参数核对','实收未知不能作零收款',
+        '先核实收再计算经营收入，按原批次回看','api/unified_finance.py','def batch_parameters'),
+    edge('finance.unified_source','finance.unified_return_review','退货去向校验','入库不等于已售',
+        '没有处置凭据时保留商品成本','services/unified_finance_return_disposal.py','def apply_return_disposal_override'),
     edge('finance.unified_source','finance.unified_order_rules','原始订单事实归一化计价操作数','实付退款、五分项预估与已结清实账一致',
         '不改旧订单表；价格或退款变动自动暂停旧人工指定模式并提示重审','services/unified_finance_order_rules.py','def build_order_rule_rows'),
     edge('finance.unified_order_rules','finance.unified_formula_extra','飞书跨表参数公式与回读核对','foundation_19参数集与calculation_02记录一一对应',

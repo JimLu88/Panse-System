@@ -23,7 +23,7 @@ from app.services.unified_finance_pricing import money_cents, positive_quantity
 PARAM_TABLE = "foundation_19"
 ORDER_CALC_TABLE = "calculation_02"
 ORDER_AUDIT_TABLE = "calculation_13"
-RULE_VERSION = "order-rules-5mode-20261209-v2"
+RULE_VERSION = "order-rules-5mode-20261212-v3"
 
 VALID_MODES = (
     "常规五分项",
@@ -60,6 +60,8 @@ PARAM_NUMERIC_FIELDS = (
     "床含铺板截止日整数",
     "床含铺板实账门槛分",
     "退货待处置计损百分数",
+    "小红书收入计入利润", "小红书生效日", "小红书截止日",
+    "插座销售计数单位分", "插座无数量上限分", "插座每件实收上限分", "退货入库复核门槛分",
 )
 
 ORDER_RULE_TEXT_FIELDS = (
@@ -71,6 +73,7 @@ ORDER_RULE_TEXT_FIELDS = (
 # Compact operand set on calculation_02 (keeps total columns well within 100-field budget
 # across multiple sharded formula generations). Settled actuals use -1 when absent and >=0 in fen.
 ORDER_RULE_NUMERIC_FIELDS = (
+    "商品金额齐全", "木作余估分", "配件余估分", "打包余估分", "物流余估分", "安装余估分",
     "允许人工模式",
     "插座个数",
     "原预估木作分",
@@ -103,8 +106,6 @@ BARTER_MARKER = "【已核实博主置换·计入订单】"
 REFUND_KEEP_COST_MARKERS = ("【已确认退款保留成本】", "订单全额退款但成本已发生")
 _CLONE_SKU_SUFFIX_RE = re.compile(r"[A-Za-z]\d+\s*$")
 _FURNITURE_DIMENSION_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:米|m|cm|厘米|mm)(?![A-Za-z])", re.IGNORECASE)
-_PURE_SOCKET_MAX_IMPLICIT_GROSS_CENTS = 50000
-_PURE_SOCKET_MAX_UNIT_GROSS_CENTS = 15000
 
 
 def is_custom_order_sku(sku_code: str | None, product_code: str | None = None) -> bool:
@@ -119,22 +120,24 @@ def is_custom_order_sku(sku_code: str | None, product_code: str | None = None) -
     return stripped != raw and sku_utils.is_custom_sku_code(stripped, product_code)
 
 
-def resolve_pure_socket_package_qty(full_note: str, gross_cents: int | None) -> int | None:
+def resolve_pure_socket_package_qty(full_note: str, gross_cents: int | None, params=None) -> int | None:
     """Return socket quantity for pure 100-yuan-multiple socket addon orders, or None if mixed/furniture.
 
     Guards against high-value custom furniture orders (e.g. 5,100 CNY with '1.7米长...再加个插座')
     being divided by 100 into 51 sockets.
     """
-    if not (gross_cents and gross_cents > 0 and gross_cents % 10000 == 0):
+    params = params or load_rule_parameters()
+    increment = params["插座销售计数单位分"]
+    if not (gross_cents and gross_cents > 0 and gross_cents % increment == 0):
         return None
     from app.services.custom_order_reconcile_service import is_pure_socket_addon, socket_qty_explicit
     if not is_pure_socket_addon(full_note) or _FURNITURE_DIMENSION_RE.search(full_note):
         return None
     explicit_qty = socket_qty_explicit(full_note)
     if explicit_qty is not None:
-        return explicit_qty if gross_cents <= explicit_qty * _PURE_SOCKET_MAX_UNIT_GROSS_CENTS else None
-    if gross_cents <= _PURE_SOCKET_MAX_IMPLICIT_GROSS_CENTS:
-        return max(1, gross_cents // 10000)
+        return explicit_qty if gross_cents <= explicit_qty * params["插座每件实收上限分"] else None
+    if gross_cents <= params["插座无数量上限分"]:
+        return max(1, gross_cents // increment)
     return None
 
 
@@ -176,59 +179,65 @@ def load_rule_parameters(settings: dict[str, Any] | None = None) -> dict[str, in
     """Build exact integer-fen rule parameters from settings with safe defaults."""
     s = settings or {}
 
-    def pos_cents(key: str, default_yuan: str) -> int:
-        raw = str(s.get(key) or "").strip()
-        try:
-            val = money_cents(raw) if raw else None
-        except ValueError:
-            val = None
-        return val if (val is not None and val > 0) else money_cents(default_yuan)
+    from datetime import date
 
-    def pct_int(key: str, default_pct: int) -> int:
-        raw = str(s.get(key) or "").strip()
-        if raw:
-            try:
-                val = int(Decimal(raw).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-                if 0 <= val <= 100:
-                    return val
-            except Exception:
-                pass
-        return default_pct
+    def raw(key):
+        value = s.get(key)
+        return "" if value is None else str(value).strip()
 
-    def flag_int(key: str, default_on: int) -> int:
-        raw = str(s.get(key) or "").strip().lower()
-        if not raw:
+    def pos_cents(key, default_yuan):
+        value = Decimal(raw(key) or default_yuan)
+        if (not value.is_finite() or value < 0 or value > 999999999 or
+                value != value.quantize(Decimal('0.01')) or
+                (value == 0 and key in ('fin_sample_paid_divisor','fin_socket_increment'))):
+            raise ValueError(f"无效金额或除数 {key}")
+        return money_cents(value)
+
+    def pct_int(key, default_pct):
+        value = Decimal(raw(key) or str(default_pct))
+        if not value.is_finite() or value != value.to_integral_value() or not 0 <= value <= 100:
+            raise ValueError(f"需要 0 到 100 的整数百分比 {key}")
+        return int(value)
+
+    def flag_int(key, default_on):
+        text = raw(key).lower()
+        if not text:
             return default_on
-        if raw in ("1", "true", "on", "yes"):
-            return 1
-        if raw in ("0", "false", "off", "no"):
-            return 0
-        return default_on
+        if text not in ('1','0','true','false','on','off','yes','no'):
+            raise ValueError(f"无效开关 {key}")
+        return int(text in ('1','true','on','yes'))
 
-    def day_int(key: str, default_ymd: int) -> int:
-        raw = re.sub(r"[^0-9]", "", str(s.get(key) or "").strip())
-        if len(raw) >= 8:
-            try:
-                val = int(raw[:8])
-                if 20000101 <= val <= 20991231:
-                    return val
-            except ValueError:
-                pass
-        return default_ymd
+    def day_int(key, default_ymd):
+        text = raw(key) or str(default_ymd)
+        if not re.fullmatch(r"20[0-9]{2}(?:[0-9]{4}|-[0-9]{2}-[0-9]{2}|/[0-9]{2}/[0-9]{2})", text):
+            raise ValueError(f"无效日期 {key}")
+        ymd = text.replace('/', '').replace('-', '')
+        date(int(ymd[:4]), int(ymd[4:6]), int(ymd[6:]))
+        return int(ymd)
 
+    start = day_int("fin_xhs_income_from", 20260101)
+    end = day_int("fin_xhs_income_until", 20261231)
+    if start > end:
+        raise ValueError("小红书收入起止日倒置")
     return {
+        "小红书收入计入利润": flag_int("fin_xhs_income_enabled", 1),
+        "小红书生效日": start, "小红书截止日": end,
         "样块单块木作分": pos_cents("fin_sample_wood_unit", "6"),
         "样块每单打包分": pos_cents("fin_sample_packing", "2"),
         "样块每单运费分": pos_cents("fin_sample_freight", "5"),
         "样块除数分": pos_cents("fin_sample_paid_divisor", "21"),
         "样块实付上限分": pos_cents("fin_sample_max_paid", "200"),
-        "插座单价分": 5500,
-        "插座每单运费分": 800,
-        "片段与定制比例百分数": 85,
-        "纯材料比例百分数": 80,
-        "小额片段阈值分": 50000,
-        "片段成本占比百分数": 50,
-        "定制兜底起算分": 150000,
+        "插座销售计数单位分": pos_cents("fin_socket_increment","100"),
+        "插座无数量上限分": pos_cents("fin_socket_implicit_max","500"),
+        "插座每件实收上限分": pos_cents("fin_socket_unit_max","150"),
+        "退货入库复核门槛分": pos_cents("fin_return_review_threshold","500"),
+        "插座单价分": pos_cents("fin_socket_unit", "55"),
+        "插座每单运费分": pos_cents("fin_socket_freight", "8"),
+        "片段与定制比例百分数": pct_int("fin_custom_pct", 85),
+        "纯材料比例百分数": pct_int("fin_material_pct", 80),
+        "小额片段阈值分": pos_cents("fin_fragment_limit", "500"),
+        "片段成本占比百分数": pct_int("fin_fragment_pct", 50),
+        "定制兜底起算分": pos_cents("fin_custom_min", "1500"),
         "榉木运费我方比例百分数": pct_int("fin_beech_freight_our_pct", 30),
         "本批榉木运费原总额分": 0,
         "本批榉木运费我方合计分": 0,
@@ -573,12 +582,12 @@ def classify_system_mode(
         if not ("仅追加1个插座" in seller_note and "插座成本55元" in seller_note):
             return "免商品本体", 0, f"补差/重拍单成本归主订单 {primary_no}"
 
-    # Full refund (>=99% of gross) without explicit keep-cost / started-custom-production marker
+    # Full refund (at least the full gross) without explicit keep-cost / started-custom-production marker
     if (
         gross_cents is not None
         and gross_cents > 0
         and refund_cents is not None
-        and refund_cents * 100 >= gross_cents * 99
+        and refund_cents >= gross_cents
         and not any(m in seller_note for m in (BARTER_MARKER, *REFUND_KEEP_COST_MARKERS))
     ):
         # Preserve explicit started-production generic custom test/business contract unless factory offset noted
@@ -615,7 +624,7 @@ def classify_system_mode(
         return "插座固定套餐", 1, "人工确认混合补差仅追加1个插座(55元+8元运费)"
 
     from app.services.custom_order_reconcile_service import is_pure_socket_addon, socket_qty_explicit
-    pure_sq = resolve_pure_socket_package_qty(full_note, gross_cents)
+    pure_sq = resolve_pure_socket_package_qty(full_note, gross_cents, params)
     if pure_sq is not None:
         return "插座固定套餐", pure_sq, f"纯插座追加：{pure_sq}个×55元+运费8元"
 
@@ -710,11 +719,11 @@ def install_order_rule_formulas(calc) -> None:
     refund_ref = r("退款分")
     net_paid = f'MAX(0,{gross_ref}-{refund_ref})'
     five_sum = (
-        f'(IF({r("实账木作分")}>=0,{r("实账木作分")},{r("原预估木作分")})'
-        f'+IF({r("实账配件分")}>=0,{r("实账配件分")},{r("原预估配件分")})'
-        f'+IF({r("实账打包分")}>=0,{r("实账打包分")},{r("原预估打包分")})'
-        f'+IF({r("实账物流分")}>=0,{r("实账物流分")},{r("原预估物流分")})'
-        f'+IF({r("实账安装分")}>=0,{r("实账安装分")},{r("原预估安装分")}))'
+        f'(IF({r("实账木作分")}>=0,{r("实账木作分")}+{r("木作余估分")},{r("原预估木作分")})'
+        f'+IF({r("实账配件分")}>=0,{r("实账配件分")}+{r("配件余估分")},{r("原预估配件分")})'
+        f'+IF({r("实账打包分")}>=0,{r("实账打包分")}+{r("打包余估分")},{r("原预估打包分")})'
+        f'+IF({r("实账物流分")}>=0,{r("实账物流分")}+{r("物流余估分")},{r("原预估物流分")})'
+        f'+IF({r("实账安装分")}>=0,{r("实账安装分")}+{r("安装余估分")},{r("原预估安装分")}))'
     )
     std_cost = calc.formula(
         key,
@@ -739,14 +748,14 @@ def install_order_rule_formulas(calc) -> None:
     calc.formula(
         key,
         "规则核算商品分",
-        f'IF({mode}="免商品本体",0,'
+        f'IF({r("商品金额齐全")}=0,"待核金额",IF({mode}="免商品本体",0,'
         f'IF({mode}="退货入库仅留实损",{returned_expr},'
         f'IF({mode}="样块固定套餐",{sample_expr},'
         f'IF({mode}="插座固定套餐",{socket_expr},'
         f'IF({mode}="纯实账直取",{pure_actual_expr},'
         f'IF({mode}="纯材料比例80%",{ratio80_expr},'
         f'IF({mode}="片段比例85%",{ratio85_expr},'
-        f'IF({mode}="定制兜底85%",{floor85_expr},{std_cost}))))))))',
+        f'IF({mode}="定制兜底85%",{floor85_expr},{std_cost})))))))))',
     )
     calc.formula(
         key,
@@ -867,8 +876,8 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
                     )
                     operands["原整单预估分"] = base_five + extra_adj
 
-            operands["原实付输入分"] = item.get("gross_cents") or 0
-            operands["原退款输入分"] = item.get("refund_cents") or 0
+            operands["原实付输入分"] = item.get("receipt_gross_cents", item.get("gross_cents")) or 0
+            operands["原退款输入分"] = item.get("receipt_refund_cents", item.get("refund_cents")) or 0
             operands["商品规则已知"] = int(item.get("gross_cents") is not None)
             std_val = compute_mode_cost_cents("常规五分项", operands, params)
             final_val = compute_mode_cost_cents(eff_mode, operands, params)
@@ -946,6 +955,21 @@ def build_order_rule_rows(calc, result: dict[str, Any], snapshot: dict[str, Any]
             std_val = phys_cost
             final_val = phys_cost if known else None
 
+        own = comp_by_order.get(oid, [])
+        complete = item.get("gross_cents") is not None and all(c.get("cost_cents") is not None for c in own)
+        row["商品金额齐全"] = int(complete)
+        if not complete:
+            final_val = None
+        for cat, label in cat_map.items():
+            row[f"{label}余估分"] = 0
+            matched = [c for c in own if c["category"] == cat]
+            if len(matched) != 1 or not complete:
+                continue
+            c = matched[0]
+            # Separate the stored actual from the uncovered part of this component.
+            if row[f"实账{label}分"] >= 0 and c.get("reserve_cents"):
+                row[f"实账{label}分"] = int(c.get("actual_cents") or 0)
+                row[f"{label}余估分"] = c["reserve_cents"]
         order_additions.append(row)
         expected_orders[rec_id] = {
             "常规基准商品分": std_val,
@@ -1029,6 +1053,12 @@ def apply_order_mode_override(
     order_fact = next((o for o in normalized.get("orders", []) if str(o.get("id")) == str(order_id)), None)
     if not rule_info or not order_fact:
         return False, 0, "未找到对应订单的计价规则记录。"
+    if mode not in VALID_MODES:
+        return False, 0, "无效计价模式。"
+    if not rule_info.get("allow_manual_mode",1):
+        return False, 0, "此单不允许覆盖原模式。"
+    if any(str(row.get("order_id") or row.get("id")) == str(order_id) for row in normalized.get("return_disposals", [])):
+        return False, 0, "退货单请在退货台账核对，不能用整单模式改写损失。"
     params = normalized.get("order_rule_parameters") or load_rule_parameters()
     operands = dict(rule_info.get("operands") or {})
     operands["商品规则已知"] = int(order_fact.get("gross_cents") is not None)
@@ -1045,6 +1075,20 @@ def apply_order_mode_override(
     if any(c.get("id") in allocated_ids for c in existing):
         return False, 0, "该订单已有真实付款核销绑定具体分项，不能整单切换模式覆盖已核销分项。"
 
+    if any(c.get("actuals") for c in existing):
+        return False, 0, "已有实际凭据，需逐分项核对，禁止整单覆盖。"
+    if mode in ("纯实账直取", "免商品本体", "退货入库仅留实损"):
+        return False, 0, "清零或实账必须有对应明细，不能只凭模式确认。"
+    if mode == "常规五分项" and not operands.get("五分项预估齐全"):
+        return False, 0, "缺少分项，保留原估算并待核。"
+    if mode == "插座固定套餐" and not operands.get("插座个数"):
+        return False, 0, "没有插座数量依据。"
+    if mode == "样块固定套餐" and not operands.get("样块标识"):
+        return False, 0, "没有样块依据。"
+    if mode in ("片段比例85%","定制兜底85%","纯材料比例80%") and order_fact.get("income_deferred"):
+        return False, 0, "暂缓订单不允许由经营收入反推成本。"
+    if new_cost <= 0 or any(operands.get(f"有{c}实账") for c in ("木作","配件","打包","物流","安装")):
+        return False, 0, "模式不能清零成本或覆盖原始实账。"
     old_cost = sum(
         (max(int(c.get("estimate_cents") or 0), sum(int(a.get("amount_cents") or 0) for a in c.get("actuals", [])))
          if not any(a.get("final") for a in c.get("actuals", []))
@@ -1082,8 +1126,7 @@ def apply_order_mode_override(
             "id": cid, "order_id": str(order_id), "month": order_fact["month"],
             "category": cat_map.get(mode, "unallocated_product_cost"),
             "quantity": 1, "estimate_cents": new_cost, "conservative_cents": None,
-            "actuals": [{"id": f"manual-mode:{order_id}", "start": 0, "quantity": 1, "amount_cents": new_cost,
-                         "final": True, "evidence": {"source": "manual_mode_override", "mode": mode, "note_id": note_id}}],
+            "actuals": [],
             "source_basis": {"mode": mode, "manual_override": True, "note_id": note_id},
         })
     normalized["gaps"] = [

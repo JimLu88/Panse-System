@@ -203,6 +203,24 @@ def _sealed_finance_rows(db, batch, dataset):
     return rows
 
 
+@router.get('/batches/{batch_id}/parameters')
+def batch_parameters(batch_id:int, db:Session=Depends(get_db)):
+    batch=db.get(UnifiedFinanceBatch,batch_id)
+    if not batch:
+        raise HTTPException(404,'没有这个核算批次')
+    if batch.result_hash!=store.digest(batch.source_manifest.get("row_sets",{})):
+        raise HTTPException(409,'本批参数存档校验失败')
+    rows=_sealed_finance_rows(db,batch,"input_parameter_snapshot")
+    if rows is None:
+        return {"rules":None,"orders":[]}
+    facts=_sealed_finance_rows(db,batch,"input_orders")
+    if len(rows)!=1 or facts is None:
+        raise HTTPException(409,'本批计价参数或订单快照不完整')
+    orders=[{k:r.get(k) for k in ("id","gross_cents","order_date","income_deferred")}
+            for r in facts if r.get("platform")=="小红书"]
+    return {"rules":rows[0]["rules"],"orders":orders}
+
+
 @router.get('/batches/{batch_id}/drilldown')
 def financial_drilldown(batch_id:int,
         metric:Literal['gross_cents','refund_cents','revenue_cents','order_cost_cents',

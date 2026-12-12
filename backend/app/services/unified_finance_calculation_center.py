@@ -9,7 +9,7 @@ from copy import deepcopy
 import re
 from app.services.unified_finance_feishu import field
 
-VERSION = 'finance-tables-20261205-v4'
+VERSION = 'finance-tables-20261212-v5'
 CATEGORY_ALIASES = {
     'wood': '木作', 'parts': '配件', 'packing': '打包', 'logistics': '物流',
     'install': '安装', 'installation': '安装', 'platform': '平台费用',
@@ -139,7 +139,7 @@ from app.services.unified_finance_cost_tables import FIELD_SCALES as COST_FIELD_
 FIELD_SCALES.update(COST_FIELD_SCALES)
 KNOWN_FLAGS['calculation_10'].update({name:KNOWN_FLAGS['calculation_10'][source] for name,source in DISPLAY_COLUMNS.items()})
 KNOWN_FLAGS['foundation_25']={'待核金额':'金额已知'}
-KNOWN_FLAGS['calculation_02']={'规则核算商品分':'原收入依据已知'}
+KNOWN_FLAGS['calculation_02']={'规则核算商品分':'商品金额齐全'}
 
 def install_inputs(calc):
     for key in ('foundation_25','calculation_10'):

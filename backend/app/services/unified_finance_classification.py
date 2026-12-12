@@ -266,11 +266,12 @@ def outflow_audit(normalized, result, *, settlement_links=None):
         for g in normalized.get('gaps', []) if g.get('code') == 'voucher_use_unverified'}
     rows, totals = [], {}
     for event in normalized.get('cash_events', []):
+        paired = event.get("kind")=="internal_transfer" and event.get("transfer_id")
         if event['amount_cents'] >= 0:
             rule = rule_for('refund_in' if event['id'] in legacy_refunds else event.get('source_category'))
-            rows.append({**deepcopy(event), 'name': event.get('name') or event['id'], 'category': rule['category'],
+            rows.append({**deepcopy(event), 'name': event.get('name') or event['id'], 'category': '内部划账' if paired else rule['category'],
                 'direction': '收入', 'rule_version': VERSION,
-                'treatment': ('已关联原付款退款核销；冲回原支出，不另记营业收入'
+                'treatment': ('内部划账本金，不计收入' if paired else '已关联原付款退款核销；冲回原支出，不另记营业收入'
                     if event['id'] in refund_uses else '收入流水原件；收入确认见原订单，分类不代表已核销')})
             continue
         identity = event['id']; amount = -event['amount_cents']
@@ -313,7 +314,8 @@ def outflow_audit(normalized, result, *, settlement_links=None):
         if rule.get('unsupported'):
             problems.append('分类规则未登记')
         if pending:
-            problems.append('尚缺费用或核销对应')
+            problems.append('客户付款标签下的支出，核对原交易或退款' if event.get('source_category')=='customer_payment'
+                            else '尚缺费用或核销对应')
         allocation_pending = any(c.get('order_allocation_confirmed') is False for c in clearings[identity])
         needs_review = bool(problems or reserved or candidates[identity] or allocation_pending or identity in unverified_budgets
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
@@ -330,7 +332,7 @@ def outflow_audit(normalized, result, *, settlement_links=None):
             proof = event['direction_basis']
             parts.append(f"原导入{proof['original_amount_cents']/100:.2f}元，按手机原账单核为{event['amount_cents']/100:.2f}元；信用卡还款不重复扣费用")
             evidence.append('phone-statement:' + proof['document_sha256'])
-        row = {**deepcopy(event), 'id': identity, 'name': event.get('name') or identity, 'category': rule['category'],
+        row = {**deepcopy(event), 'id': identity, 'name': event.get('name') or identity, 'category': '内部划账' if paired else rule['category'],
             'direction': '支出',
             'amount_cents': event['amount_cents'], 'outflow_cents': amount,
             'rule_version': VERSION, 'allocated_cents': allocated,

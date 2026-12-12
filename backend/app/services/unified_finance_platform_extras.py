@@ -104,3 +104,44 @@ def normalize(n):
                     key=event['id'], month=expense_month, component=key, reserve=value, blocking=True)
             n.allocate_payment(event, key, value, key)
             n.claimed_expense_flows.add(event['id'])
+
+    parents = defaultdict(set)
+    for child in n.tables.get("order_details",[]):
+        if child.get("source")=="import" and child.get("sub_order_no") and not child.get("bom_material_code"):
+            parents[str(child["sub_order_no"])].add(str(child.get("order_no")))
+    recoup = defaultdict(list)
+    for flow in flows:
+        match=re.fullmatch(r"代扣款（扣款用途：(\d{12,30})售后退款追缴消费券返还金额）",str(flow.get("remark") or "").strip())
+        if match:
+            recoup[match[1]].append(flow)
+    for sub, items in recoup.items():
+        if len(items)!=1 or len(parents[sub])!=1 or sub in n.orders:
+            continue
+        oid=next(iter(parents[sub]))
+        base=n.components_by_id.get(f"order:{oid}:platform")
+        flow=items[0]
+        event=n.cash_by_id.get(f"alipay:{flow.get('id')}")
+        if (not base or orders[oid]!=1 or oid not in n.active_orders or not usable(flow,event,sub)
+                or str(flow.get("platform_order_no"))!=sub or not flow.get("transaction_no")
+                or sum(f.get("transaction_no")==flow["transaction_no"] for f in flows)!=1
+                or base.get("conservative_cents")!=0 or base.get("estimate_cents")!=0
+                or not base["actuals"] or any(a.get("evidence",{}).get("basis")!=
+                "explicit_software_service_fee; activity_estimate_not_released" for a in base["actuals"])):
+            continue
+        def cents(row,key):
+            return n.amount(row,key,f"statement:{row['id']}")
+        records=[r for r in n.tables.get("order_settlements",[]) if str(r.get("order_no"))==oid]
+        coupon=[r for r in records if "消费券代付资金扣回(" in str(r.get("remark"))]
+        credits=[r for r in coupon if f"消费券代付资金扣回({sub})退款" in r["remark"]]
+        value=-event["amount_cents"]
+        if (len(credits)!=1 or (cents(credits[0],"income") or 0)<value
+            or any("追缴" in str(r.get("remark")) or r.get("pay_no")==flow["transaction_no"] for r in records)
+            or any(cents(r,k) is None for r in coupon for k in ("income","expense"))
+            or sum(cents(r,"income")-cents(r,"expense") for r in coupon)!=0):
+            continue
+        key=f"coupon-recapture:{flow['id']}"
+        n.component(oid,base["month"],"platform",value,actual=value,
+            evidence={"source_id":event["source_id"],"cash_event_id":event["id"],"basis":"exact_coupon_recapture"},
+            source_basis={"sub_order":sub,"offset_statements":[r["id"] for r in coupon]},key=key)
+        n.allocate_payment(event,key,value,key)
+        n.claimed_expense_flows.add(event["id"])

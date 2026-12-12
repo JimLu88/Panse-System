@@ -660,7 +660,7 @@ class _Calculation:
                 orders[item["id"]] = {"id": item["id"], "month": month, "gross_cents": amount,
                                       "refund_cents": 0, "revenue_cents": amount,
                                       "cost_cents": 0, "profit_cents": amount}
-                if unknown and not any(g.get('code') == 'missing_order_receipt' and g.get('id') == f"missing_order_receipt:{item['id']}"
+                if unknown and not item.get("income_deferred") and not any(g.get('code') == 'missing_order_receipt' and g.get('id') == f"missing_order_receipt:{item['id']}"
                                        for g in self.facts['gaps']):
                     self.error('missing_order_receipt', item['id'], '订单实付未知，保留已有成本，不虚构收入',
                                incomplete=True, month=month)
@@ -687,6 +687,24 @@ class _Calculation:
             else:
                 order["revenue_cents"] -= order["refund_cents"]
         receivables = self.receivables(orders)
+        # Only the operating view defers a channel. Receivables above keep the
+        # original gross/refund, including unknown amounts, for cash matching.
+        deferred = set()
+        for fact in self.facts["orders"]:
+            if fact.get("income_deferred") is not True:
+                continue
+            from app.services.unified_finance_income_policy import deferred as applies
+            if not applies(fact, self.normalized["order_rule_parameters"]):
+                raise ValueError("订单与渠道收入参数冲突")
+            order = orders.get(fact["id"])
+            if order:
+                deferred.add(order["id"])
+                order.update(income_deferred=True, receipt_gross_cents=order["gross_cents"],
+                             receipt_refund_cents=order["refund_cents"],
+                             gross_cents=0, refund_cents=0, revenue_cents=0)
+        for row in refunds:
+            if row["order_id"] in deferred:
+                row.update(receipt_amount_cents=row["amount_cents"], amount_cents=0, income_deferred=True)
         accounts, cash_events = self.cash()
         claimed: dict[str, str] = {}
         budgets, budget_components = self.budgets(cash_events, claimed, set(orders))
@@ -823,15 +841,20 @@ class _Calculation:
             cost_ready = not unknown_cost and cost is not None
             unremarked_reserve = (self.total(
                 row["cost_cents"] for row in month_components
-                if row["order_id"] is None and row["category"] == "待核杂费") if cost_ready else None)
+                if row["order_id"] is None and row["category"] == "待核杂费"))
             conservative_profit = (self.total((known_net, -cost))
                                    if cost_ready and known_net is not None else None)
             aligned_profit = (self.total((conservative_profit, unremarked_reserve))
                               if conservative_profit is not None and unremarked_reserve is not None else None)
-            anomaly_count = (
-                sum(1 for row in orders.values() if row["month"] == month and row["revenue_cents"] is None)
-                + sum(1 for err in self.errors if err["code"] == "unmatched_cash_order" and month in affected_months(err))
-            )
+            issue_ids = {row["id"] for row in orders.values() if row["month"] == month
+                         and (row["revenue_cents"] is None or row["cost_cents"] is None)}
+            for err in self.errors:
+                identity = str(err.get("source_id", ""))
+                if err.get("month") != month:
+                    continue
+                key = identity.split(":")[-1]
+                issue_ids.add(key if key in orders else identity.partition(":alipay:")[-1])
+            anomaly_count = len(issue_ids)
             month_row = {"id": month, "month": month, "gross_cents": gross, "refund_cents": refund,
                                "revenue_cents": revenue, "order_cost_cents": order_cost,
                                "period_cost_cents": period_cost, "cost_cents": cost, "profit_cents": profit,
@@ -845,9 +868,10 @@ class _Calculation:
                 month_row["known_subtotals"] = {key: value for key, value in month_row.items() if key.endswith("_cents")}
                 if unknown_revenue:
                     month_row["revenue_cents"] = None
+                    month_row["aligned_profit_cents"] = month_row["conservative_profit_cents"] = None
                 if unknown_cost:
                     month_row["order_cost_cents"] = month_row["period_cost_cents"] = month_row["cost_cents"] = None
-                    month_row["unremarked_reserve_cents"] = month_row["conservative_profit_cents"] = month_row["aligned_profit_cents"] = None
+                    month_row["conservative_profit_cents"] = month_row["aligned_profit_cents"] = None
                 month_row["profit_cents"] = None
             all_month_rows.append(month_row)
         month_rows = [row for row in all_month_rows if row['month'] in selected_months]

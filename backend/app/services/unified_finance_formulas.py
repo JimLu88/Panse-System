@@ -20,7 +20,7 @@ MAIN_KNOWN_FLAGS={
     **{key:{'原收入分':'原收入依据已知','退款分':'退款依据已知','收入分':'收入已知',
              '订单成本分':'订单成本依据已知','期间费用分':'期间费用依据已知','成本分':'成本已知',
              '利润分':'利润已知','实账分':'实账依据已知','保守预留分':'预留依据已知','房租分':'房租依据已知',
-             **({'未备注待核支出分':'成本已知','最保守利润分':'成本已知','常规核算利润分':'成本已知'}
+             **({'最保守利润分':'利润已知','常规核算利润分':'利润已知'}
                 if key in ('calculation_03','calculation_04') else {})}
        for key in ('calculation_02','calculation_03','calculation_04')},
 }
@@ -117,6 +117,10 @@ class FormulaCalculation:
                 if spec['field_name'] not in fields:
                     self.ensure_input_field(key,spec)
             extras = ['实际依据已知'] if key=='calculation_01' else list(SUMMARY_BASIS_FIELDS) if key in ('calculation_02','calculation_03','calculation_04') else []
+            if key=="foundation_04":
+                extras += ["小红书标识","下单日整数","实收已知"]
+            if key=="foundation_06":
+                extras += ["收入暂缓"]
             for name in extras:
                 if name not in fields:
                     self.ensure_input_field(key,field(name,2,formatter='0'))
@@ -228,11 +232,18 @@ class FormulaCalculation:
         known=self.formula(key,'金额已知',f'IF(OR({r("完结")}=1,{estimate_known}=1),1,0)')
         cost=self.formula(key,'核算分',f'IF({r("完结")}=1,{actual},IF({known}=1,MAX({est},{actual}),0))')
         self.formula(key,'保守预留分',f'MAX(0,{cost}-{actual})')
+        fact = "foundation_04"
+        p = lambda col:self.filtered("foundation_19",col,fact,[("批次","批次")])
+        day = self.ref(fact,"下单日整数")
+        block = self.formula(fact,"暂缓标识",
+            f'IF(AND({self.ref(fact,"小红书标识")}=1,{p("小红书收入计入利润")}=0,{day}>={p("小红书生效日")},{day}<={p("小红书截止日")}),1,0)')
+        self.formula(fact,"经营收入分", f'IF({block}=1,0,{self.ref(fact,"原收入分")})')
+        self.formula("foundation_06","经营退款分",f'IF({self.ref("foundation_06","收入暂缓")}=1,0,{self.ref("foundation_06","退款分")})')
         # All summary pages ultimately derive from these same monthly rows.
         for dest in ['calculation_02','calculation_03','calculation_04']:
             matches=[('批次','批次'),('订单编号','订单编号')] if dest=='calculation_02' else [('批次','批次'),('月份','月份')]
-            revenue=self.formula(dest,'原收入分',self.filtered('foundation_04','原收入分',dest,matches))
-            refunds=self.formula(dest,'退款分',self.filtered('foundation_06','退款分',dest,matches))
+            revenue=self.formula(dest,'原收入分',self.filtered('foundation_04','经营收入分',dest,matches))
+            refunds=self.formula(dest,'退款分',self.filtered('foundation_06','经营退款分',dest,matches))
             net=self.formula(dest,'收入分',f'{revenue}-{refunds}')
             income_known=self.formula(dest,'收入已知',f'IF({self.ref(dest,"收入依据已知")}=1,1,0)')
             all_known=self.filtered(key,'金额已知',dest,matches)
@@ -266,10 +277,16 @@ class FormulaCalculation:
 
     def write_inputs(self,result,*,write=True):
         inputs=result['formula_inputs'];receipt={};orders=[];refunds=[];actuals=[];allocations=[];spans=[]
+        withheld = set()
         for item in inputs.get('orders',[]):
-            row=self.base_row({**item,'order_id':item['id']});row['原收入分']=item['gross_cents'];orders.append(row)
+            if item.get("income_deferred"):
+                withheld.add(item["id"])
+            row=self.base_row({**item,'order_id':item['id']});row['原收入分']=item['gross_cents']
+            row.update({"小红书标识":int(item.get("platform")=="小红书"),"实收已知":int(item.get("gross_cents") is not None),
+                        "下单日整数":int(str(item.get("order_date") or "")[:10].replace("-","") or 0)})
+            orders.append(row)
         for item in inputs.get('refunds',[]):
-            row=self.base_row(item);row['退款分']=item['amount_cents'];refunds.append(row)
+            row=self.base_row(item);row['退款分']=item['amount_cents'];row['收入暂缓']=int(item.get('order_id') in withheld);refunds.append(row)
         for item in inputs.get('allocations',[]):
             row=self.base_row(item);row['付款分']=item['amount_cents'];allocations.append(row)
         for item in result['formula_rows']:

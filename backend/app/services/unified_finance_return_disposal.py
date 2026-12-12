@@ -46,13 +46,14 @@ DISPOSAL_NUMERIC_FIELDS = (
     "原实付分",
     "有效退款分",
     "实账木作分",
+    "本体暂估分",
     "已发生配件分",
     "已发生履约实损分",
     "解析回收抵扣分",
 )
 
 USAGE_GUIDE = (
-    "在【你的备注】填：①现货重发(可附接盘单号) ②特价变现 3200 ③报废(或抵厂拆料 500) ④待处置"
+    "在【你的备注】填：①现货重发(必填接收单号) ②特价变现 3200 ③报废(或抵厂拆料 500) ④待处置"
 )
 
 _ORDER_NO_RE = re.compile(r"(?<![A-Za-z0-9])(\d{12,30})(?![A-Za-z0-9])")
@@ -135,8 +136,24 @@ def parse_disposal_note(
     found_orders = [m for m in _ORDER_NO_RE.findall(raw) if m != self_order_id]
     target_oid = next((m for m in found_orders if m in all_order_ids), "")
 
+    def reject(reason):
+        return dict(valid=False, status=default_status, recovery_cents=0, target_order_id="", reason=reason)
+
+    if re.search(r"未(?!生产|制作)|不曾|尚未|没有|没卖|未变现|不卖|预计|估计|计划|准备|拟|将要|别|不要|取消重发|暂时|暂不|待确认|待售|无需|并非|不是",raw):
+        return reject("备注含未发生、否定或预计，不能作为实际回收依据。")
+    directives = [any(k in raw for k in keys) for keys in (
+        ("现货重发", "原价重发", "现货已售", "现货卖出", "二次销售"),
+        ("变现", "折价处理", "闲鱼"), ("抵厂","拆料","报废","毁损","抵扣工厂"),
+        ("未生产","未制作","取消制作"), ("待处置","压库","在库"))]
+    if sum(directives) != 1:
+        return reject("请选择一个明确处置状态。入库不能代替销售凭证。")
+    if directives[0] and (not target_oid or len(found_orders) != 1 or self_order_id in raw):
+        return reject("重售须有唯一、有效且不同的接收订单。")
+    if directives[1] and not re.fullmatch(r"(已微瑕特价变现|特价变现|打折变现|变现|闲鱼|折价处理)\s*[：:]?\s*[0-9]{1,7}(?:[.][0-9]{1,2})?\s*元?",raw):
+        return reject("请填写唯一实际回收金额。")
+
     # 1. 已当现货原价重发
-    if any(k in raw for k in ("已当现货原价重发", "现货重发", "现货已售", "现货卖出", "现货发", "转现货", "二次销售", "退货入库")):
+    if directives[0]:
         if found_orders and not target_oid:
             return {
                 "valid": False,
@@ -263,6 +280,27 @@ def apply_return_disposal_override(
         parsed["status"], body_cost, parsed["recovery_cents"], incurred_srv, pending_pct
     )
 
+    # A note is a proposal. It must never create actuals or release an existing allocation.
+    if parsed["target_order_id"]:
+        target = next((o for o in normalized["orders"] if o["id"] == parsed["target_order_id"]), None)
+        if (not target or target.get("status") in {"cancelled", "closed","pending_payment"} or
+                not target.get("gross_cents") or any(x.get("target_order_id") == target["id"]
+                and x is not rec for x in disposals)):
+            return False, 0, "接收订单无效或已占用。"
+        if not any(x.get("returned_order_id")==order_id and x.get("sale_order_id")==target["id"]
+                   and x.get("inventory_event_id") and x.get("verified") is True
+                   for x in normalized.get("return_sale_evidence", [])):
+            return False, 0, "尚无对应退货实物的二次出库证明，保留原损失。"
+    if new_total == old_total and parsed["status"] == rec["effective_status"]:
+        return True, 0, "保持现有退货处置和凭据。"
+    if new_total < old_total and not parsed["target_order_id"] and not any(
+            x.get("order_id")==order_id and x.get("amount_cents")==old_total-new_total
+            and x.get("source_id") and x.get("verified") is True for x in normalized.get("recovery_evidence", [])):
+        return False, 0, "需要核对回收、取消或抵扣凭据，保留原损失。"
+    physical = {c["id"] for c in normalized.get("components", []) if c.get("order_id")==order_id
+                and c.get("category") not in {"platform","tax","aftersales"}}
+    if any(a["component_id"] in physical for a in normalized.get("allocations", [])):
+        return False, 0, "已有核销凭据，禁止备注释放已核销金额。"
     rec.update(
         effective_status=parsed["status"],
         recovery_cents=parsed["recovery_cents"],
@@ -437,7 +475,7 @@ def install_return_disposal_formulas(calc) -> None:
     body_orig = calc.formula(
         key,
         "商品本体原实账分",
-        f'({r("实账木作分")}+{r("已发生配件分")})',
+        f'({r("实账木作分")}+{r("本体暂估分")}+{r("已发生配件分")})',
     )
     status_ref = r("解析处置状态")
     pending_loss_expr = f'INT(({body_orig}*{pending_pct}+50)/100)'
@@ -508,7 +546,8 @@ def build_return_disposal_rows(calc, result: dict[str, Any], snapshot: dict[str,
             ),
             "原实付分": int(item.get("gross_cents") or 0),
             "有效退款分": int(item.get("refund_cents") or 0),
-            "实账木作分": wood_c,
+            "实账木作分": wood_c if item.get("has_wood_bill") else 0,
+            "本体暂估分": 0 if item.get("has_wood_bill") else wood_c,
             "已发生配件分": parts_c,
             "已发生履约实损分": srv_c,
             "解析回收抵扣分": rec_c,
