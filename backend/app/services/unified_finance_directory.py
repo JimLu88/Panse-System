@@ -115,6 +115,12 @@ def project_table(spec, snapshot, result, batch_id):
                            status=source.get('status', 'not_connected'), detail={k: v for k, v in source.items() if k != 'rows'})]
     output=[_fields(row, dataset, batch_id, source_label=message, identity=row.get('id', row.get('month', index)))
             for index, row in enumerate(rows)]
+    if dataset == 'source__sales_daily_rollup':
+        for source_row, display in zip(rows, output):
+            if source_row.get('sku_code') == '__MULTI_UNALLOCATED__':
+                display['处理结果']='组合商品金额行，件数另记。汇总销售时必须保留本行，不得按件数筛除。'
+            elif source_row.get('qty') and str(source_row.get('revenue')) in ('0','0.0','0.00'):
+                display['处理结果']='件数行，销售金额为零。核对同日组合金额，不重复补收入。'
     notes={(r.get('table_key'),str(r.get('row_id'))):r for r in snapshot.get('normalized',{}).get('note_resolutions',[])}
     for row in output:
         note=notes.get((dataset,row['来源编号']))

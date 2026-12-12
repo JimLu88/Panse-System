@@ -27,7 +27,15 @@ MONEY = {'原预估': 'estimate_cents', '实际费用': 'actual_cents',
          '已替换预估': 'replaced_estimate_cents', '最终扣费': 'cost_cents'}
 KNOWN_FLAGS = {key: {name: name+'已知' for name in MONEY} for key in TABLES}
 FIELD_SCALES = {key: {name: 100 for name in MONEY} for key in TABLES}
-VISIBLE = {'月份', '订单编号', '费用项目', '覆盖范围', *MONEY, '覆盖依据'}
+VISIBLE = {'月份', '订单编号', '费用项目', '覆盖范围', '覆盖依据'}
+
+
+def current_columns(calc, key, fields):
+    # Never include an old generation just because its label is unsuffixed.
+    amount = calc.actual_formula_name(key, '最终扣费')
+    if amount not in fields or fields[amount].get('type') != 20:
+        raise ValueError('当前最终扣费公式缺失，保留上一视图')
+    return (VISIBLE & set(fields)) | {amount}
 
 
 def group_for(category):
@@ -61,7 +69,12 @@ def attach(result, snapshot):
         group = group_for(span['category'])
         basis = source.get('source_basis', {})
         flow = flows.get(basis.get('source_id'), {})
-        if basis.get('management_reserve') and not has_actual:
+        payment = str(basis.get('payment_cash_id') or '')
+        if not flow and payment.startswith('alipay:'):
+            flow = flows.get('alipay_flows:'+payment.split(':',1)[1], {})
+        if basis.get('management_reserve') and span['category']!='待核杂费' and not has_actual:
+            status = '用途已归类，凭证待核，原预留只保留一次'
+        elif basis.get('management_reserve') and not has_actual:
             status = '待核支出预留；尚未核实是否已含在订单费用'
         rows.append({'id': span['id'], 'component_id': span['component_id'],
             'order_id': span.get('order_id'), 'month': span['month'], 'category': span['category'],
@@ -103,6 +116,9 @@ def build_rows(calc, result):
             '覆盖依据': item['treatment'],
             '详情': json.dumps(item, ensure_ascii=False, sort_keys=True),
             **{name+'已知': int(type(item[source]) is int) for name, source in MONEY.items()}})
+        if item['category']=='待核杂费' and item.get('payment_reference',{}).get('id'):
+            ref = item['payment_reference']
+            row['内容/订单'] = f"{str(ref.get('transaction_time') or '')[:10]} · 流水{ref['id']} · {item.get('description') or '待核'}"
         if item.get('source_basis', {}).get('rule') == 'erp_custom_fallback_85_20260617_missing_cost_v1':
             row['费用项目'] = '定制整单预估'
             row['覆盖依据'] = item['source_basis']['formula_description'] + '；' + item['treatment']

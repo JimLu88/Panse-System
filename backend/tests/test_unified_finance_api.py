@@ -586,3 +586,27 @@ def test_unchanged_note_requires_explicit_reconfirmation_after_cash_changes(work
         assert len(notes)==2 and notes[0].note==notes[1].note==payload['note']
         originals=db.scalars(select(UnifiedFinanceRow).where(UnifiedFinanceRow.table_key=='input_cash_events').order_by(UnifiedFinanceRow.batch_id)).all()
         assert [r.payload['amount_cents'] for r in originals]==[-1000,-1100]
+
+
+def test_master_preview_only_after_receipt_and_409_on_drift(workspace):
+    from app.models.unified_finance import UnifiedFinanceBatch
+    from app.services import unified_finance_parameters as master
+    bid = workspace.seed()
+    with Session(workspace.shadow) as db:
+        batch = db.get(UnifiedFinanceBatch,bid)
+        batch.source_manifest = {**batch.source_manifest, "requires_feishu_amounts":True}
+        db.commit()
+    assert get_result(workspace,bid).status_code == 409
+    with Session(workspace.shadow) as db:
+        batch = db.get(UnifiedFinanceBatch,bid)
+        data = {"months":{x["id"]:{"profit_cents":x["profit_cents"]} for x in MONTHS}}
+        sig = master.persist_amounts(db,batch,data)
+        batch.verification={**batch.verification,"feishu_amounts_hash":sig}
+        db.commit()
+    response = get_result(workspace,bid,from_month="2026-07",to_month="2026-07")
+    assert response.status_code==200 and response.json()["rows"][0]["profit_cents"]==12000
+    with Session(workspace.shadow) as db:
+        receipt = store.control(db,f"feishu_amounts:{bid}")
+        receipt.payload={**receipt.payload, "batch_id":bid+1}
+        db.commit()
+    assert get_result(workspace,bid).status_code==409

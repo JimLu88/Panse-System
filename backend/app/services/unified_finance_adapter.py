@@ -421,10 +421,9 @@ class UnifiedFinanceFeishuAdapter:
                     desired={'月份','订单编号','采购单号','分配数量','采购总数量','配件分项','原票金额','本单分摊','替换预估','处理结果'}
                     visible={name for name in fields if name in desired or any(
                         name==calc.actual_formula_name(key,column) for column in desired)}
-                from app.services.unified_finance_cost_tables import TABLES as COST_TABLES, VISIBLE as COST_VISIBLE
+                from app.services.unified_finance_cost_tables import TABLES as COST_TABLES, current_columns
                 if key in COST_TABLES:
-                    visible={name for name in fields if name in COST_VISIBLE or any(
-                        name==calc.actual_formula_name(key,column) for column in COST_VISIBLE)}
+                    visible = current_columns(calc, key, fields)
                 url=current_view(physical,visible,monthly=key=='calculation_04',fields=fields)
                 table=client.state['tables'][physical]
                 physical_bindings.append({'table_id':table['table_id'],'base_id':table['app_token'],'feishu_url':url,'verified':True})
@@ -463,6 +462,10 @@ class UnifiedFinanceFeishuAdapter:
             known_flags=getattr(ext,'KNOWN_FLAGS',{}))
         if final_verification['state']!='passed':
             return final_verification
+        self.returned_amounts = None
+        if snapshot.get('normalized',{}).get('master_controls') is not None:
+            from app.services.unified_finance_parameters import readback_amounts
+            self.returned_amounts = readback_amounts(final_verification['observed'],result,calc.batch)
         del final_verification
         for key in {s.split(':')[0] for s in calc.formulas}:
             current=client.fields(key)

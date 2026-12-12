@@ -250,7 +250,7 @@ configuration. Ordinary scheduler calls need the verified activation receipt.
                 direction_path=root/'cash-direction-evidence.json'
                 direction_evidence=json.loads(direction_path.read_text(encoding='utf-8')) if direction_path.is_file() else None
                 income_settings = None
-                if "cost_controls" in config or config.get("income_table_id"):
+                if "parameter_master" in config or "cost_controls" in config or config.get("income_table_id"):
                     from app.services.unified_finance_cost_policy import read_parameters, digest as parameter_digest
                     policy_client = adapter.client({},lambda value:None)
                     try:

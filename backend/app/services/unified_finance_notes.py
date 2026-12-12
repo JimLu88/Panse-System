@@ -9,6 +9,7 @@ result/status projections after independent formula verification.
 from __future__ import annotations
 
 import copy
+import unicodedata
 import re
 from collections import defaultdict
 from contextlib import closing
@@ -20,7 +21,7 @@ from app.services import unified_finance_catalog as catalog
 from app.services import unified_finance_store as store
 from app.services.unified_finance_feishu import ShadowFeishu, scalar, read_many
 
-PROCESSOR_VERSION = "finance-note-v1"
+PROCESSOR_VERSION = "finance-note-v2"
 ALIASES = {
     "AI与软件": ("AI与软件", "AI软件", "软件订阅", "AI费用", "ChatGPT", "Claude", "API费用"),
     "营销推广": ("营销推广", "推广费", "广告费"), "品牌支出": ("品牌支出", "品牌费用"),
@@ -129,8 +130,8 @@ def _latest(db):
     return {(r.table_key, r.row_id): r for r in rows}
 
 
-def _parse(text, order_ids):
-    categories = [name for name, aliases in ALIASES.items()
+def _parse(text, order_ids, mapping=None):
+    categories = [name for name, aliases in (ALIASES if mapping is None else mapping).items()
                   if any(alias.casefold() in text.casefold() for alias in aliases)]
     orders = [oid for oid in order_ids if re.search(r"(?<![A-Za-z0-9])" + re.escape(oid) + r"(?![A-Za-z0-9])", text)]
     months = set(re.findall(r"(?<!\d)(20\d{2}-(?:0[1-9]|1[0-2]))(?!\d)", text))
@@ -233,9 +234,22 @@ def _apply_one(snapshot, note, context):
     if cash is None or _anchor(cash) != context["cash_anchor"]:
         return {**outcome, "state": "stale_source", "reason": "原流水金额、账户或日期发生变化，原备注尚未套到新记录。",
                 "action": "核对变更后的原流水，重新确认同一列备注。"}
-    if any(word in note.note for word in ("不是", "不要", "不属于", "别归", "可能", "不确定", "？", "?")):
-        return {**outcome, "reason": "备注包含否定或尚不确定的用途，未自动确认分类。"}
-    categories, orders, months = _parse(note.note, {o["id"] for o in n.get("orders", [])})
+    if context.get("cross_entry_conflict"):
+        return {**outcome, "state":"needs_detail", "reason":"同一流水有不同备注，保留原费用，未采用任何一份。",
+                "action":"核对后只保留一份备注，或让两处内容一致。"}
+    text = unicodedata.normalize("NFKC", note.note)
+    compact = re.sub(r"[\s\u200b-\u200f\ufeff]+", "", text)
+    master = n.get("master_controls")
+    if master is not None:
+        blockers = [w for key in ("否定疑问", "撤销退款", "拆分金额") for w in master["guards"][key]]
+    else:
+        blockers = ("不是", "不要", "不属于", "别归", "可能", "不确定", "?", "非", "疑似", "取消", "已退", "一半", "待核", "部分", "撤销")
+    if any(word in compact for word in blockers):
+        return {**outcome, "reason": "备注包含否定或尚不确定的用途、退回或拆分，未自动确认分类。"}
+    if re.search(r"(?:[¥￥]\d|[0-9一二三四五六七八九十百千万半两]+(?:[元块角%成]|/\d)|金额\D*\d)", compact):
+        return {**outcome, "reason":"备注含金额或比例，需核实整笔用途及分配，保留原预留。"}
+    categories, orders, months = _parse(text, {o["id"] for o in n.get("orders", [])},
+                                        master["aliases"] if master is not None else None)
     if len(categories) != 1:
         return {**outcome, "reason": "备注包含多个费用类别，需要明确各自金额。" if categories else outcome["reason"],
                 "action": "在同一列写清单一用途；多用途写明各项金额和订单，系统会保留未核部分。"}
@@ -342,9 +356,30 @@ def apply_notes(db, snapshot, *, persist=True):
     revision = publication.revision if publication else 0
     latest = _latest(db)
     resolutions = []
+    # Resolve the whole set first. A later note must not overwrite a prior
+    # classification or cause an allocation before we discover the conflict.
+    contexts, by_cash = {}, defaultdict(set)
+    for note in latest.values():
+        saved = store.control(db, f"note_context:{note.id}")
+        ctx = dict(saved.payload) if saved else {}
+        contexts[note.id] = ctx
+        if ctx.get("cash_id") and note.note.strip():
+            by_cash[ctx["cash_id"]].add(unicodedata.normalize("NFKC",note.note).strip())
+    applied = {}
     for note in sorted(latest.values(), key=lambda row: row.id):
-        context = store.control(db, f"note_context:{note.id}")
-        outcome = _apply_one(result, note, context.payload if context else None)
+        ctx = contexts[note.id]
+        identity = ctx.get("cash_id")
+        if identity and len(by_cash[identity]) > 1:
+            ctx["cross_entry_conflict"] = True
+        if identity in applied and note.note.strip():
+            outcome = {**applied[identity], "state":"already_matched", "id":f"note:{note.id}",
+                       "note_id":note.id, "row_id":note.row_id, "table_key":note.table_key,
+                       "note_text":note.note, "note_origin":note.origin, "row_version":note.revision,
+                       "cost_change_cents":0, "reason":"同笔流水的相同备注只采用一次。"}
+        else:
+            outcome = _apply_one(result, note, ctx)
+            if identity and outcome["state"]=="applied_to_preview":
+                applied[identity] = outcome
         outcome["note_revision"] = revision
         resolutions.append(outcome)
         key = f"note_outcome:{note.id}:" + store.digest(outcome)[:20]

@@ -55,6 +55,7 @@ SOURCE_COLUMN_ALLOWLIST = {
 from app.services import unified_finance_income_policy as income_policy
 
 from app.services import unified_finance_cost_policy as cost_policy
+from app.services import unified_finance_parameters as parameters
 
 SETTING_KEYS = {
     *income_policy.KEYS, income_policy.DATE_KEY,
@@ -230,6 +231,12 @@ class _Normalizer:
             "order_rule_rows", "return_disposals",
         )}
         from app.services.unified_finance_order_rules import load_rule_parameters
+        self.master = json.loads(self.settings[parameters.KEY]) if parameters.KEY in self.settings else None
+        if self.master is not None:
+            required = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS, *income_policy.KEYS}
+            if any(self.settings.get(k) in (None, '') for k in required):
+                raise ValueError('参数总表不完整，禁止回退默认值')
+            self.n['master_controls'] = copy.deepcopy(self.master)
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
@@ -255,6 +262,22 @@ class _Normalizer:
         from app.services.unified_finance_settlement_evidence import service_bills, installation_match_reviews
         installation_reviews = installation_match_reviews(self.tables, source.get('installation_match_evidence'))
         self.service_bill_index = service_bills(self.tables, self.as_of, installation_reviews=installation_reviews)
+        self.service_holds = set()
+        if self.master is not None:
+            from app.services.unified_finance_settlement_evidence import service_review
+            for issue in service_review(self.tables, self.as_of, self.master['guards']):
+                oid, category = issue['oid'], issue['fee']
+                if oid:
+                    self.service_holds.add((oid, category))
+                    self.service_bill_index.pop((oid, category), None)
+                label = '打包' if category=='packing' else '物流'
+                reason = '、'.join(issue['reasons'])
+                clue = '；原单号线索 '+issue['candidate'] if issue['candidate'] else ''
+                observed = '金额缺失' if issue['amount'] is None else f"{issue['amount']/100:.2f}元"
+                self.gap('service_order_identity_review', f"{label} {issue['source']} {oid} {observed} {reason}{clue}",
+                         key=issue['source'], month=(issue['day'] or '')[:7] or None,
+                         reserve=issue['amount'], blocking=True,
+                         action='核对原单、改拍或补发凭证。保留原始金额和已有预留，不另加费用。')
         for row in self.tables.get('wanshifu_orders', []):
             review = installation_reviews[str(row['id'])]
             if row.get('matched_order_no') and review['state'] == 'pending_review':
@@ -274,6 +297,13 @@ class _Normalizer:
         self.price_lineage_gaps=set()
         policies=[r for r in self.tables.get('temporary_campaign_versions',[]) if r.get('kind')=='coupon_policy']
         self.coupon_policy=max(policies,key=lambda r:r['revision']) if policies else None
+        if self.master is not None:
+            windows = (self.coupon_policy or {}).get('payload',{}).get('windows',[])
+            original = [{k:w[k] for k in ('start_date','end_date','estimate_rate','mode')} for w in windows]
+            if len(windows) != 1 or original != self.master['source']['coupon']:
+                raise ValueError('活动源版本有变，先核对总表时间与承担方式')
+            self.coupon_policy = copy.deepcopy(self.coupon_policy)
+            self.coupon_policy['payload']['windows'][0].update(self.master['window'])
         if self.coupon_policy:
             from app.services.dated_coupon_cost import validate_windows
             validate_windows(self.coupon_policy['payload']['windows'])
@@ -1447,7 +1477,7 @@ class _Normalizer:
             if category in {"packing", "logistics", "install"}:
                 from app.services.unified_finance_settlement_evidence import verified_service_actual, confirmed_service_payment
                 service_evidence = verified_service_actual(self.service_bill_index, oid, category, actual)
-                if not service_evidence:
+                if not service_evidence and (oid, category) not in self.service_holds:
                     service_evidence = confirmed_service_payment(self.tables, o, category, actual, self.as_of)
                 if service_evidence:
                     confirmed, evidence = True, service_evidence
@@ -1622,17 +1652,21 @@ class _Normalizer:
             basis = {"rate_key": rate_key, "gross_cents": gross, "actual_candidate_cents": actual,
                     **({'coupon_policy_id':self.coupon_policy['id'],'coupon_window':copy.deepcopy(window)}
                        if window and category=='platform' else {}), **(extra_basis or {})}
-            if period_key and estimate is not None:
+            if (period_key or self.master is not None) and estimate is not None:
+                # Feishu multiplies the original net amount by the exact ratio.
+                # The Python value is the independent compare target only.
                 numerator, denominator = rate.as_integer_ratio()
-                formula_id = f'{period_key}:{category}:formula'
+                scope_key = period_key or f'order:{oid}'
+                formula_id = f'{scope_key}:{category}:formula'
                 base_label = '原费用记录金额' if basis.get('tax_base_source_field') else '原订单净金额'
+                suffix = '；本金不计营业收入' if period_key else '；飞书总表费率，实账按凭证替换'
                 fee_label = '平台' if category == 'platform' else '税'
                 self.n['price_formula_rows'].append({'id': formula_id, 'order_id': oid,
-                    'component_id': f'{period_key}:{category}', 'month': month, 'category': category,
+                    'component_id': f'{scope_key}:{category}', 'month': month, 'category': category,
                     'unit_amount_cents': fee_base if numerator else 0,
                     'quantity_numerator': numerator or 1, 'quantity_denominator': denominator,
                     'amount_cents': estimate, 'source_version': 'existing_platform_tax_rate_v1',
-                    'formula_description': f'{base_label}×原{fee_label}费率{rate*100:g}%；本金不计营业收入',
+                    'formula_description': f'{base_label}×原{fee_label}费率{rate*100:g}%{suffix}',
                     'effective_on': iso_day(o.get('order_date'))})
                 basis['estimate_formula_id'] = formula_id
             self.component(None if period_key else oid, month, category, estimate,
@@ -1718,7 +1752,17 @@ class _Normalizer:
         if rules["configuration_fingerprint"] != fingerprint:
             self.gap("fixed_cost_configuration_changed", "当前固定费用设置已改变，但新生效范围尚未确认；沿用已保存版本，不追溯覆盖旧账期",
                 key=version, blocking=True, action="以明确生效月份新增规则版本，保留原版本和原金额")
-        for rule in rules["rules"]:
+        active_rules = rules["rules"]
+        if self.master is not None:
+            if (self.master["source"]["rent"] != version or len(active_rules) != 1 or
+                    active_rules[0]["category"] != "房租" or active_rules[0]["period"] != "yearly"
+                    or self.master["rent_start"][-2:] != "01"
+                    or self.master["rent_start"][:4] < str(self.history_start_year)):
+                raise ValueError("租赁凭证或适用期变化，需要核对总表")
+            active_rules = [dict(active_rules[0], amount_cents=self.master["rent"],
+                                 effective_from=self.master["rent_start"][:7])]
+            version = _digest(active_rules)
+        for rule in active_rules:
             first, last = rule["effective_from"], min(rule.get("effective_until") or self.as_of[:7], self.as_of[:7])
             if first > last:
                 continue
@@ -2722,7 +2766,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
     del tables
     raw["settings"] = [_jsonable(r) for r in raw.get("settings", []) if r.get("key") in SETTING_KEYS and not r.get("is_secret")]
     if income_settings is not None:
-        optional = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS}
+        optional = {parameters.KEY, cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS}
         if set(income_settings)-{*income_policy.KEYS, income_policy.DATE_KEY, *optional} or not set(income_policy.KEYS)<=set(income_settings):
             raise ValueError("渠道配置字段不完整")
         raw["settings"] = [r for r in raw["settings"] if r["key"] not in income_settings]

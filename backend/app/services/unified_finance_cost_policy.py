@@ -219,6 +219,12 @@ def canonical_records(items):
 
 def read_parameters(client, config):
     from app.services.unified_finance_income_policy import read_policy, DATE_KEY
+    if 'parameter_master' in config:
+        from app.services.unified_finance_parameters import read_master
+        values = read_master(client, client.state['bases']['calculation'], config['parameter_master'])
+        if config.get('verified_channel_order_dates'):
+            values[DATE_KEY] = encode(config['verified_channel_order_dates'])
+        return values
     if not config.get('income_table_id'):
         if 'cost_controls' in config:
             raise ValueError("缺少财务参数表配置")
@@ -261,6 +267,9 @@ def freeze(normalizer):
         normalizer.n['parameter_snapshot'][0].update(fee_rows=fee_rows(normalizer.settings),
             coupon_windows=[{k:w[k] for k in ('start_date','end_date','estimate_rate','mode')} for w in windows])
         normalizer.n['parameter_snapshot'][0]['cost_switches'] = policy['switches']
+        if getattr(normalizer,'master',None):
+            normalizer.n['parameter_snapshot'][0]['master'] = {
+                k:normalizer.master[k] for k in ('url','version','rent','rent_start')}
         ids = {x['order_id'] for x in policy['records'] if policy['switches'][x['rule']]}
         for row in normalizer.n['order_rule_rows']:
             if row['order_id'] in ids:

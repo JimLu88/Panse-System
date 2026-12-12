@@ -118,6 +118,9 @@ function IncomeParameters({ batchId }: { batchId: string }) {
   const held = orders.filter(o=>o.income_deferred);
   const total = held.reduce((sum,o)=>sum+(o.gross_cents ?? 0),0);
   return <Space direction="vertical" className="uf-full-width">
+    {params.data.master && <Card title="本批财务参数" extra={<a href={params.data.master.url} target="_blank" rel="noopener noreferrer">打开飞书参数总表</a>}>
+      <Text>房租年额 {formatFinanceCents(params.data.master.rent)}，自 {params.data.master.rent_start} 起按月分摊。总表修改后在新批次复核，历史批次保留原值。</Text>
+    </Card>}
     {!!params.data.fee_rows?.length && <Card title="本批费率和生效日期">
       <Descriptions column={2} items={params.data.fee_rows.map(r=>({key:r.规则,label:r.规则,children:r.设置}))} />
       {params.data.coupon_windows?.map(w=><p key={w.start_date}>临时消费券预估 {w.start_date} 至 {w.end_date} 按 {Number(w.estimate_rate)*100}%，优先于常规费率。实账按原订单核对。</p>)}
@@ -317,8 +320,7 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
     { title: '费用月份', dataIndex: 'month', width: 110 },
     { title: '订单', dataIndex: 'order_id', width: 210 },
     { title: '费用项目', dataIndex: 'name', width: 120 },
-    ...[['原预估','estimate_cents'],['实际费用','actual_cents'],['已替换预估','replaced_estimate_cents'],['最终扣费','cost_cents']].map(([title,key]) =>
-      ({ title, width: 130, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
+    { title: '最终扣费', width: 130, align: 'right', render: (_,row) => formatFinanceCents(row.cost_cents) },
     { title: '覆盖依据', dataIndex: 'treatment', width: 280 },
   ] : table.table_key === 'foundation_25' ? [
     { title: '付款 / 账单月份', dataIndex: 'month', width: 140 },

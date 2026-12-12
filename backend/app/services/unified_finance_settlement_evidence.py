@@ -190,6 +190,49 @@ def installation_match_reviews(tables, evidence=None):
     return reviews
 
 
+def service_review(tables, cutoff, guards):
+    """One case per original bill line. Never choose a new order or change cash."""
+    orders = defaultdict(list)
+    for order in tables.get('orders', []):
+        if order.get('order_no'):
+            orders[str(order['order_no'])].append(order)
+    for table, key, money, fee, date_key in (
+        ('packing_bills','matched_order_no','packing_fee','packing','row_date'),
+        ('logistics_bills','order_no','freight_amount','logistics','bill_date'),
+    ):
+        for r in tables.get(table, []):
+            if r.get('excluded') or (table=='logistics_bills' and r.get('row_type') not in (None,'','line','detail')):
+                continue
+            observed = iso_day(r.get(date_key))
+            if observed and observed > cutoff:
+                continue
+            oid = str(r.get(key) or '')
+            hits = orders.get(oid, [])
+            reasons = []
+            candidate = ''
+            if not oid or len(hits)!=1:
+                reasons.append('缺匹配单号' if not oid else '主单缺失或重复')
+                raw = str(r.get('order_no') or '')
+                if table=='packing_bills' and len(orders.get(raw, []))==1:
+                    candidate = raw
+            else:
+                order = hits[0]
+                start = iso_day(order.get('order_date'))
+                if observed and start and observed < start:
+                    reasons.append('早于下单')
+                if str(order.get('status') or '').casefold() in guards['取消状态']:
+                    reasons.append('已取消')
+                if any(term in str(order.get('product_name') or '') for term in guards['木样识别']):
+                    reasons.append('木样')
+                if not start or not observed:
+                    reasons.append('日期不完整')
+            if cents(r.get(money)) is None:
+                reasons.append('金额缺失')
+            if reasons:
+                yield dict(source=table+':'+str(r['id']), oid=oid, fee=fee, day=observed,
+                           reasons=reasons, candidate=candidate, amount=cents(r.get(money)))
+
+
 def service_bills(tables, cutoff, *, installation_reviews=None):
     """Only original detail with an exact order identity; totals never qualify."""
     result = defaultdict(list)

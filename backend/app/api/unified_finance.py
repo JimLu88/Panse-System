@@ -119,9 +119,24 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
         UnifiedFinanceRow.table_key==query_dataset).order_by(UnifiedFinanceRow.id)).all() if dataset else []
     available_years=sorted({int(str(r.payload.get('month'))[:4]) for r in records
         if str(r.payload.get('month') or '')[:4].isdigit()}) if monthly else []
+    from app.services.unified_finance_parameters import returned_rows
+    try:
+        actuals = returned_rows(db,batch,dataset)
+    except ValueError as exc:
+        raise HTTPException(409,'本批飞书回传结果校验失败') from exc
+    if (batch.source_manifest.get('requires_feishu_amounts') and dataset in ('months','orders')
+            and actuals is None):
+        raise HTTPException(409,'本批正在等待飞书公式与独立复核一致，请先查看上一核对批次')
+    if actuals is not None and set(actuals)!={record.payload['id'] for record in records}:
+        raise HTTPException(409,'本批飞书结果不完整')
     selected=[]
     for record in records:
         row=dict(record.payload)
+        if actuals is not None:
+            remote = actuals[row["id"]]
+            if any(row.get(k)!=v for k,v in remote.items()):
+                raise HTTPException(409,'飞书与本批归档金额不一致')
+            row.update(remote)
         month=str(row.get('month') or row.get('date') or '')[:7]
         if monthly and not month.startswith(str(selected_year)+'-'):
             continue
@@ -219,6 +234,8 @@ def batch_parameters(batch_id:int, db:Session=Depends(get_db)):
     orders=[{k:r.get(k) for k in ("id","gross_cents","order_date","income_deferred")}
             for r in facts if r.get("platform")=="小红书"]
     response={"rules":rows[0]["rules"],"orders":orders}
+    if "master" in rows[0]:
+        response["master"]=rows[0]["master"]
     if "cost_switches" in rows[0]:
         costs=_sealed_finance_rows(db,batch,"cost_resolutions")
         if costs is None:
@@ -241,6 +258,13 @@ def financial_drilldown(batch_id:int,
     batch=db.get(UnifiedFinanceBatch,batch_id)
     if not batch:raise HTTPException(404,'没有这个核算批次')
     manifest=batch.source_manifest
+    if manifest.get('requires_feishu_amounts'):
+        from app.services.unified_finance_parameters import returned_rows
+        try:
+            if returned_rows(db,batch,'months') is None:
+                raise HTTPException(409,'本批飞书金额尚未核对，暂不展示预计算明细')
+        except ValueError as exc:
+            raise HTTPException(409,'本批飞书凭证校验失败') from exc
     if batch.result_hash!=store.digest(manifest.get('row_sets',{})):
         raise HTTPException(409,'本批存档校验不一致，暂不能展开金额依据。')
     selected_year=year if year is not None else int(manifest.get('report_year') or str(batch.cutoff)[:4])

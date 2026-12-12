@@ -304,6 +304,12 @@ class FormulaCalculation:
             # Fixed and legacy exact source values still enter as original operands.
             if item.get('source_estimate_cents') is None and item.get('source_conservative_cents') is None and item.get('estimate_total_cents') is not None:
                 row['原预估分']=item['estimate_total_cents']
+            if item.get('price_formula_applies') and item.get('category') in ('platform','tax'):
+                # The guard must not mask a lower Feishu result with the same
+                # Python estimate. Only the genuine fallback actual is a floor.
+                actual_floor = item.get('source_conservative_cents')
+                if actual_floor == item.get('source_estimate_cents'):
+                    row['保守分'] = 0
             review=item.get('cost_review') or {}
             row.update({'逐项核定':int(bool(review)), '核定总额分':review.get('target_cents',0),
                         '另项已含分':review.get('included_cents',0)})

@@ -278,6 +278,7 @@ def outflow_audit(normalized, result, *, settlement_links=None):
         rule = rule_for(event.get('source_category'))
         allocated = cleared = reserved = noncost = settled = budget = 0
         evidence = []; problems = []
+        reserve_categories = set()
         seen = set()
         for allocation in allocations[identity]:
             component = components.get(allocation.get('component_id'))
@@ -291,6 +292,7 @@ def outflow_audit(normalized, result, *, settlement_links=None):
             source_component = source_components.get(component['id'], {})
             if source_component.get('source_basis', {}).get('management_reserve'):
                 reserved += value
+                reserve_categories.add(source_component.get('category'))
             else:
                 allocated += value
         for clearing in clearings[identity]:
@@ -320,8 +322,18 @@ def outflow_audit(normalized, result, *, settlement_links=None):
         needs_review = bool(problems or reserved or candidates[identity] or allocation_pending or identity in unverified_budgets
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
         parts = []
+        shown = '内部划账' if paired else rule['category']
+        reserve_label = '保留待核预留'
+        if (not paired and reserved == amount and not excess and len(reserve_categories)==1
+                and (shown == '待核杂费' or event.get('source_category') == 'customer_payment')):
+            target = next(iter(reserve_categories))
+            if target and target != '待核杂费':
+                shown = target
+                reserve_label = '已归入' + target + '，凭证待核'
+            elif target and event.get('source_category')=='customer_payment':
+                shown = target
         for label, value in [('已关联费用', allocated), ('核销已有费用/退款', cleared),
-                             ('保留待核预留', reserved), ('已关联订单结算', settled), ('已关联预算本金', budget),
+                             (reserve_label, reserved), ('已关联订单结算', settled), ('已关联预算本金', budget),
                              ('非费用本金', noncost), ('尚待核对', pending), ('重复覆盖', excess)]:
             if value: parts.append(f'{label} {value / 100:.2f}元')
         if allocation_pending:
@@ -332,7 +344,7 @@ def outflow_audit(normalized, result, *, settlement_links=None):
             proof = event['direction_basis']
             parts.append(f"原导入{proof['original_amount_cents']/100:.2f}元，按手机原账单核为{event['amount_cents']/100:.2f}元；信用卡还款不重复扣费用")
             evidence.append('phone-statement:' + proof['document_sha256'])
-        row = {**deepcopy(event), 'id': identity, 'name': event.get('name') or identity, 'category': '内部划账' if paired else rule['category'],
+        row = {**deepcopy(event), 'id': identity, 'name': event.get('name') or identity, 'category': shown,
             'direction': '支出',
             'amount_cents': event['amount_cents'], 'outflow_cents': amount,
             'rule_version': VERSION, 'allocated_cents': allocated,

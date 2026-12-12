@@ -101,7 +101,7 @@ IMPLEMENTATION_FILES = (
     "purchase_cost_link_service.py", "order_financials.py", "accessory_checklist_service.py",
     "unified_finance_settlement_evidence.py", "order_cost_service.py",
     "unified_finance_engine.py", "unified_finance_source.py", "unified_finance_pricing.py",
-    "unified_finance_income_policy.py", "unified_finance_cost_policy.py", "unified_finance_order_rules.py", "unified_finance_return_disposal.py",
+    "unified_finance_parameters.py", "unified_finance_income_policy.py", "unified_finance_cost_policy.py", "unified_finance_order_rules.py", "unified_finance_return_disposal.py",
     "unified_finance_custom_estimate.py", "custom_order_reconcile_service.py",
     "unified_finance_price_formulas.py", "unified_finance_formulas.py", "unified_finance_formula_extensions.py",
     "unified_finance_feishu.py", "unified_finance_adapter.py", "unified_finance_projection.py",
@@ -282,6 +282,7 @@ def run_shadow(db: Session, *, capture: Callable[[], dict], adapter: ExternalAda
             if state.get("source_hash") and state["source_hash"] != source_hash:
                 save("stale_source", error_code="source_or_notes_changed_recalculate", complete=False)
                 return copy.deepcopy(state)
+            master_required = 'master_controls' in snapshot.get('normalized', {})
             result = calculate(snapshot)
             if result["input_hash"] != source_hash:
                 raise ValueError("engine_input_identity_mismatch")
@@ -359,6 +360,14 @@ def run_shadow(db: Session, *, capture: Callable[[], dict], adapter: ExternalAda
             if digest(_financial_result_identity(current_result)) != original_result_hash:
                 save("stale_formula", error_code="formula_changed_before_publication", complete=False, published=False)
                 return copy.deepcopy(state)
+            if master_required:
+                from app.services.unified_finance_parameters import persist_amounts
+                amounts = getattr(adapter, "returned_amounts", None)
+                if amounts is None:
+                    raise ValueError("缺少飞书回传结果")
+                sig = persist_amounts(db, batch, amounts)
+                verification["feishu_amounts_hash"] = sig
+                evidence = {**evidence, "feishu_amounts_hash": sig}
             from app.services.unified_finance_cases import reconcile_cases
             reconcile_cases(db,current,current_result,batch_id=batch.id,observed_at=_stamp())
             if not original_can_publish:

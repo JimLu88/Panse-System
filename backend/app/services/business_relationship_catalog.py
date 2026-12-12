@@ -763,8 +763,10 @@ EDGES += [
 ]
 
 NODES += [
+    node('finance.unified_parameters','飞书参数总表与核对结果','finance','单表读取参数、版本与同批核算金额',
+        'services/unified_finance_parameters.py','def read_master','只读总表生效值。原始凭证单列，参数或公式不符不出新结果。'),
     node('finance.unified_channel','渠道收入参数与暂缓明细','finance','小红书起止日、是否计入、原实收与日期凭据',
-        'services/unified_finance_income_policy.py','def parse_policy','从专用飞书表唯一记录读取，在批次内冻结；原始收款和退款不变。'),
+        'services/unified_finance_income_policy.py','def parse_policy','新批按飞书参数总表取值，历史批次使用当时的收入范围。原始收款和退款不变。'),
     node('finance.unified_return_review','退货去向与预留','finance','退货入库、接收单与回收凭证',
         'services/unified_finance_return_disposal.py','def parse_disposal_note','未证实再售不释放商品预留。'),
     node('finance.unified_cost_policy','订单成本参数与核定凭据','finance','飞书参数、逐单费用及该批实际覆盖范围',
@@ -775,6 +777,14 @@ NODES += [
         '公开参数表驱动常规五分项、样块插座套餐、比例计价、纯实账及免本体模式；飞书全公式计算与Python逐分双算零差额。'),
 ]
 EDGES += [
+    edge('finance.unified_parameters','finance.unified_source','读回费率与费用规则','总表完整、日期单位正确、逐项核定一致',
+        '打包物流归属冲突保留原预留；未匹配费用不重复追加','services/unified_finance_settlement_evidence.py','def service_review'),
+    edge('finance.unified_parameters','finance.unified_cost_policy','核对总表与逐单开关','总表生效值与逐行试算相同',
+        '备注含多用途、金额范围或冲突时不自动整笔核销','services/unified_finance_cost_policy.py','def read_parameters'),
+    edge('finance.unified_adapter','finance.unified_parameters','飞书最终订单与月报读回','二次回读全量字段且来源一致',
+        '核对前不展示本批新结果；旧批次不重写','services/unified_finance_parameters.py','def readback_amounts'),
+    edge('finance.unified_parameters','finance.unified_api','读取已核实飞书金额','批号、摘要、结果集和金额一致',
+        '保留旧历史口径，正式财务不切换','services/unified_finance_parameters.py','def returned_rows'),
     edge('finance.unified_channel','finance.unified_source','读取渠道收入范围','仅在有效期内按平台暂缓销售和相应退款',
         '收款和订单成本仍保留，原始订单不改','services/unified_finance_runtime.py','def live_capture'),
     edge('finance.unified_channel','finance.unified_engine','批次渠道参数核对','实收未知不能作零收款',

@@ -173,7 +173,7 @@ export const getUnifiedFinanceArchive = (batchId: string) =>
   api.get<Blob>(`/api/unified-finance/batches/${encodeURIComponent(batchId)}/archive`, { responseType: 'blob' }).then(r => r.data);
 export const getUnifiedFinanceCatalog = () => api.get<UnifiedFinanceCatalog>('/api/unified-finance/catalog').then(r => r.data);
 export const getFinanceParameters = (batchId:string) =>
-  api.get<{ rules: Record<string, number> | null; cost_switches?: Record<string,boolean>;
+  api.get<{ rules: Record<string, number> | null; master?: {url:string; version:string; rent:number; rent_start:string}; cost_switches?: Record<string,boolean>;
     fee_rows?: Array<{规则:string;设置:string;处理说明:string}>;
     coupon_windows?: Array<{start_date:string;end_date:string;estimate_rate:string;mode:string}>;
     costs?: Array<{id:string;order_id:string;month:string;rule:string;category:string;status:string;
