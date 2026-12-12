@@ -169,7 +169,7 @@ def release_recalled_line_for_production(db: Session, line: OrderDetail, order: 
     order = db.scalar(select(Order).where(Order.id == order.id).with_for_update()
                       .execution_options(populate_existing=True))
     if (order is None or not order_flags.is_activated(order)
-            or not order_flags.is_activated_text(order_flags.order_text(order), production_only=True)
+            or not order_flags.production_activation(order)
             or order_flags.is_remote(order)
             or not line_is_factory_eligible(db, line, order)):
         return False

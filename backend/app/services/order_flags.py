@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from functools import lru_cache
 from typing import Optional
 
 DEFAULT_SHIP_DAYS = 30   # 工厂默认工期(天); 备注预定发货日距今 > 此 = 太早别做 = 远期
@@ -83,8 +84,109 @@ def platform_shipping_hold(o) -> bool:
     return False
 
 
-def production_stop_requested(o) -> bool:
+# 日期只和同一备注中紧邻的开工动作绑定，不能把发货日当开工日。
+_START_ACTION = (
+    r"(?:开始|安排|可以|允许|正式|通知工厂|通知)?(?:制作|生产|做货|开工|投产|排产|制单|开料|下料|上生产|加工|施工)"
+    r"|开始做|安排做|可以做了?|再做|开做|下单给工厂|下工厂单"
+)
+_DAY = (r"(?<![\d.])(?:(?:\d{4}[年./-])?\d{1,2}[月./-]\d{1,2}[日号]?|"
+        r"(?:下个?月)?\d{1,2}[日号]|明天|后天|大后天|\d{1,3}天后)(?!\d)")
+_START_AT = re.compile(
+    rf"(?P<before>{_DAY})(?P<later>以后|之后|后)?(?P<separator>起|当天|到时|[，,:：])?(?:才|再|方可|可以|正式|给工厂|通知工厂|安排|工厂|允许|给客户){{0,4}}"
+    rf"(?:{_START_ACTION})"
+    rf"|(?:{_START_ACTION})(?:(?:时间|日期|日)(?:定于|推迟到|改为|安排在|定在|为|是|从|在|[:：])?|定于|推迟到|改为|安排在|定在|为|是|从|在|[:：])"
+    rf"(?P<after>{_DAY})(?![日号]|再?发|出货|送货|交货)"
+)
+_CONDITIONAL_START = re.compile(
+    rf"(?:等|待)(?:客户|买家|用户|我方)?(?:通知|确认|同意)(?:后|以后|之后)?(?:才|再|方可)?(?:{_START_ACTION})"
+    rf"|收到(?:客户|买家|用户|我方)?(?:通知|确认|同意)(?:后|以后|之后)(?:才|再|方可)?(?:{_START_ACTION})"
+    rf"|(?:暂不|不要|不可|不能|不允许|禁止|先不|先别|未通知|未开始|暂缓|推迟|延后|延期|延迟)(?:再|安排)?(?:{_START_ACTION})"
+    rf"|(?:下个月|下月|下周|下星期|年后|春节后|过年后|(?<!\d)月(?:底|初|中))(?:才|再)?(?:{_START_ACTION})"
+)
+
+
+def _calendar_day(raw: str, base: date) -> date:
+    if raw in ("明天", "后天", "大后天"):
+        return base + timedelta(days={"明天": 1, "后天": 2, "大后天": 3}[raw])
+    if raw.endswith("天后"):
+        return base + timedelta(days=int(raw[:-2]))
+    parts = [int(v) for v in re.findall(r"\d+", raw)]
+    if len(parts) == 3:
+        return date(*parts)
+    if len(parts) == 2:
+        month, day = parts
+        return date(base.year + ((month, day) < (base.month, base.day)), month, day)
+    month = base.month + (raw.startswith("下") or parts[0] < base.day)
+    return date(base.year + (month > 12), 1 if month > 12 else month, parts[0])
+
+
+@lru_cache(maxsize=2048)
+def _start_plan(text: str, base: date | None, today: date) -> tuple[date | None, bool]:
+    """只缓存解析结果，每次判断重新取当天。冲突、无效或仍需通知的日期不自动放行。"""
+    dates = set()
+    compact = re.sub(r"[ \t\u3000]+", "", text)
+    for match in _CONDITIONAL_START.finditer(compact):
+        if not re.search(r"(?:取消|无需|不用|不再|不需要)$", compact[:match.start()]):
+            return None, True
+    # “月底”等没有具体日期的要求，月份未过不能当成今天开工。
+    for match in re.finditer(rf"(?<!\d)(\d{{1,2}})月(底|初|中|上旬|下旬|中旬)(?:再|才)?(?:{_START_ACTION})", compact):
+        if not base or not 1 <= int(match[1]) <= 12:
+            return None, True
+        month = int(match[1])
+        # 未过该时段前不提前开工。已过去的模糊时段沿用原有的明确激活词判断。
+        last_day = {"初": 10, "上旬": 10, "中": 20, "中旬": 20}.get(match[2], 31)
+        if (base.year + (month < base.month), month, last_day) >= (today.year, today.month, today.day):
+            return None, True
+    if re.search(rf"(?:确认后|通知后|通知再)(?:才|再|方可)?(?:{_START_ACTION})", compact):
+        return None, True
+    for m in _START_AT.finditer(compact):
+        raw = m["before"] or m["after"]
+        # “延迟发货，1月20日，开始制作”中的日期属于前面的发货安排。
+        if m["separator"] in ("，", ",") and re.search(
+                r"(?:发货|出货|送货|交货)[，,：:]?(?:预约|定于|推迟到)?$", compact[:m.start()]):
+            continue
+        if not base and not re.match(r"\d{4}[年./-]", raw):
+            return None, True
+        if re.search(r"(?:取消|未确认|待确认|暂定|预计|不要|不能|不在|暂缓|暂停|暂不|等通知|待通知|等客户通知|确认后|通知后|通知再)$", compact[:m.start()]):
+            return None, True
+        try:
+            start = _calendar_day(raw, base)
+            if m["later"]:
+                start += timedelta(days=1)
+            dates.add(start)
+        except (ValueError, OverflowError):
+            return None, True
+    if dates and re.search(r"(?:等|待)(?:客户|买家)?(?:通知|确认)(?!发货|再发|后发|出货|送货)", compact):
+        return None, True
+    return (next(iter(dates)), False) if len(dates) == 1 else (None, bool(dates))
+
+
+def _production_text(o) -> str:
+    # 不跨字段拼日期和动作，例如生产备注写交期，商家备注单独授权开始制作。
+    return "\n".join(str(getattr(o, k, None) or "") for k in
+                     ("remark", "production_note", "buyer_message", "seller_memo"))
+
+
+def _dated_start(o, today=None) -> bool | None:
+    """None 沿用原规则，False 挂起，True 到达指定开工日。"""
+    base = getattr(o, "order_date", None) or getattr(o, "created_at", None)
+    if isinstance(base, datetime):
+        base = base.date()
+    today = today or date.today()
+    start, blocked = _start_plan(_production_text(o), base, today)
+    if blocked:
+        return False
+    # 如仍标有“等通知”，单独的“可以做”不足以解锁旧挂起状态。
+    if start and platform_production_hold(o) and not _activation_keyword(
+            _production_text(o), production_only=True):
+        return False
+    return today >= start if start else None
+
+
+def production_stop_requested(o, *, today=None) -> bool:
     """An explicit production stop wins over an older start note."""
+    if _dated_start(o, today) is False:
+        return True
     text = order_text(o)
     for term in (
         "暂停生产", "停止生产", "暂不制作", "暂不生产", "先不做", "先别做",
@@ -133,10 +235,21 @@ def has_shipping_delay(o) -> bool:
     return bool(shipping_month(o) or platform_shipping_hold(o) or getattr(o, "is_customer_delayed", False))
 
 
-def is_activated_text(text: Optional[str], *, production_only: bool = False) -> bool:
+def is_activated_text(text: Optional[str], *, production_only: bool = False, order_date=None, today=None) -> bool:
     """文本是否含【无否定前缀】的激活词。"""
     if not text:
         return False
+    if isinstance(order_date, datetime):
+        order_date = order_date.date()
+    start, blocked = _start_plan(text, order_date, today or date.today())
+    if blocked:
+        return False
+    if start:
+        return (today or date.today()) >= start
+    return _activation_keyword(text, production_only=production_only)
+
+
+def _activation_keyword(text, *, production_only):
     for k in ACTIVATE_KW:
         if production_only and k in ("现在发货", "可以发货", "已通知"):
             continue
@@ -148,26 +261,35 @@ def is_activated_text(text: Optional[str], *, production_only: bool = False) -> 
     return False
 
 
-def is_activated(o) -> bool:
-    """订单是否已激活 (备注含开始制作等且非否定语境) → 该推工厂。"""
-    if production_stop_requested(o):
+def is_activated(o, *, today=None) -> bool:
+    """明确的开工日期未到、等待确认或暂停制作时，不激活。"""
+    if production_stop_requested(o, today=today):
         return False
     if bool(getattr(o, "is_customer_delayed", False)):
-        return is_customer_delay_activated(o)
-    return is_activated_text(order_text(o), production_only=platform_production_hold(o))
+        return is_customer_delay_activated(o, today=today)
+    return production_activation(o, today=today, production_only=platform_production_hold(o))
 
 
-def is_customer_delay_activated(o) -> bool:
-    """客户延期单只有备注明确写“开始制作”才解除挂起。
+def production_activation(o, *, today=None, production_only=True) -> bool:
+    scheduled = _dated_start(o, today)
+    if scheduled is not None:
+        return scheduled
+    return _activation_keyword(_production_text(o), production_only=production_only)
+
+
+def is_customer_delay_activated(o, *, today=None) -> bool:
+    """客户延期单只有明确开工日已到或备注明确写“开始制作”才解除挂起。
 
     “可以制作”“预计发货日”“制作好后通风”等都不能替代客户已通知开工的
     明确信号，避免尚未要求发货的订单因日期临近被算成非常紧急。
     """
-    if production_stop_requested(o):
+    if production_stop_requested(o, today=today):
         return False
     # Month confirmation only postpones shipping, not production or factory identity.
     if shipping_month(o):
         return month_preserves_production(o)
+    if _dated_start(o, today) is True:
+        return True
     text = order_text(o)
     i = text.find("开始制作")
     while i != -1:
@@ -196,14 +318,14 @@ def waits_for_shipping_notice(o) -> bool:
     return any(k in text for k in WAIT_SHIPPING_NOTICE_KW)
 
 
-def is_remote(o) -> bool:
+def is_remote(o, *, today=None) -> bool:
     """是否远期挂起单 = (手动远期 或 备注远期词) 且【未被激活】。激活优先级最高。
     远期挂起单: 不生成/不推工厂下单图、不占工厂单号 —— 等激活后再以新号推 (用户 2026-07-08)。"""
-    if production_stop_requested(o):
+    if production_stop_requested(o, today=today):
         return True
     if month_preserves_production(o):
         return False
-    if is_activated(o):
+    if is_activated(o, today=today):
         return False
     if bool(getattr(o, "is_remote_ship", False)):
         return True
@@ -238,10 +360,10 @@ def parse_resume_date(text: Optional[str], order_date, today) -> Optional[date]:
     if not text:
         return None
     by, bm = (order_date.year, order_date.month) if order_date else (today.year, today.month)
-    m = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?\s*(?:以?后|再|左右)?\s*发", text)
+    m = re.search(r"(?<!\d)((?:\d{4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*[日号]?)\s*(?:以?后|再|左右)?\s*发", text)
     if m:
         try:
-            return date(by, int(m.group(1)), int(m.group(2)))
+            return _calendar_day(m[1], order_date or date(by, 1, 1))
         except ValueError:
             return None
     m = re.search(r"(\d{1,2})\s*[日号]\s*(?:以?后|之?后|左右|再)?\s*发", text)
@@ -266,11 +388,11 @@ def is_factory_remote(o, today=None, ship_days: int = DEFAULT_SHIP_DAYS) -> bool
     """工厂看板口径的『远期挂起』(比 is_remote 多了【日期式延期】, 如"8月1日发货"):
     未激活 且 (手动远期 / (无人工截止时)备注预定发货日距今 > 工期 / 关键词远期)。
     与 api/orders.py factory_production 的 st=='remote' 级联完全一致 (用户 2026-07-09 统一)。"""
-    if production_stop_requested(o):
+    if production_stop_requested(o, today=today):
         return True
     if month_preserves_production(o):
         return False
-    if is_activated(o):
+    if is_activated(o, today=today):
         return False
     if getattr(o, "is_remote_ship", False):
         return True
@@ -315,19 +437,19 @@ def factory_schedule(o, *, today=None, ship_days: int = DEFAULT_SHIP_DAYS) -> di
     text = order_text(o)
     resume_date = parse_resume_date(text, base, today)
 
-    if is_remote(o) and (production_stop_requested(o) or platform_production_hold(o)
+    if is_remote(o, today=today) and (production_stop_requested(o, today=today) or platform_production_hold(o)
                         or shipping_month(o) or platform_shipping_hold(o)):
         effective, days_left, urgency = None, None, "remote"
     elif shipping_month(o) or platform_shipping_hold(o):
         # Shipping-only hold: do not present an old daily deadline or stop production.
         effective, days_left, urgency = None, None, "normal"
-    elif bool(getattr(o, "is_customer_delayed", False)) and not is_customer_delay_activated(o):
+    elif bool(getattr(o, "is_customer_delayed", False)) and not is_customer_delay_activated(o, today=today):
         effective, days_left, urgency = None, None, "remote"
     elif bool(getattr(o, "is_customer_delayed", False)):
         effective = getattr(o, "customer_delay_deadline", None)
         days_left = (effective - today).days if effective else None
         urgency = urgency_by_days(days_left)
-    elif is_activated_text(text):
+    elif is_activated(o, today=today):
         effective = resume_date or (
             base + timedelta(days=ship_days) if base else None
         )

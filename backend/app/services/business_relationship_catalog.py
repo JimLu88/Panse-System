@@ -118,7 +118,7 @@ NODES = [
     node('order.qty','原购买数量','order','OrderDetail.qty','models/order.py','class OrderDetail','原始交易事实，不能被成品数量覆盖'),
     node('order.refund','子单关闭与退款','order','OrderDetail.line_status / refund_status','services/order_line_delivery_service.py'),
     node('order.notes','备注及身份版本','order','Order.buyer_message / remark / seller_memo / production_note','services/factory_production_evidence.py','def _identity'),
-    node('order.production_hold','等待明确开工','order','platform_remark_tags / production_note / is_customer_delayed','services/order_flags.py','def is_remote','明确停工优先；平台等通知不是开工许可。延期发货与暂停制作分开，已明确开工或独立确认保留生产的订单沿原口径。'),
+    node('order.production_hold','等待明确开工','order','platform_remark_tags / production_note / is_customer_delayed','services/order_flags.py','def is_remote','明确停工优先。约定开工日未到时不编号、不推图，按下单日判断跨年。发货日和开工日分开，平台等通知不能代替开工许可。'),
     node('factory.recalled_release','已核撤回子单重新开工','factory','recall_verified / recalled_message_id / production_released_at','services/order_line_delivery_service.py','def release_recalled_line_for_production','明确开工且旧消息、子单、编号与用户撤回凭证精确一致才释放旧发送字段；行锁复核，原凭证保留；普通已发和未知发送不释放。'),
     node('factory.number_history','历史已发编号不复用','factory','Order.factory_no / OrderDetail.factory_no / factory_no_at_render','services/order_line_delivery_service.py','def next_factory_no','父子单与历史已发图片的最大编号共同确定新号；已撤回的历史号继续保留。'),
     node('order.customer','客户和收货信息','order','Customer / Order.customer_address','models/customer.py'),
@@ -200,8 +200,8 @@ def edge(a, b, action, condition, check, path, anchor='', kind='data', evidence=
 
 
 EDGES = [
-    edge('order.notes','order.production_hold','判断是否允许制作','明确停工优先，平台等通知需独立开工依据','仅发货许可不能代替制作许可；否定语境不当激活','services/order_flags.py','def is_activated'),
-    edge('order.production_hold','factory.receipt','挂起期间禁止制单发送','现有逐子单资格检查仍须通过','不因旧工厂号存在就放行；明确激活后仍走原防重复发送入口','services/order_line_delivery_service.py','def line_is_factory_eligible',kind='protect'),
+    edge('order.notes','order.production_hold','判断是否允许制作','四个备注字段分别匹配开工动作和日期，日期冲突或尚待确认时挂起','到开工日再判断制作资格，发货许可不能代替制作许可','services/order_flags.py','def is_activated'),
+    edge('order.production_hold','factory.receipt','挂起期间禁止制单发送','现有逐子单资格检查仍须通过','不因旧工厂号放行，到期后仍须核对撤回凭据并防止重复发送','services/order_line_delivery_service.py','def line_is_factory_eligible',kind='protect'),
     edge('order.production_hold','factory.cards','挂起卡片显示远期单','factory_schedule判定remote','旧编号只放historical_factory_nos，不呈现当前正式号','api/orders.py','def factory_production'),
     edge('order.production_hold','sync.factory','工厂表同步等待制作状态','逐子单is_remote为真','远期单优先分组、无正式图附件；不覆盖工厂手工列','services/factory_dispatch_feishu_service.py','def build_rows'),
     edge('factory.archive','factory.recalled_release','核验原图撤回凭据','user_wait_for_production_recalled且recall_verified，消息/子单/编号完全一致','只在明确开工后释放旧发送字段；不删除原档、不猜撤回成功','services/order_line_delivery_service.py','def release_recalled_line_for_production'),
