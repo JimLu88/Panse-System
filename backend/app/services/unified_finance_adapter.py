@@ -137,6 +137,10 @@ class UnifiedFinanceFeishuAdapter:
                 client.checkpoint(client.state)
         def calculation(topology,fields):
             from app.services.unified_finance_formula_topology import topology_generation
+            # Unpartitioned workspaces may already have immutable formulas.
+            # Allocate versioned fields even while every source fits one table.
+            if not topology and isinstance(client, RollingShadowFeishu):
+                topology = {"foundation_04":["foundation_04"]}
             value=FormulaCalculation(client,physical_batch,prepared_fields=fields,
                 table_parts=topology or None,formula_generation=topology_generation(topology) if topology else None)
             ext.install_extension_inputs(value)

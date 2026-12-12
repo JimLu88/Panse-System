@@ -178,7 +178,7 @@
     "backend/app/services/taobao_order_import.py": "7cf776b06261998d25abb70743222af5f55f92a8ced71b60bbec49366a7e9a9c",
     "backend/app/services/taobao_shipping.py": "389589da2e5214720384d7703e20502223460f61c2b470b2e5b72a5495303b96",
     "backend/app/services/temporary_campaign_service.py": "170de5e167f783d377870da71a8147a5aa433f73288aea52ff6b42919cb1b3c0",
-    "backend/app/services/unified_finance_adapter.py": "17ad15d496fe6dcb7666a3b76656b90e21acca951b832259df44a4a251e53331",
+    "backend/app/services/unified_finance_adapter.py": "ca005872ede27b1564a74fdcdcefe95a66ce891effe6292b0ee524d477342586",
     "backend/app/services/unified_finance_calculation_center.py": "236578c83127796d2fd656e3212b1632c28d2e71db9e8efe30ed2d851743f5ea",
     "backend/app/services/unified_finance_cases.py": "d30f720e82c6d7f5cef54605613a6d9606f53de275e49916fa9ee15e41014128",
     "backend/app/services/unified_finance_cash_direction.py": "39c847ff02eeed3be68b8202bbea764122198093747156ac9b94a9c801782f9c",

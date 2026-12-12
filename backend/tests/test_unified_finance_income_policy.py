@@ -133,3 +133,20 @@ def test_legacy_parameter_not_invented(workspace):
     bid=workspace.seed()
     resp=workspace.client.get(f"/api/unified-finance/batches/{bid}/parameters",headers=workspace.headers())
     assert resp.json()=={"orders":[],"rules":None}
+
+def test_existing_single_table_is_never_overwritten():
+    from tests.test_unified_finance_formula_topology import Client
+    from app.services.unified_finance_formula_topology import topology_generation
+    from app.services.unified_finance_formulas import FormulaCalculation
+    from app.services.unified_finance_feishu import field
+    part={"foundation_04":["foundation_04"]}
+    c=Client(part)
+    c.state["published_batches"]=["old"]
+    original=c.add("foundation_04",field("经营收入分",20,formula_expression="10"))
+    for _ in range(2):
+        calc=FormulaCalculation(c,1,table_parts=part,formula_generation=topology_generation(part))
+        calc.prepare_fields("foundation_04")
+        calc.formula("foundation_04","经营收入分","20")
+        assert c.fields("foundation_04")["经营收入分"]==original
+        assert calc.actual_formula_name("foundation_04","经营收入分")!="经营收入分"
+    assert len(c.calls)==1 and c.calls[0][0]=="POST"
