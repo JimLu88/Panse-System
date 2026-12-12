@@ -114,6 +114,10 @@ def parse(rows, items, spec):
             value = format(Decimal(live[k]).scaleb(-4).normalize(), "f")
         if kind == DAY and k in cost.FEE_FIELDS:
             value = day(k)
+            # The archived ISO-format settings and the editable eight-digit
+            # master have different instructions for the same calendar date.
+            if row["处理说明"] == "含当天，填写八位年月日":
+                row = {**row, "处理说明": cost.FEE_FIELDS[k][2]}
         if kind == FLAG:
             value = "启用" if live[k] else "暂停"
         projected.append({**row, "设置": value})

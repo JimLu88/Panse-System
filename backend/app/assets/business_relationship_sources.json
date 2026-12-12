@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-12T16:37:51.161441+00:00",
+  "reviewed_at": "2026-12-12T16:48:21.682289+00:00",
   "sources": {
     "backend/app/api/admin.py": "c1e10c6a08f790e814db6b511d2c09fc869ae8891f9c14649bde652741dc4489",
     "backend/app/api/campaigns.py": "3c5500e5815ccb56ad2bcb99cacc99df800b8e7942cc02103b68c73c4fd7633c",
@@ -202,9 +202,9 @@
     "backend/app/services/unified_finance_inventory.py": "4c1a0e0dee8d6adec050923491766b4672e1e83d0e9337f0e2a921467ab056ec",
     "backend/app/services/unified_finance_inventory_bridge.py": "dbefb6c9474e673772cfd69169f29033b6eb2b8620955fbb75fafbfe2ebab118",
     "backend/app/services/unified_finance_monthly_bills.py": "c22c9424dd05573074a878a1b1a2a9c878414fa248ffa79618c83e0800947949",
-    "backend/app/services/unified_finance_notes.py": "7619feeee74c76fc916fa9397a1981a4285980c0f6c4bb093376df707778e7a1",
+    "backend/app/services/unified_finance_notes.py": "e9a839bbab5aa5aa532654e64d1dcf38fe23efd3fee2d003bd96d4bc3aba8e54",
     "backend/app/services/unified_finance_order_rules.py": "ea135bade6c3b1f62c93e6ca8ebb5e31ed21cb9428c81d1d10c794b0c14c1cce",
-    "backend/app/services/unified_finance_parameters.py": "3f01684832995e2ba5184c04ddc4f6b6c560c569676be63631a388083ba7fca1",
+    "backend/app/services/unified_finance_parameters.py": "b19eb98016253df51fc2620e6e700945f0a5e3d25d1bd7758e82feecd4ea5584",
     "backend/app/services/unified_finance_partition_directory.py": "79e217d2bbe775439994134a0e579f4fc2d7495ac3d7f8c6a75b93eba352277a",
     "backend/app/services/unified_finance_period_control.py": "b122590e99b341d405493e9233f91ead1fda2bfbf3c60776f717db2c8cc0da1f",
     "backend/app/services/unified_finance_pipeline.py": "692a1f4abac6d6f2ef648855b48d6028176d2676d7f81a79fe715c44da82dfb9",

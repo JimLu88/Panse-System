@@ -250,6 +250,14 @@ def _apply_one(snapshot, note, context):
         return {**outcome, "reason":"备注含金额或比例，需核实整笔用途及分配，保留原预留。"}
     categories, orders, months = _parse(text, {o["id"] for o in n.get("orders", [])},
                                         master["aliases"] if master is not None else None)
+    # Remove only an identified order reference and complete accounting months.
+    # An unlabelled number may be a partial amount or an unknown order.
+    remainder = text
+    for oid in orders:
+        remainder = re.sub(r"(?<![A-Za-z0-9])" + re.escape(oid) + r"(?![A-Za-z0-9])", "", remainder)
+    remainder = re.sub(r"(?<!\d)20\d{2}(?:-(?:0[1-9]|1[0-2])|年\s*(?:1[0-2]|[1-9])月)(?!\d)", "", remainder)
+    if re.search(r"\d", remainder):
+        return {**outcome, "reason": "备注有未对应的数字，先核实金额或订单，保留原预留。"}
     if len(categories) != 1:
         return {**outcome, "reason": "备注包含多个费用类别，需要明确各自金额。" if categories else outcome["reason"],
                 "action": "在同一列写清单一用途；多用途写明各项金额和订单，系统会保留未核部分。"}

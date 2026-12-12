@@ -66,7 +66,8 @@ def test_missing_active_formula_never_reveals_obsolete_one():
         ct.current_columns(SimpleNamespace(actual_formula_name=lambda k,c:c+'__g3'),"coverage_parts",{"最终扣费":{"type":20}})
 
 
-@pytest.mark.parametrize("word",["已 退广告费","广告费？","营销推广￥３","软件订阅三百元","广告费５０％","疑\u200b似广告费","营销推广 1/3"])
+@pytest.mark.parametrize("word",["已 退广告费","广告费？","营销推广￥３","软件订阅三百元","广告费５０％","疑\u200b似广告费","营销推广 1/3",
+    "广告费30.50", "软件订阅 ３０", "广告费2026-14", "123456789物流费 50", "广告费 3,000", "运费 123456789 123456788"])
 def test_obfuscated_notes(word):
     raw=snapshot()
     cash=raw['normalized']['cash_events'][0]
