@@ -327,6 +327,7 @@ class _OrderRow:
     # 状态可信度 (2026-07-11): 内容级判定命中的"已卖出宝贝"式文件, 状态是逐商品行值(非订单级真值)
     # → False, 不许改已存在订单的状态; 其余(订单报表/真·销售明细)保持 True。
     status_trusted: bool = True
+    status_from_lines: bool = False  # 合并工作簿可能有主单金额，但只有明细有状态
     # 财务列 (订单报表/销售明细自带, 现金流"待确认收货/未发货/平台费"全靠它们)
     buyer_payable: Any = None        # 买家应付货款
     paid_real: Any = None            # 买家实付金额 (买家真实支付 = 我方应收)
@@ -601,6 +602,7 @@ def _parse_qianniu_multi(raw: bytes, rep: TaobaoImportReport) -> dict[str, _Orde
                     carrier=r.get("carrier"), tracking_no=r.get("tracking"),
                     paid_amount=r.get("buyer_due") or g3(row, "买家应付货款"),
                     status_text=r.get("status") or g3(row, "订单状态"),
+                    status_from_lines=not _clean(r.get("status")),
                     buyer_payable=r.get("payable") or g3(row, "买家应付货款"),
                     paid_real=r.get("paid_real") or g3(row, "买家实付金额"),
                     shop_received=r.get("shop_received"),
@@ -683,7 +685,7 @@ def _parse_sales_detail(filename: str, raw: bytes, rep: TaobaoImportReport) -> d
         if _no_cnt and _no_cnt.most_common(1)[0][1] >= 2:
             _fin_src = "line"
             # 状态也不可信: 该类文件「订单状态」是逐商品行的(退款件行=交易关闭), 不是订单级真值 ——
-            # 真·销售明细(子订单编号表头)的状态列是订单级值随行重复, 仍可信(7/9 语义不变)。
+            # 有子单编号的销售明细也可能状态不同，需汇总真实商品行后再判断。
             _status_trusted = False
             rep.warnings.append(
                 f"检测到同文件订单号重复(最多{_no_cnt.most_common(1)[0][1]}行/单)→ 一单多行的行级导出, "
@@ -705,7 +707,7 @@ def _parse_sales_detail(filename: str, raw: bytes, rep: TaobaoImportReport) -> d
         if o is None:
             o = _OrderRow(
                 order_no=no, order_no_bad=_is_sci(main), fin_source=_fin_src,
-                status_trusted=_status_trusted,
+                status_trusted=_status_trusted, status_from_lines=(_fin_src == "line"),
                 order_date=gv(row, "订单创建时间", "订单付款时间", "下单时间"),
                 customer_name=gv(row, "收货人姓名", "买家昵称"),
                 customer_phone=gv(row, "联系手机", "联系电话", "手机"),
@@ -863,6 +865,72 @@ def _persist_order_lines(
 
 
 # ── 聚合订单行 → Order 入库 ───────────────────────────────────────────────────
+def _status_goods(order_no: str, goods: list[dict]) -> list[dict]:
+    """有独立子单时，主单号占位行不提供额外的成交证据。"""
+    if not any(line.get("sub_order_no") != order_no for line in goods):
+        return goods
+    # 与 _persist_order_lines 的占位行判定一致，不能仅因两件商品同价就排除一件。
+    return [line for line in goods if line.get("sub_order_no") != order_no
+            or any(_clean(line.get(k)) for k in ("sku_code", "sku", "sku_id"))]
+
+
+def _detail_status(goods: list[dict]) -> tuple[str, bool]:
+    """仅明细有状态时，先排除退完的商品，再取仍需履约的最早阶段。"""
+    from app.services.order_line_delivery_service import is_full_refund
+
+    active = set()
+    closed = set()
+    all_refunded = True
+    for line in goods:
+        state, known = _resolve_status(line.get("status_text"))
+        if not known:
+            return state, False
+        full = is_full_refund(line.get("amount"), line.get("refund"), line.get("refund_status"))
+        all_refunded &= full
+        if state in ("cancelled", "aftersales"):
+            closed.add(state)
+        elif full:
+            closed.add("aftersales")
+        else:
+            active.add(state)
+    for stage in ("pending_payment", "paid", "shipped", "signed"):
+        if stage in active:
+            return stage, True
+
+    # 旧导出可能把“交易关闭”重复写在所有商品上。仅用商品实付/实收佐证
+    # 剩余成交，不用应付或 99% 近似，不把未结算的在制商品当成已签收。
+    paid = sum(line.get("paid_real") or 0 for line in goods)
+    refunded = sum(line.get("refund") or 0 for line in goods)
+    received = sum(line.get("shop_received") or 0 for line in goods)
+    no_balance = all_refunded or (paid > 0 and refunded >= paid)
+    if not no_balance and (received > 0 or 0 < refunded < paid):
+        return ("signed" if received > 0 else "paid"), True
+    return ("aftersales" if "aftersales" in closed else "cancelled"), True
+
+
+def _detail_can_update_status(existing: Order, status: str, goods: list[dict],
+                              known_children: set) -> bool:
+    """缺行、旧明细不能推翻已知整单结论。整单报表仍可正常更新。"""
+    keys = {line.get("sub_order_no") for line in goods}
+    if not goods or not (known_children - {None, "", existing.order_no}).issubset(keys):
+        return False
+    if existing.status == "cancelled" and existing.paid_amount == 0:
+        return False
+    if status not in ("cancelled", "aftersales"):
+        return True
+    # 主表先到时可能还没有子单。部分关闭行须先证明覆盖了整单金额。
+    gross = existing.buyer_payable_amount or existing.paid_amount
+    if not gross or gross <= 0:
+        return existing.status not in ("paid", "production", "shipped", "signed")
+    if len(keys) != len(goods) or any(line.get("amount") is None for line in goods):
+        return False
+    if sum(line["amount"] for line in goods) != gross:
+        return False
+    # 仅有一笔差价退款也不能撤销已经完成的整单。
+    refunded = sum(line.get("refund") or 0 for line in goods)
+    return not (0 < refunded < gross)
+
+
 def _commit_orders(db: Session, orders: dict[str, _OrderRow], platform: str,
                    rep: TaobaoImportReport) -> None:
     resolver = taobao_listing_service.build_resolver(db)  # 对应表: skuId/编码 → SKU编码/产品编码/店铺
@@ -1022,25 +1090,12 @@ def _commit_orders(db: Session, orders: dict[str, _OrderRow], platform: str,
             if (paid and paid > 0) or (received and received > 0) or (payable and payable > 0):
                 status = "signed"
                 _recognized = True
-        # 多宝贝订单纠偏 (用户实测 2026-06-26, 订单 5115237121779012546): 一单多商品时整单状态在
-        # _parse 阶段只取了该主订单号【首个子订单行】的「订单状态」(后续行只进 lines)。若首行恰是被
-        # 退款/关闭的子单 → 整单被误标 cancelled/aftersales, 连带把另一件【真实成交】产品一起漏出销售口径。
-        # 有真实收款证据 (店铺实收>0, 或 已付款单的部分退款) 且非全额退款 → 不该被整单当取消漏出销售口径。
-        # ⚠ 仅限多商品单 (len(lines)>1): 单商品关闭单不动 (实测那批多为拍下未付款·实收0, 本就该被排除)。
-        # ── 2026-07-09 修盲区(实测 13263: 床头柜退款、餐桌还在工厂做): 原来一律纠成 signed(已签收),
-        # 漏了"退一件、剩下那件还在做/未发货"这第三种(它是【进行中 paid】, 不是签收)。已卖出宝贝导出把
-        # 退款件的"交易关闭"当整单状态 → 若一律判 signed, 就跟订单报表给的 paid 天天打架(paid↔signed 横跳)。
-        # 用【店铺实收 打款商家金额】区分留下那件: 实收>0 = 淘宝已放款 = 真成交结算 → signed(如 5115:
-        # 留下餐桌交易成功·实收883.30); 实收=0 = 还没结算(还在做/未发货)→ 进行中 paid(如 13263 餐桌·实收0)。
-        if status in ("cancelled", "aftersales") and len(lines) > 1:
-            _paid_g = paid or Decimal("0")
-            _refund_g = refund or Decimal("0")
-            _recv_g = received or Decimal("0")
-            _is_full_refund = _paid_g > 0 and _refund_g >= _paid_g * Decimal("0.99")
-            _has_real_money = _recv_g > 0 or (_refund_g > 0 and _paid_g > 0)
-            if _has_real_money and not _is_full_refund:
-                status = "signed" if _recv_g > 0 else "paid"   # 实收>0 已结算→签收; 实收0 还在做→进行中
-                _recognized = True
+        # 主报表有明确状态时不做子单推断。仅明细有状态时，服务行不代表商品。
+        status_goods = _status_goods(no, _non_service) if o.status_from_lines else []
+        if len(status_goods) > 1 and any(_clean(x.get("status_text")) for x in status_goods):
+            status, _recognized = _detail_status(status_goods)
+        elif len(status_goods) == 1 and len(lines) > 1 and _clean(status_goods[0].get("status_text")):
+            status, _recognized = _resolve_status(status_goods[0]["status_text"])
         # 状态无法识别 且 无收款凭据 → 拦截不入库, 报异常待人工 (用户拍板 2026-06-18:
         # 不再默默塞成"待付款"被全系统漏算; 补好状态映射后重导即可入库)。
         if not _recognized:
@@ -1098,12 +1153,12 @@ def _commit_orders(db: Session, orders: dict[str, _OrderRow], platform: str,
             if no in _locked_orders:
                 pass
             else:
-                # 状态: 仅当文件真带「订单状态」列(status_text 非空)才改。缺状态列的稀疏文件(发货报表/部分
-                # 明细)其 status 是兜底默认的 signed(见上文无状态列默认段)—— 不许覆盖已有状态, 否则每天把
-                # paid 盖成 signed。销售明细本身带订单级「订单状态」列, 属合法更新(与金额不同: 金额按行求和会
-                # 因明细不完整而低估, 故金额仍要求权威源; 状态是订单级单值, 明细里也准)。
-                # status_trusted=False("已卖出宝贝"式逐商品行状态)不许改已存在订单的状态 (2026-07-11)
-                if str(o.status_text or "").strip() and getattr(o, "status_trusted", True):
+                # 缺状态列的默认值、无身份的重复行、残缺子单不覆盖已有主单。
+                status_present = (all(_clean(x.get("status_text")) for x in status_goods)
+                                  if o.status_from_lines else bool(_clean(o.status_text)))
+                if (status_present and o.status_trusted
+                        and (not o.status_from_lines or _detail_can_update_status(
+                            existing, status, status_goods, existing_line_keys))):
                     if _trace("status", "订单状态", existing.status, status):
                         rep.status_changed += 1
                     existing.status = status

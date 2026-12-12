@@ -319,7 +319,7 @@ EDGES = [
     edge('price.current','campaign.files','填价格与优惠','同价版本/精确窗口','普通报名价=日常价；容差不逐轮累计','services/campaign_workflow_service.py',evidence='review'),
     edge('campaign.window','campaign.files','绑定模板与窗口','当次官方身份','不复用旧已填数据','services/campaign_workflow_service.py',evidence='review'),
     edge('campaign.files','campaign.receipt','固定程序提交并取终态','一次claim且非成功/未知','上传成功不是报名成功','services/campaign_workflow_service.py',evidence='review'),
-    edge('order.file','order.parent','导入母单字段','原始导入档案','缺列不清空现有事实','services/taobao_order_import.py'),
+    edge('order.file','order.parent','导入母单字段','原始导入档案','缺列不清空现有事实；主表状态优先，明细按有效商品汇总，部分退款不作整单取消，汇总占位行不恢复成交','services/taobao_order_import.py'),
     edge('order.child','order.linked_topup','显式核对主单与费用单','唯一子单、SKU、数量、金额、客户和备注指纹匹配已有账务关联','仅一张实物；退款、远期、未知发送及重复占用不能放行','services/factory_linked_topup_service.py','def confirm'),
     edge('order.linked_topup','factory.receipt','豁免主单补差备注过滤','明确有效绑定且其余推单条件满足','补差单始终不独立生产，绑定失效保持待核对','services/order_sheet_archive_service.py','def _is_parts_topup'),
     edge('order.linked_topup','factory.sheet','应用本单定制尺寸','精确主单及子单身份有效','标准图仅结构材质参考；失效不回退标准尺寸，原SKU及财务不改','services/factory_linked_topup_service.py','def apply_to_sheet'),
