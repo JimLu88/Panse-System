@@ -92,6 +92,7 @@ export interface FinanceResults {
   dataset?: string;
   overall_incomplete?: boolean;
   known_subtotals?: Record<string, unknown>;
+  missing_months?: string[];
   financial_status?: string;
   available_years?: number[];
   report_year?: number;
@@ -144,7 +145,8 @@ export interface FinanceDrilldown {
   selected_year: number; from_month: string; to_month: string; months: string[];
   expected_cents: number | null; detail_total_cents: number | null; known_subtotal_cents: number;
   difference_cents: number | null; matched: boolean; unknown_amount_count: number;
-  missing_datasets: string[]; missing_summary_months: string[]; missing_source_evidence_count: number;
+  missing_datasets: string[]; missing_summary_months: string[];
+  missing_months?: string[]; missing_source_evidence_count: number;
   rows: FinanceDrilldownRow[]; total: number; offset: number; limit: number; note: string;
 }
 

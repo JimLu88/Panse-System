@@ -198,6 +198,9 @@ MONTH = {**SUMMARY,"订单成本分":"order_cost_cents","期间费用分":"perio
 def month_ranges(months):
     """Return only contiguous intervals. Unavailable months never imply zero."""
     by_month = {row['month']:row for row in months}
+    for label in by_month:
+        if not isinstance(label,str) or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])",label):
+            raise ValueError('财务月份格式不正确')
     if len(by_month)!=len(months):
         raise ValueError('重复财务月份')
     for start in sorted(by_month):
@@ -218,6 +221,8 @@ def readback_amounts(observed, result, prefix):
         values = observed[table]
         if len(values)!=len(rows) or len({r["id"] for r in rows})!=len(rows):
             raise ValueError("飞书结果行数或编号不符")
+        if target=="months" and set(observed["calculation_03"])!=set(values):
+            raise ValueError("经营状况与月报的月份集合不一致")
         packed[target] = {}
         for row in rows:
             identity = str(prefix)+":"+row["id"]
@@ -227,11 +232,15 @@ def readback_amounts(observed, result, prefix):
                 v = actual[label]
                 if (v is not None and type(v) is not int) or v != row.get(key):
                     raise ValueError("飞书金额与复算不符")
-                if target=="months" and observed["calculation_03"][identity][label]!=v:
-                    raise ValueError("飞书经营状况与月报不符")
+                if target=="months":
+                    other=observed["calculation_03"][identity][label]
+                    if type(other) is not type(v) or other!=v:
+                        raise ValueError("飞书经营状况与月报不符")
                 saved[key] = v
             packed[target][row["id"]] = saved
     if "coupon_clearing" in datasets:
+        if "calculation_15" not in observed or (datasets["coupon_clearing"] and "calculation_14" not in observed):
+            raise ValueError("新批次缺少区间或消费券回传")
         values = observed.get("calculation_14",{})
         coupons = {}
         for item in datasets["coupon_clearing"]:
@@ -249,13 +258,13 @@ def readback_amounts(observed, result, prefix):
         for first,last,group in month_ranges(rows):
             key = first + "~" + last
             rec = observed["calculation_15"][str(prefix)+":"+key]
-            if rec["覆盖月数"] != len(group):
+            if type(rec["覆盖月数"]) is not int or rec["覆盖月数"] != len(group):
                 raise ValueError("区间月数不符")
             ranges[key] = {}
             for label,column in MONTH.items():
                 values = [m.get(column) for m in group]
                 total = sum(values) if all(type(v) is int for v in values) else None
-                if rec[label] != total:
+                if type(rec[label]) is not type(total) or rec[label] != total:
                     raise ValueError("区间合计不符")
                 ranges[key][column] = rec[label]
         if len(ranges)!=len(observed["calculation_15"]):

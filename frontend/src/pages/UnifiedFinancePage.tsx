@@ -273,6 +273,7 @@ function AmountDetails({ selection, onClose }: { selection: FinanceDrilldownScop
           ]} />
           <Text type="secondary">共 {result.total} 条；合计覆盖整个所选范围，不随翻页变化。待核金额 {result.unknown_amount_count} 条，计算输入未存档 {result.missing_source_evidence_count} 条。</Text>
           {!!result.missing_datasets.length && <Alert type="warning" message={`本批缺少：${result.missing_datasets.map(key => ({ months: '月度汇总', historical_months: '历史月度汇总', orders: '订单收入', refunds: '退款', components: '费用组成' }[key] || key)).join('、')}。`} />}
+          {!!result.missing_months?.length && <Alert type="warning" message={'仅核对已列月份，缺少 ' + result.missing_months.join('、')} />}
           {!!result.missing_summary_months?.length && <Alert type="warning" message={`${result.missing_summary_months.join('、')} 有逐笔来源，却缺少对应月汇总；这些明细已保留，不能认定完整合计相等。`} />}
         </>}
         <Table<FinanceDrilldownRow> rowKey="id" size="small" columns={columns} dataSource={result?.rows || []} loading={query.isFetching}
@@ -310,12 +311,26 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
     { title: '怎样计算', dataIndex: 'treatment' },
     { title: '本批流水笔数', render: (_, row) => display(row.record_count ?? 0), width: 120 },
     { title: '规则版本', dataIndex: 'version', width: 230 },
+  ] : table.table_key === 'calculation_15' ? [
+    { title: '起始月', dataIndex: 'from_month', width: 110 },
+    { title: '结束月', dataIndex: 'to_month', width: 110 },
+    { title: '月数', dataIndex: 'month_count', width: 70 },
+    ...[['净销售额','revenue_cents'],['总成本','cost_cents'],['净利润','profit_cents'],['其中房租','rent_cents']].map(([title,key]) =>
+      ({ title, width: 140, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
+  ] : table.table_key === 'calculation_14' ? [
+    { title: '业务日', dataIndex: 'business_date', width: 112 },
+    { title: '入账日', dataIndex: 'date', width: 112 },
+    { title: '订单号', width: 200, render: (_,row) => row.order_id ? display(row.order_id) : '待归单' },
+    { title: '清算类型', dataIndex: 'category', width: 150 },
+    { title: '本项金额', width: 140, align: 'right', render: (_,row) => {
+      const field = new Map([['订单代垫','coupon_clearing_cents'],['平台返款待归单','platform_credit_cents'],['商家实扣','merchant_cents']]).get(String(row.category));
+      return field ? formatFinanceCents(row[field]) : '待核';
+    } },
+    { title: '流水或结算编号', dataIndex: 'id', width: 260 },
   ] : table.table_key === 'calculation_10' ? [
     { title: '月份', dataIndex: 'month', width: 110 },
     { title: '分类', width: 120, render: (_, row) => CATEGORY_LABELS[String(row.category)] || display(row.category) },
-    ...[['原预估','estimate_cents'],['替换预估','replaced_estimate_cents'],['实际费用','actual_cents'],['应扣费用','cost_cents'],['待核销款项','pending_cents']].map(([title,key]) =>
-      ({ title, width: 135, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
-    { title: '计算方式', dataIndex: 'formula', width: 330 },
+    { title: '最终扣费', width: 140, align: 'right', render: (_,row) => formatFinanceCents(row.cost_cents) },
   ] : table.table_key.startsWith('coverage_') ? [
     { title: '费用月份', dataIndex: 'month', width: 110 },
     { title: '订单', dataIndex: 'order_id', width: 210 },
@@ -633,6 +648,9 @@ export default function UnifiedFinancePage() {
       <Button onClick={() => changeMonthFilter('', '')}>全年</Button></Space>
     <Text type="secondary">按所选批次查看年度数据；查看历史批次时保留当时的结果。</Text>
     {monthRangeInvalid ? <Alert type="warning" message="起始月份不能晚于结束月份。" /> : months.isError ? <Alert type="error" message={resultError(months.error)} /> : <>
+      {!!months.data?.missing_months?.length && <Alert type="warning" showIcon
+        message="所选期间有月份未收录，以下合计只含已列月份。"
+        description={'未收录月份 ' + months.data.missing_months.join('、')} />}
       {months.data?.overall_incomplete && <Alert type="warning" showIcon
         message="本批资料尚未齐全，完整汇总仍待核实。"
         description={months.data.message || '下方仅显示已采集范围。待核金额没有按 0 计算，也不能据此认定完整利润。'} />}
@@ -702,14 +720,14 @@ export default function UnifiedFinancePage() {
         <Text>分类规则统一控制计算。每笔支出显示费用、核销、预留或资金往来的去向；待核金额单独列出。</Text>
         <Tabs activeKey={classificationView} onChange={setClassificationView} items={[
         { key: 'coverage', label: '分类费用覆盖', children: <Space direction="vertical" className="uf-full-width">
-          <Text>每类费用独立一张表：原预估 − 已替换预估 + 实际费用 = 最终扣费。付款核销在单独的付款表查看。</Text>
+          <Text>每类费用单独列账。付款核销请查看付款表。</Text>
           <Select aria-label="选择费用分类表" value={coverageTable} onChange={setCoverageTable} style={{ width: 260 }}
             options={(catalog.data?.support_tables || []).filter(t => t.table_key.startsWith('coverage_')).map(t => ({ value: t.table_key, label: t.name }))} />
           <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'coverage'} table={catalog.data?.support_tables.find(t => t.table_key === coverageTable)} />
         </Space> },
         { key:'monthly', label:'每月分类费用', children:<Space direction="vertical" className="uf-full-width" size="middle">
         <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'monthly'} table={catalog.data?.support_tables.find(t => t.table_key === 'calculation_10')} />
-        <Text>应扣费用＝原预估－已替换预估＋实际费用。待核销款项单列，不能再加一遍成本。</Text>
+        <Text>展开明细可查看计算依据。待核销款项单列，不重复计入成本。</Text>
         <Collapse items={[{key: 'formulas', label: '查看统一计算规则', children:
           <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'monthly'} table={catalog.data?.support_tables.find(t => t.table_key === 'control_07')} />
         }]} />

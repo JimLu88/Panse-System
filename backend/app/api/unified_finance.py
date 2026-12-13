@@ -117,13 +117,21 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
     if not batch:
         raise HTTPException(404,'没有这个核算批次')
     spec,dataset=dataset_for(table_key)
+    if table_key == "calculation_15":
+        return _period_results(db, batch, year, from_month, to_month, offset, limit, category, review_only)
     actuals = _checked_amounts(db, batch, dataset)
+    if dataset == "coupon_clearing" and dataset in batch.source_manifest.get("counts", {}) and actuals is None:
+        raise HTTPException(409, '本批消费券尚未从飞书回传。')
     if dataset=='exception_cases':
         from app.services.unified_finance_cases import list_cases
         cases=list_cases(db,batch_id)
         values=[{**row,'date':row.get('last_checked_at','')[:10],
                  'description':row['source_id'],'category':row['status'],
                  'treatment':row['resolution']+'；'+row['action']} for row in cases]
+        values = [row for row in values
+                  if _matches_month(row, from_month, to_month)
+                  and (category is None or row['category'] == category)
+                  and (not review_only or row['state'] != 'resolved')]
         return {'batch_id':batch_id,'table_key':table_key,'dataset':dataset,
             'status':'reviewed' if cases else 'awaiting_verification','cutoff':batch.cutoff,
             'rows':values[offset:offset+limit],'total':len(values),'offset':offset,'limit':limit,
@@ -139,23 +147,31 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
         batch.source_manifest.get('counts',{}) else dataset)
     records=db.scalars(select(UnifiedFinanceRow).where(UnifiedFinanceRow.batch_id==batch_id,
         UnifiedFinanceRow.table_key==query_dataset).order_by(UnifiedFinanceRow.id)).all() if dataset else []
+    if dataset:
+        _check_archive_rows(batch, query_dataset, records)
     available_years=sorted({int(str(r.payload.get('month'))[:4]) for r in records
         if str(r.payload.get('month') or '')[:4].isdigit()}) if monthly else []
-    from app.services.unified_finance_parameters import returned_rows
-    if actuals is not None and set(actuals)!={record.payload['id'] for record in records}:
+    if actuals is not None and (not isinstance(actuals,dict) or set(actuals)!={record.row_id for record in records}):
         raise HTTPException(409,'本批飞书结果不完整')
     selected=[]
     for record in records:
         row=dict(record.payload)
         if actuals is not None:
-            remote = actuals[row["id"]]
-            if any(row.get(k)!=v for k,v in remote.items()):
+            remote = actuals[record.row_id]
+            if 'coupon_clearing' in batch.source_manifest.get('counts',{}):
+                from app.services.unified_finance_parameters import MONTH, SUMMARY
+                required_columns = (set(MONTH.values()) if monthly else set(SUMMARY.values()) if dataset=='orders'
+                                    else {'merchant_cents','coupon_clearing_cents','platform_credit_cents'})
+                if not isinstance(remote,dict) or set(remote)!=required_columns:
+                    raise HTTPException(409,'本批飞书回传金额列不完整')
+            if not isinstance(remote,dict) or not remote or any(
+                    k not in row or type(row[k]) is not type(v) or row[k]!=v for k,v in remote.items()):
                 raise HTTPException(409,'飞书与本批归档金额不一致')
             row.update(remote)
         month=str(row.get('month') or row.get('date') or '')[:7]
         if monthly and not month.startswith(str(selected_year)+'-'):
             continue
-        if from_month and month and month<from_month or to_month and month and month>to_month:
+        if not _matches_month(row, from_month, to_month):
             continue
         if category is not None and row.get('category') != category:
             continue
@@ -167,17 +183,25 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
         row['id']=record.row_id
         selected.append(row)
     totals={}
+    absent_months=[]
     if monthly:
+        absent_months=_absent_months(selected_year,from_month,to_month,{r["month"] for r in selected})
         keys={k for row in selected for k in row if k.endswith('_cents')}
         for key in keys:
             values=[r.get(key) for r in selected]
             totals[key]=sum(values) if all(type(v) is int for v in values) else None
         if selected and actuals is not None and not category and not review_only:
-            periods = returned_rows(db,batch,'ranges')
+            periods = _checked_amounts(db,batch,'ranges')
+            if periods is None and 'coupon_clearing' in batch.source_manifest.get('counts',{}):
+                raise HTTPException(409,'本批区间合计尚未从飞书回传。')
             if periods is not None:
+                if not isinstance(periods,dict):
+                    raise HTTPException(409,'本批区间格式不正确。')
                 names = sorted(row["month"] for row in selected)
                 remote = periods.get(names[0]+"~"+names[-1])
-                if remote is None or any(totals.get(k)!=v for k,v in remote.items()):
+                from app.services.unified_finance_parameters import MONTH
+                if (not isinstance(remote,dict) or set(remote)!=set(MONTH.values())
+                        or any(type(totals.get(k)) is not type(v) or totals.get(k)!=v for k,v in remote.items())):
                     raise HTTPException(409,'飞书区间合计缺失或不一致')
                 totals.update(remote)
     notes=store.latest_notes(db,dataset or table_key)
@@ -208,12 +232,69 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
         'overall_incomplete':not batch.source_manifest.get('complete',False),'known_subtotals':known_subtotals,
         'financial_status':source_status.get('financial_status'),'message':source_status.get('message'),
         'available_years':available_years,'report_year':report_year,'selected_year':selected_year,
+        'missing_months':absent_months,
         'overview_totals':batch.source_manifest.get('totals',{})}
 
 
 DRILLDOWN_METRICS = {'gross_cents':'订单实付', 'refund_cents':'退款', 'revenue_cents':'收入',
     'order_cost_cents':'订单成本', 'period_cost_cents':'期间费用', 'rent_cents':'房租', 'fixed_cost_cents':'固定费用',
     'cost_cents':'成本合计', 'profit_cents':'净利润'}
+
+
+def _matches_month(row, first, last):
+    if not (first or last):
+        return True
+    month=str(row.get('month') or row.get('date') or '')[:7]
+    try:
+        date.fromisoformat(month+'-01')
+    except ValueError:
+        return False
+    return (not first or first<=month) and (not last or month<=last)
+
+
+def _absent_months(year, first, last, present):
+    return [m for n in range(1,13) if (m:=f'{year:04d}-{n:02d}') not in present
+            and (not first or first<=m) and (not last or m<=last)]
+
+
+def _period_results(db, batch, year, first, last, offset, limit, category, review_only):
+    """Show individual sealed Feishu intervals. Overlapping intervals cannot be summed."""
+    from app.services.unified_finance_parameters import month_ranges, MONTH
+    if (category is not None or review_only or (first and last and first[:4]!=last[:4])
+            or any(year is not None and m and int(m[:4])!=year for m in (first,last))):
+        raise HTTPException(422,'请选择同一年度的起止月份，区间表不按费用分类筛选。')
+    _checked_amounts(db,batch)
+    periods=_checked_amounts(db,batch,'ranges')
+    if periods is None:
+        raise HTTPException(409,'此批次没有飞书区间回传，请使用月报查看已有月份。')
+    key='historical_months' if 'historical_months' in batch.source_manifest['row_sets'] else 'months'
+    months=_sealed_finance_rows(db,batch,key)
+    if months is None or not isinstance(periods,dict):
+        raise HTTPException(409,'区间来源缺失，请重新核对。')
+    rows=[]
+    try:
+        for start, end, group in month_ranges(months):
+            identity=start+'~'+end
+            reported=periods[identity]
+            if not isinstance(reported,dict) or set(reported)!=set(MONTH.values()):
+                raise ValueError('columns')
+            for column,value in reported.items():
+                cells=[r[column] for r in group]
+                expected=sum(cells) if all(type(c) is int for c in cells) else None
+                if type(value) is not type(expected) or value!=expected:
+                    raise ValueError('amount')
+            rows.append(dict(id=identity,from_month=start,to_month=end,month_count=len(group),**reported))
+        if len(rows)!=len(periods):
+            raise ValueError('extra interval')
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(409,'飞书区间与本批月报不一致，已拦截显示。') from exc
+    selected=[r for r in rows if (year is None or int(r['from_month'][:4])==year)
+              and (not first or r['from_month']==first) and (not last or r['to_month']==last)]
+    return dict(batch_id=batch.id,table_key='calculation_15',dataset='ranges',status=batch.status,
+                cutoff=batch.cutoff,rows=selected[offset:offset+limit],total=len(selected),
+                offset=offset,limit=limit,totals={},verification=batch.verification,mode='shadow',
+                overall_incomplete=not batch.source_manifest.get('complete',False),production_unchanged=True,
+                message='每行是独立区间，月份可能重叠，不能把各行相加。')
 
 
 def _sealed_finance_rows(db, batch, dataset):
@@ -224,7 +305,17 @@ def _sealed_finance_rows(db, batch, dataset):
     records=db.execute(select(UnifiedFinanceRow.row_id,UnifiedFinanceRow.content_hash,UnifiedFinanceRow.payload)
         .where(UnifiedFinanceRow.batch_id==batch.id,
         UnifiedFinanceRow.table_key==dataset).order_by(UnifiedFinanceRow.row_id)).all()
-    pairs=[];rows=[]
+    _check_archive_rows(batch,dataset,records)
+    return [{**record.payload,'id':record.row_id} for record in records]
+
+
+def _check_archive_rows(batch,dataset,records):
+    manifest=batch.source_manifest
+    if batch.result_hash!=store.digest(manifest.get("row_sets",{})):
+        raise HTTPException(409,'本批存档索引已变，请重新核对。')
+    if dataset not in manifest.get('row_sets',{}) and not records and dataset not in manifest.get('counts',{}):
+        return
+    pairs=[]
     for record in records:
         # Encode one row at a time with the C encoder, preserving the document
         # hash's exact format. Temporary encoding covers only this stored row;
@@ -234,11 +325,9 @@ def _sealed_finance_rows(db, batch, dataset):
         if row_digest!=record.content_hash:
             raise HTTPException(409,'本批来源记录校验不一致，请重新核查，不能用变更后的内容解释原金额。')
         pairs.append((record.row_id,record.content_hash))
-        rows.append({**record.payload,'id':record.row_id})
     if (len(records)!=manifest.get('counts',{}).get(dataset)
             or store.digest(sorted(pairs))!=manifest['row_sets'][dataset]):
         raise HTTPException(409,'本批来源记录不完整，不能用剩余记录替代完整明细。')
-    return rows
 
 
 @router.get('/batches/{batch_id}/parameters')
@@ -386,6 +475,7 @@ def financial_drilldown(batch_id:int,
     matched=difference==0 if difference is not None else False
     return {'batch_id':batch.id,'cutoff':batch.cutoff,'metric':metric,'scope':scope,'label':DRILLDOWN_METRICS[metric],
         'selected_year':selected_year,'from_month':first,'to_month':last,'months':sorted(month_set),
+        'missing_months':_absent_months(selected_year,first,last,month_set),
         'expected_cents':expected,'detail_total_cents':detail_total,'known_subtotal_cents':known,
         'difference_cents':difference,'matched':matched,'unknown_amount_count':unknown,
         'missing_datasets':missing,'missing_summary_months':sorted(missing_summary_months),
