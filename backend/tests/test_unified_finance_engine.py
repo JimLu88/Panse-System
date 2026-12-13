@@ -574,6 +574,13 @@ def test_net_receivable_plus_known_cash_minus_payables_is_distinct_from_profit()
     assert result["totals"]["remaining_cash_cents"] == 5000 + 8000 - 10000 == 3000
 
 
+def test_invalid_coupon_line_blocks_instead_of_crashing():
+    bad = dict(receipt(), coupon_lines=[None])
+    result = calculate(snapshot(orders=[order()], receivables=[bad]))
+    assert any(e["code"] == "invalid_coupon_detail" for e in result["datasets"]["exceptions"])
+    assert not result["can_publish"]
+
+
 def test_malformed_receivable_identity_cannot_crash_other_valid_rows():
     result = calculate(snapshot(orders=[order()], receivables=[receipt(), receipt("bad", order_id=["o1"])]))
     assert "invalid_receivable_identity" in codes(result)

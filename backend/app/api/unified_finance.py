@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.services.unified_finance_database import get_shadow_db as get_db
 from app.dependencies import require_role
@@ -28,18 +28,39 @@ def batch_summary(row):
         'formula_version':row.formula_version,'verified_at':row.verified_at,'verification':row.verification}
 
 
+def _checked_amounts(db, batch, dataset="months"):
+    """Also guard old draft links after the workspace adopted Feishu readback."""
+    from app.services.unified_finance_parameters import returned_rows
+    required = batch.source_manifest.get("requires_feishu_amounts")
+    if not required and not batch.verified_at:
+        from app.models.unified_finance import UnifiedFinanceControl
+        required = db.scalar(select(UnifiedFinanceControl.key).where(
+            UnifiedFinanceControl.key.startswith("feishu_amounts:", autoescape=True)).limit(1)) is not None
+    try:
+        values = returned_rows(db, batch, dataset)
+        if required and values is None:
+            if dataset in ("months", "orders") or returned_rows(db, batch, "months") is None:
+                raise ValueError("awaiting_readback")
+        return values
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(409, "本批尚无有效飞书回传，请查看上一核对批次") from exc
+
+
 @router.get('/status')
 def status(db:Session=Depends(get_db)):
     from app.services.unified_finance_triggers import status as trigger_status
     state=store.control(db,'publication')
-    latest=db.scalar(select(UnifiedFinanceBatch).order_by(UnifiedFinanceBatch.id.desc()).limit(1))
+    recent = select(UnifiedFinanceBatch).options(defer(UnifiedFinanceBatch.source_manifest)).order_by(UnifiedFinanceBatch.id.desc())
+    latest = db.scalar(recent.limit(1))
+    reviewed = db.scalar(recent.where(UnifiedFinanceBatch.verified_at.is_not(None),
+        UnifiedFinanceBatch.verification["feishu_amounts_hash"].as_string().is_not(None)).limit(1))
     processing=store.control(db,'note_processing')
     verified_notes=store.control(db,'note_verification')
     bindings=store.control(db,'feishu_bindings')
     processed=verified_notes.revision if verified_notes else 0
     queue=trigger_status()
     return {'mode':'shadow','production_unchanged':True,'active_version_id':(state.payload if state else {}).get('batch_id'),
-        'latest_batch':batch_summary(latest),'pending_notes_count':max(0,(state.revision if state else 0)-processed),
+        'reviewed_batch':batch_summary(reviewed),'latest_batch':batch_summary(latest),'pending_notes_count':max(0,(state.revision if state else 0)-processed),
         'note_revision':state.revision if state else 0,'processed_note_revision':processed,
         'catalog_revision':bindings.revision if bindings else 0,
         'recalculation':{key:queue.get(key) for key in ('state','pending','revision','completed_revision','last_run_state','last_batch_id','error_code')},
@@ -54,7 +75,7 @@ def table_catalog(db:Session=Depends(get_db)):
 
 @router.get('/batches')
 def batches(db:Session=Depends(get_db),limit:int=Query(30,ge=1,le=100)):
-    return {'batches':[batch_summary(b) for b in db.scalars(select(UnifiedFinanceBatch).order_by(UnifiedFinanceBatch.id.desc()).limit(limit))]}
+    return {'batches':[batch_summary(b) for b in db.scalars(select(UnifiedFinanceBatch).options(defer(UnifiedFinanceBatch.source_manifest)).order_by(UnifiedFinanceBatch.id.desc()).limit(limit))]}
 
 
 @router.get('/batches/{batch_id}/archive')
@@ -96,6 +117,7 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
     if not batch:
         raise HTTPException(404,'没有这个核算批次')
     spec,dataset=dataset_for(table_key)
+    actuals = _checked_amounts(db, batch, dataset)
     if dataset=='exception_cases':
         from app.services.unified_finance_cases import list_cases
         cases=list_cases(db,batch_id)
@@ -120,13 +142,6 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
     available_years=sorted({int(str(r.payload.get('month'))[:4]) for r in records
         if str(r.payload.get('month') or '')[:4].isdigit()}) if monthly else []
     from app.services.unified_finance_parameters import returned_rows
-    try:
-        actuals = returned_rows(db,batch,dataset)
-    except ValueError as exc:
-        raise HTTPException(409,'本批飞书回传结果校验失败') from exc
-    if (batch.source_manifest.get('requires_feishu_amounts') and dataset in ('months','orders')
-            and actuals is None):
-        raise HTTPException(409,'本批正在等待飞书公式与独立复核一致，请先查看上一核对批次')
     if actuals is not None and set(actuals)!={record.payload['id'] for record in records}:
         raise HTTPException(409,'本批飞书结果不完整')
     selected=[]
@@ -157,6 +172,14 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
         for key in keys:
             values=[r.get(key) for r in selected]
             totals[key]=sum(values) if all(type(v) is int for v in values) else None
+        if selected and actuals is not None and not category and not review_only:
+            periods = returned_rows(db,batch,'ranges')
+            if periods is not None:
+                names = sorted(row["month"] for row in selected)
+                remote = periods.get(names[0]+"~"+names[-1])
+                if remote is None or any(totals.get(k)!=v for k,v in remote.items()):
+                    raise HTTPException(409,'飞书区间合计缺失或不一致')
+                totals.update(remote)
     notes=store.latest_notes(db,dataset or table_key)
     from app.services.unified_finance_notes import note_statuses
     note_states=note_statuses(db,dataset or table_key)
@@ -223,6 +246,7 @@ def batch_parameters(batch_id:int, db:Session=Depends(get_db)):
     batch=db.get(UnifiedFinanceBatch,batch_id)
     if not batch:
         raise HTTPException(404,'没有这个核算批次')
+    _checked_amounts(db, batch)
     if batch.result_hash!=store.digest(batch.source_manifest.get("row_sets",{})):
         raise HTTPException(409,'本批参数存档校验失败')
     rows=_sealed_finance_rows(db,batch,"input_parameter_snapshot")
@@ -258,13 +282,7 @@ def financial_drilldown(batch_id:int,
     batch=db.get(UnifiedFinanceBatch,batch_id)
     if not batch:raise HTTPException(404,'没有这个核算批次')
     manifest=batch.source_manifest
-    if manifest.get('requires_feishu_amounts'):
-        from app.services.unified_finance_parameters import returned_rows
-        try:
-            if returned_rows(db,batch,'months') is None:
-                raise HTTPException(409,'本批飞书金额尚未核对，暂不展示预计算明细')
-        except ValueError as exc:
-            raise HTTPException(409,'本批飞书凭证校验失败') from exc
+    _checked_amounts(db, batch)
     if batch.result_hash!=store.digest(manifest.get('row_sets',{})):
         raise HTTPException(409,'本批存档校验不一致，暂不能展开金额依据。')
     selected_year=year if year is not None else int(manifest.get('report_year') or str(batch.cutoff)[:4])
@@ -444,7 +462,9 @@ def _period_message(code):
 @router.get('/batches/{batch_id}/account-controls')
 def account_controls(batch_id:int,db:Session=Depends(get_db)):
     from app.services import unified_finance_period_control as periods
-    if not db.get(UnifiedFinanceBatch,batch_id):raise HTTPException(404,'没有这个核算批次')
+    batch = db.get(UnifiedFinanceBatch,batch_id)
+    if not batch:raise HTTPException(404,'没有这个核算批次')
+    _checked_amounts(db, batch)
     try:result=periods.list_account_controls(db,batch_id)
     except ValueError as exc:raise HTTPException(409,_period_message(str(exc)))
     for month in result['months']:
@@ -452,6 +472,8 @@ def account_controls(batch_id:int,db:Session=Depends(get_db)):
             control['issue_messages']=[_period_message(code) for code in control.get('issues',[])]
             # Raw workbook cell proofs remain in the sealed archive, not the
             # ordinary six-column account view.
+            if 'fragment_check' in control:
+                control['fragment_check'].pop('document_hashes',None)
             control['recovered_date_count']=len(control.pop('date_recoveries',[]))
     return result
 

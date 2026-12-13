@@ -597,9 +597,9 @@ NODES += [
     node('finance.unified_price','产品历史计价依据','price','SKU版本/真实件数/物料单价','services/unified_finance_pricing.py','def resolve_order_pricing','计价单位不是生产件数；历史证据不齐不借当前低价释放成本。'),
     node('finance.unified_price_formula','飞书产品计价公式','price','整数分/数量分子分母/金额已知','services/unified_finance_price_formulas.py','','实际飞书公式读取原始操作数，Python独立复核，外部15位数值边界。'),
     node('finance.unified_custom_estimate','缺成本定制整单预估','finance','通用定制SKU/原实付/既有85%规则','services/unified_finance_custom_estimate.py','def missing_custom_formula','仅补缺少整项及材料估值的通用家具定制；保留原字段，整单含打包物流安装，不乘件数，不因退款清零已制作费用。'),
-    node('finance.unified_engine','统一费用与损益计算','finance','订单/月份/应收应付/预算/真实现金','services/unified_finance_engine.py','def calculate','先估足，再由同范围实账替换；付款仅核销、内转本金损益为0、未知金额不当0。'),
+    node('finance.unified_engine','统一费用与损益计算','finance','订单/月份/应收应付/预算/真实现金','services/unified_finance_engine.py','def calculate','同范围实账替换、付款只核销。子单退款核对主单结算并保留实际退款日；消费券代垫不算客户欠款，平台返款不作销售。'),
     node('finance.unified_formula','飞书主财务公式','finance','组件/订单/月份/期间汇总','services/unified_finance_formulas.py','class FormulaCalculation','逐字段回读；跨月逐月加总房租；未知收入与成本分别标识。'),
-    node('finance.unified_formula_extra','资金与预算公式','finance','现金/净到账/退款/预算/待付','services/unified_finance_formula_extensions.py','','实际净到账与扣费分开；预算已扣现金不再扣未来现金。'),
+    node('finance.unified_formula_extra','资金与预算公式','finance','现金/净到账/退款/预算/待付','services/unified_finance_formula_extensions.py','','实收、商家扣费与平台代垫分开；消费券清算和月度区间表逐项回读，未知不作为零。'),
     node('finance.unified_model','独立财务数据库','governance','ShadowFinanceBase / batch / rows / notes','models/unified_finance.py','class ShadowFinanceBase','独立metadata，不进入旧账迁移或旧Base。'),
     node('finance.unified_db','唯一持久影子库','governance','storage/unified-finance-shadow/shadow.sqlite','services/unified_finance_database.py','def get_shadow_db','API、备注和定时计算共用同一SQLite；拒绝含其他业务表的文件。'),
     node('finance.unified_store','不可变历史批次','finance','源版本/结果集hash/备注修订/发布指针','services/unified_finance_store.py','def verify_and_publish','此处发布只指新并行系统；晚批不能盖新批，旧账切换没有入口。'),
@@ -608,7 +608,7 @@ NODES += [
     node('finance.unified_rolling','当前表更新与历史封存','sync','稳定业务行ID/受控哈希/归档','services/unified_finance_rolling.py','class RollingShadowFeishu','当前明细标记与真实财务批次分开；升级后只写变动行，仍整批回读归档。留存行保留原记录ID、人工备注及最后有来源的批次；运行状态和导航单独更新。'),
     node('finance.unified_status_history','运行状态独立留痕','governance','control_04/原状态/所有权hash','services/unified_finance_rolling.py','def archive_status_record','准备失败可能没有财务归档；只对运行状态单独封存，不伪造财务档、不放开金额明细归档校验。'),
     node('finance.unified_backup','新财务库一致性备份恢复','governance','SQLite/人工备注/月结/规则/检查点/归档','cli/unified_finance_backup.py','def create_backup','在线备份提交事务，完整核验文件和原归档；恢复仅到不存在的新目录且关闭自动运行。'),
-    {'id':'finance.unified_backup_schedule','label':'财务每日备份服务','domain':'automation','field':'03:30 Asia/Shanghai/同日去重/三次重试',
+    {'id':'finance.unified_backup_schedule','label':'财务每日备份服务','domain':'automation','field':'03:30 Asia/Shanghai/同日去重/锁忙等待不消耗三次失败额度',
      'sources':[source('cli/unified_finance_backup.py','def daily_tick')],
      'note':'唯一发布入口持NAS锁安装同版无网络服务；不改原PostgreSQL备份，不发送消息、不执行财务同步。'},
     node('finance.unified_sharding','大表稳定分片','sync','逻辑页面/物理表/身份预留/容量','services/unified_finance_sharding.py','def plan_table','旧身份与备注不搬迁；满表只分配新增身份；未知写入在原片回读。'),
@@ -806,7 +806,7 @@ EDGES += [
 NODES += [
     node('finance.unified_monthly_bills','月结配件账单按下单月预估比例拆分','finance','supplier_monthly_bill_evidence / purchase_cost_allocations',
         'services/unified_finance_monthly_bills.py','def apply_monthly_supplier_bills',
-        '严格按下单月份圈定订单并按子项原预估占比最大余数法保分拆分；跨年账单剔除上年月份(12月除外)，2025年历史费用0元进入2026年损益。'),
+        '按原付款或采购日锁定未署年份的账期，混合材料待拆分。已退款主规格须核实留存子单。按完整账期累计取差，再按子项预估最大余数分摊。'),
 ]
 EDGES += [
     edge('finance.unified_source','finance.unified_monthly_bills','捕获已核准月结账单与历史月结凭据','预处理档案completion_valid且账期付款一致',

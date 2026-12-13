@@ -561,6 +561,10 @@ class _Normalizer:
                     if not pno and str(flow.get("related_order_no") or "").startswith("T200P"):
                         pno = str(flow.get("related_order_no"))[5:]
                     receipt_net[pno] += value
+        from app.services.unified_finance_monthly_bills import retained_sku
+        details = defaultdict(list)
+        for line in self.tables.get("order_details", []):
+            details[str(line.get("order_no"))].append(line)
         for o in income_policy.dated_orders(self.tables.get("orders", []), self.settings, money_cents):
             oid = str(o.get("order_no") or o.get("id"))
             month = self.month(o.get("order_date"))
@@ -586,6 +590,14 @@ class _Normalizer:
                     self.gap("inactive_order_net_receipt", "关闭或取消订单仍有净收款，保留现金并核查退款/订单状态，不作销售收入",
                              key=oid, month=month, blocking=True)
                 continue
+            original = o
+            o = retained_sku(original, details[oid])
+            if o.get("retained_suborder") or o.get("uncertain_sku"):
+                self.gap("returned_material_usage", "主规格已退，按留存商品核算；退货前耗材另核" if o.get("retained_suborder")
+                         else "已退主规格与留存子单无法唯一核实，停止月结分摊", key=oid, month=month, blocking=True,
+                         action="核对退货前实际用料和子单，保留原票")
+                self.n["manual_decisions"].append({"decision":"partial_return_sku_review","order_id":oid,
+                    "original_sku":original.get("sku_code"),"retained_suborder":o.get("retained_suborder")})
             defer = income_policy.deferred(o, self.rule_params)
             gross = self.amount(o, "paid_amount", oid)
             if gross is None:
@@ -2485,19 +2497,34 @@ class _Normalizer:
             if "店铺过户" in text or row.get("entry_type") in {"转账", "提现", "保证金扣款"}:
                 continue
             window=self.coupon_window(self.active_orders[oid])
-            coupon='消费券' in text or '平台出资合作费用' in text
-            coupon_fee=coupon and bool(window and window['mode']=='full' or '商家出资' in text)
+            words = parameters.bill_rules(self.master)
+            coupon=any(term in text for term in words['清算·消费券'])
+            coupon_fee=coupon and bool(window and window['mode']=='full' or any(term in text for term in words['清算·商家承担']))
             statements[oid].append({"source_id": f"order_settlements:{row.get('id')}",
                 "income": income, "expense": expense, "source": row.get("source"),
                 "is_fee": any(word in text for word in ('软件服务费','支付手续费','技术服务费')) or coupon_fee,
+                "coupon":coupon, "coupon_fee":coupon_fee,
                 "is_coupon_advance": coupon and not coupon_fee,
                 "is_refund": "退款" in str(row.get("entry_type") or "") or "退款" in text,
                 "entry_type": row.get("entry_type"), "settle_time": str(row.get("settle_time")),
                 "pay_no": row.get("pay_no")})
         exact = defaultdict(list)
+        subowners = defaultdict(set)
+        candidates = defaultdict(list)
+        for detail in self.tables.get("order_details", []):
+            if detail.get("sub_order_no") and detail.get("order_no"):
+                subowners[str(detail["sub_order_no"])].add(str(detail["order_no"]))
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
             oid = str(row.get("platform_order_no") or "")
+            if (event and not oid and row.get("transaction_type") == "交易退款"
+                    and row.get("reconciliation_type") in {"refund", "refund_out"}
+                    and event["amount_cents"] < 0 and event["account_id"] == "account:企业号"
+                    and row.get("transaction_no")):
+                sub = str(row.get("related_order_no") or "").partition("_")[0]
+                refs = set(re.findall(r"T200P([0-9]{15,22})(?![0-9])", str(row.get("remark") or "")))
+                if sub and len(refs) == 1 and refs == subowners.get(sub):
+                    candidates[next(iter(refs))].append((row, event))
             if not oid and str(row.get("related_order_no") or "").startswith("T200P"):
                 oid = str(row.get("related_order_no"))[5:]
             if event and oid in self.active_orders and ACCOUNT_ALIASES.get(row.get("account"), row.get("account")) == "企业号":
@@ -2526,6 +2553,24 @@ class _Normalizer:
                     and re.search(r"T200P" + re.escape(oid) + r"(?![0-9])", str(r.get("remark") or ""))
                     and not any(word in str(r.get("remark") or "") for word in ("消费券", "划转", "过户", "内部转账"))]
                 expected_refund = self.effective_refund_by_oid.get(oid, self.amount(self.active_orders[oid], "refund_amount", oid))
+                extras = candidates.get(oid, [])
+                if extras:
+                    txs = [r["transaction_no"] for r,e in extras]
+                    confirmed = (not guarantee_refunds and len(set(txs)) == len(txs)
+                        and not set(txs).intersection(r.get("pay_no") for r in rows)
+                        and not any(r["is_refund"] and not (r["is_fee"] or r["is_coupon_advance"]) for r in rows)
+                        and sum(r["income"] or 0 for r in rows if r["entry_type"] == "交易付款") == order["gross_cents"]
+                        and expected_refund == -sum(e["amount_cents"] for _,e in extras + cash_refunds))
+                    if confirmed:
+                        cash_refunds.extend(extras)
+                    else:
+                        if not all(any(r.get("pay_no") == tx and r["is_refund"] and not r["is_fee"]
+                                       and r["expense"] == -ev["amount_cents"] for r in rows)
+                                   for tx,(_,ev) in zip(txs,extras)):
+                            total = -sum(ev["amount_cents"] for _,ev in extras)
+                            self.gap("suborder_refund_conflict", f"子单已退{total/100:.2f}元，主单或结算记录冲突",
+                                     key=oid, month=order["month"], reserve=total, blocking=True,
+                                     action="核原单退款及售后记录；现金已出，禁止重复退款")
                 if guarantee_refunds and expected_refund == -sum(e["amount_cents"] for _, e in cash_refunds + guarantee_refunds):
                     cash_refunds.extend(guarantee_refunds)
                 matched = set()
@@ -2541,6 +2586,12 @@ class _Normalizer:
                     self.gap("refund_source_overlap_unverified", "结算退款与支付宝退款无法唯一配对，保留两份原件待核，不重复相加",
                              key=oid, month=order["month"])
                 else:
+                    if len(cash_refunds) == 1 and expected_refund == -cash_refunds[0][1]["amount_cents"]:
+                        ev = cash_refunds[0][1]
+                        for ref in self.n["refunds"]:
+                            if (ref["id"] == f"order:{oid}:refund" and not ref.get("event_date")
+                                    and ref["amount_cents"] == expected_refund and ev.get("date")):
+                                ref.update(event_date=ev["date"], date_source_id=ev["source_id"])
                     for row, event in cash_refunds:
                         if event["id"] in matched:
                             continue
@@ -2593,7 +2644,20 @@ class _Normalizer:
                     observed = sum(e["amount_cents"] for e in receipts + refunds) if receipts else None
                     evidence_ids = [e["source_id"] for e in receipts + refunds]
                     received = observed
-            self.n["receivables"].append({"id": f"receivable:{oid}", "order_id": oid,
+            # Coupon advances have already reduced net cash. They are neither
+            # customer arrears nor an additional platform expense.
+            advances = [r for r in rows if r["is_coupon_advance"] and not r["is_fee"]]
+            cleared = {}
+            coupon_lines = [dict(source_id=r["source_id"], day=iso_day(r["settle_time"]),
+                                 debit=r["expense"], credit=r["income"], merchant=r["is_fee"])
+                            for r in rows if r.get("coupon") and r["expense"] is not None and r["income"] is not None]
+            if coupon_lines:
+                cleared["coupon_lines"] = coupon_lines
+            if advances and received is not None and fee is not None:
+                cleared = {**cleared, "coupon_debit_cents": sum(r["expense"] for r in advances),
+                    "coupon_credit_cents": sum(r["income"] for r in advances),
+                    "coupon_sources": [r["source_id"] for r in advances]}
+            self.n["receivables"].append({"id": f"receivable:{oid}", "order_id": oid, **cleared,
                 "expected_cents": order["gross_cents"], "received_cents": received,
                 "observed_net_receipt_cents": observed, "settlement_fee_cents": fee,
                 "settlement_allocations": allocations, "evidence": {"source_ids": evidence_ids,

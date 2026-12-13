@@ -236,12 +236,12 @@ def test_empty_status_and_catalog_do_not_create_business_tables(workspace):
     assert payload.pop('recalculation')=={'state':'idle','pending':False,'revision':0,'completed_revision':0,
                                         'last_run_state':None,'last_batch_id':None,'error_code':None}
     assert payload == {'mode': 'shadow', 'production_unchanged': True,
-                            'active_version_id': None, 'latest_batch': None,
+                            'active_version_id': None, 'latest_batch': None, 'reviewed_batch': None,
                                 'pending_notes_count': 0, 'attention_notes_count': 0,
                                 'note_revision':0,'processed_note_revision':0,'catalog_revision':0}
     catalog = workspace.client.get(f'{PREFIX}/catalog', headers=workspace.headers()).json()
     assert catalog['result_table_count'] == len(catalog['tables']) == 149
-    assert len(catalog['support_tables']) == 60
+    assert len(catalog['support_tables']) == 62
     assert any(r['table_key']=='control_08' and r['read_only'] for r in catalog['support_tables'])
     assert next(t for t in catalog['support_tables'] if t['table_key']=='control_06')['read_only']
     assert all(not x.get('feishu_url') for x in catalog['tables'])
@@ -610,3 +610,27 @@ def test_master_preview_only_after_receipt_and_409_on_drift(workspace):
         receipt.payload={**receipt.payload, "batch_id":bid+1}
         db.commit()
     assert get_result(workspace,bid).status_code==409
+
+
+def test_default_reviewed_batch_and_all_draft_pages(workspace):
+    from datetime import datetime
+    from app.services import unified_finance_parameters as master
+    old = workspace.seed(version="pre-master")
+    checked = workspace.seed(version="verified")
+    draft = workspace.seed(version="awaiting")
+    with Session(workspace.shadow) as db:
+        batch = db.get(UnifiedFinanceBatch,checked)
+        sig = master.persist_amounts(db,batch,{"months":{r["id"]:{"profit_cents":r["profit_cents"]} for r in MONTHS}})
+        batch.verified_at = datetime.now()
+        batch.verification = {"feishu_amounts_hash":sig, "state":"financial_blocked"}
+        pending = db.get(UnifiedFinanceBatch,draft)
+        pending.source_manifest = dict(pending.source_manifest,requires_feishu_amounts=True)
+        db.commit()
+    status = workspace.client.get(f"{PREFIX}/status",headers=workspace.headers()).json()
+    assert status["latest_batch"]["id"]==draft and status["reviewed_batch"]["id"]==checked
+    assert get_result(workspace,checked).status_code==200
+    for bid in (old,draft):
+        for key in ("reports_monthly","calculation_11","control_08"):
+            assert get_result(workspace,bid,key).status_code==409
+        for tab in ("account-controls","parameters"):
+            assert workspace.client.get(f"{PREFIX}/batches/{bid}/{tab}",headers=workspace.headers()).status_code==409

@@ -25,9 +25,9 @@ POLICY_ROWS = [
     {'id':'clearing','name':'付款核销','formula':'待核销金额 = 原付款金额 - 已确认分配金额',
      'treatment':'付款只核销同项，不再次扣利润；尚未对应的付款单独待核，不随意冲抵订单。'},
     {'id':'profit','name':'月度及跨月利润','formula':'利润 = 原收入 - 退款 - SUM(订单费用) - SUM(期间费用)',
-     'treatment':'各月固定成本均计入；跨月取逐月合计，所有页面读取同一版本。'},
+     'treatment':'各月固定成本均计入；跨月取逐月合计，由飞书区间表与逐月回传相互核对。'},
     {'id':'cash','name':'剩余流水','formula':'预计剩余现金 = 截止日可用现金 + 待收款 - 待付款 - 待退款',
-     'treatment':'利润与现金分开；旧日期余额、保证金和理财单列。内部转账本金不计利润。'},
+     'treatment':'客户待收扣除已识别的消费券净代垫，平台返款另行清算。旧余额、保证金、理财及单边内转分列，本金不计利润。'},
     {'id':'budget','name':'预付红包预算','formula':'预算资产 = 充值 - 已使用 - 已退回',
      'treatment':'预算本金不冒称实际费用；未核用途的保守预留单列，使用或退回覆盖同一预算。'},
     {'id':'platform_fee_mirror','name':'平台费与自动售后去重',
@@ -134,6 +134,8 @@ KNOWN_FLAGS = {'calculation_10': {
 DISPLAY_COLUMNS = {'原预估':'原预估分','实际费用':'实际费用分','替换预估':'替换预估分',
     '应扣费用':'应扣费用分','待核销':'待核销分','风险上限':'风险上限分'}
 FIELD_SCALES = {'calculation_10':{name:100 for name in DISPLAY_COLUMNS},'foundation_25':{'待核金额':100}}
+FIELD_SCALES['calculation_14'] = {n:100 for n in ('待清算','商家实扣','未归单返款')}
+FIELD_SCALES['calculation_15'] = {n:100 for n in ('收入','成本','利润','房租','固定费用')}
 FIELD_SCALES['calculation_11'] = {name:100 for name in ('原票金额','本单分摊','替换预估')}
 from app.services.unified_finance_cost_tables import FIELD_SCALES as COST_FIELD_SCALES
 FIELD_SCALES.update(COST_FIELD_SCALES)

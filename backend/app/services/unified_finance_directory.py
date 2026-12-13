@@ -15,7 +15,7 @@ from app.services.unified_finance_catalog import get_catalog
 from app.services.unified_finance_schema import physical_specs
 
 
-FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 14)} | {
+FORMULA_OWNED = {f'calculation_{i:02d}' for i in range(1, 16)} | {
     'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13', 'foundation_14', 'foundation_19', 'foundation_20', 'foundation_21', 'foundation_25'}
 from app.services.unified_finance_cost_tables import TABLES as COST_TABLES
 FORMULA_OWNED.update(COST_TABLES)
@@ -301,6 +301,8 @@ normalizer. Publication is supplied evidence, never inferred from can_publish.
         label+='；收入 '+money(original.get('income_cents'))+'/'+money(erp.get('income_cents'))
         label+='；支出 '+money(original.get('expense_cents'))+'/'+money(erp.get('expense_cents'))
         label+='；期初 '+money(original.get('opening_cents'))+'，期末 '+money(original.get('closing_cents'))
+        if partial := control.get('fragment_check'):
+            label+=f"；原件逐笔吻合 {partial['matched_rows']}/{partial['original_rows']}，未据此确认月末余额"
         if control.get('missing_rows') or control.get('extra_rows'):
             label+='；系统缺 '+str(control.get('missing_rows',0))+' 笔，多 '+str(control.get('extra_rows',0))+' 笔'
         output['foundation_01'].append(_fields(row,'foundation_01',batch_id,

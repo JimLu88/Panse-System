@@ -5277,6 +5277,24 @@
       "allowed_note": true
     },
     {
+      "table_key": "calculation_15",
+      "name": "月度区间与全年经营合计",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "months",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_14",
+      "name": "消费券清算表",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "coupon_clearing",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
       "table_key": "calculation_13",
       "name": "订单参数去重与退款核对表",
       "catalog_group": "calculation",
@@ -5301,7 +5319,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 6,
-      "planned_total": 61
+      "planned_total": 63
     },
     {
       "base_key": "business_sources",

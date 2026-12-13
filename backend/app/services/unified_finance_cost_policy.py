@@ -306,7 +306,12 @@ class Evidence:
                   'est_parts','est_logistics','est_install','est_packing','wood_cost_est')
         parts = self.components[oid,category]
         stable = lambda seq: sorted(seq,key=lambda v:str(v['id']))
-        data = [self.orders[oid],{k:raw.get(k) for k in fields}, stable(self.refunds[oid]),
+        # Additional corroboration of a previously missing date does not change
+        # the original refund amount, original order month or cost approval.
+        refunds = [{**{k:v for k,v in row.items() if k != 'date_source_id'}, 'event_date':None}
+                   if row.get('date_source_id') and not raw.get('refund_date') else row
+                   for row in self.refunds[oid]]
+        data = [self.orders[oid],{k:raw.get(k) for k in fields}, stable(refunds),
                 stable(parts),stable([a for z in parts for a in self.paid[z['id']]])]
         if category in ('aftersales','install'):
             data.extend([stable(self.service[oid]),stable(self.sales[oid]),

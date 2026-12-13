@@ -304,7 +304,15 @@ class _Calculation:
         for event in cash_events.values():
             if event["kind"] == "internal_transfer":
                 if not event.get("transfer_id"):
-                    self.error("unpaired_transfer", event["id"], "内部转账缺少两端配对身份")
+                    name = str(event.get("name") or "")
+                    if "余利宝" in name or "余额宝" in name:
+                        action = "按申购或赎回单号核对理财账户；本金不计收支，收益另核"
+                    elif event.get("source_category")=="refill_transfer":
+                        action = "核对代付去向与原订单；没有本方另一账户凭证时不能视作已划平"
+                    else:
+                        action = "查对应账户同一转账号、方向及本金；手续费单列"
+                    self.error("unpaired_transfer", event["id"], "内部转账缺少两端配对身份",
+                               month=event["date"][:7], action=action, pending_cents=abs(event["amount_cents"]))
                 else:
                     transfers[event["transfer_id"]].append(event)
         for identity, events in sorted(transfers.items()):
@@ -422,9 +430,14 @@ class _Calculation:
                     # making its evidenced net settlement negative.
                     received = integer(received)
                     _evidence(item.get("evidence"))
+                    advance = integer(item.get("coupon_debit_cents", 0), minimum=0) - integer(item.get("coupon_credit_cents", 0), minimum=0)
+                    if advance and (not item.get("coupon_sources") or not set(item["coupon_sources"]).issubset(item["evidence"]["source_ids"])):
+                        raise ValueError("消费券与结算凭据不符")
+                    if advance:
+                        output["coupon_clearing_cents"] = advance
                     output.update(received_cents=received,
-                                  receivable_cents=(0 if net == 0 else None) if fee is None else max(net-received-fee, 0),
-                                  refund_due_cents=None if fee is None else max(received+fee-net, 0))
+                                  receivable_cents=(0 if net == 0 else None) if fee is None else max(net-received-fee-advance, 0),
+                                  refund_due_cents=None if fee is None else max(received+fee+advance-net, 0))
                 if fee is None:
                     self.error("missing_settlement_fee_evidence", order_id, "平台分账是否已经扣费未核实，不能将净到账差额直接当待收",
                                action="用订单结算明细核对收入、退款、平台扣费和净到账")
@@ -939,6 +952,32 @@ class _Calculation:
                     "accounts": accounts, "cash_events": list(cash_events.values()), "budgets": budgets,
                     "payments": payments, "refunds": refunds, "receivables": receivables,
                     "cashflow": cashflow}
+        clearing = []
+        for item in self.facts["receivables"]:
+            oid = item.get("order_id")
+            if not isinstance(oid, str) or oid not in orders:
+                continue  # receivables() has already flagged the invalid order reference.
+            lines = item.get("coupon_lines", [])
+            sources = item.get("coupon_sources", [])
+            if not isinstance(lines, list) or not isinstance(sources, list):
+                self.error("invalid_coupon_detail", oid, "消费券凭据格式错误")
+                continue
+            for line in lines:
+                if (not isinstance(line, dict) or not isinstance(line.get("source_id"), str)
+                        or not line["source_id"].strip() or type(line.get("merchant")) is not bool
+                        or any(type(line.get(k)) is not int or line[k] < 0 for k in ("debit", "credit"))
+                        or "day" not in line):
+                    self.error("invalid_coupon_detail", oid, "消费券明细缺失或无效")
+                    continue
+                merchant = line["merchant"]
+                active = not merchant and line["source_id"] in sources
+                clearing.append(dict(id=line["source_id"], order_id=oid,
+                    month=str(line["day"])[:7], date=line["day"], category="商家实扣" if merchant else
+                    "订单代垫" if active else "结算待核", debit_cents=line["debit"], credit_cents=line["credit"],
+                    coupon_clearing_cents=line["debit"]-line["credit"] if active else 0,
+                    merchant_cents=line["debit"]-line["credit"] if merchant else 0,
+                    platform_credit_cents=0))
+        datasets["coupon_clearing"] = clearing
         if "price_formula_rows" in self.normalized:
             datasets["price_calculations"] = copy.deepcopy(self.normalized["price_formula_rows"])
         return self.finish(datasets, totals, scope=scope)
@@ -950,6 +989,20 @@ class _Calculation:
             audit, checks = outflow_audit(self.normalized, audit_result,
                 settlement_links=settlement_cash_links(self.snapshot, audit_result))
             datasets['cash_treatment'] = audit
+            import re
+            from datetime import datetime
+            for cash in audit:
+                if cash["category"] != "平台消费券返款":
+                    continue
+                found = re.search(r"(?<![0-9])([0-9]{8})(?![0-9])", cash["name"])
+                try:
+                    day = datetime.strptime(found[1], "%Y%m%d").date().isoformat() if found else None
+                except ValueError:
+                    day = None
+                datasets.setdefault("coupon_clearing", []).append(dict(id=cash['id'], order_id="",
+                    date=cash['date'], month=day[:7] if day else "", business_date=day,
+                    category="平台返款待归单", debit_cents=0, credit_cents=cash['amount_cents'],
+                    coupon_clearing_cents=0, merchant_cents=0, platform_credit_cents=cash['amount_cents']))
             datasets['classification_rules'] = copy.deepcopy(self.normalized['classification_rules'])
             self.checks.extend(checks)
             for row in audit:

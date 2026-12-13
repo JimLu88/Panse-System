@@ -67,37 +67,87 @@ def expand_months(start_month: str, end_month: str) -> list[str]:
     return out
 
 
+def retained_sku(order, details):
+    """A cancelled line may still be the ERP header SKU; never change the source."""
+    imported = [r for r in details if r.get("source") == "import" and not r.get("bom_material_code")
+                and (r.get("sku_code") or r.get("sub_order_no") != order.get("order_no"))]
+    removed = [r for r in imported if r.get("line_status") in {"cancelled","closed"}
+               or r.get("refund_status") == "退款成功"]
+    if not order.get("sku_code") or not any(r.get("sku_code") == order["sku_code"] for r in removed):
+        return order
+    kept = [r for r in imported if r not in removed]
+    if not kept:
+        return order
+    ids = [x.get("sub_order_no") for x in imported]
+    header_refund = money_cents(order.get("refund_amount"))
+    if (len(kept) != 1 or header_refund is None or header_refund < 0
+            or (header_refund and header_refund != sum(money_cents(r.get("refund_amount")) or 0 for r in removed)) or not all(ids) or len(set(ids)) != len(ids)
+            or kept[0].get("line_status") not in {"paid","signed","shipped","completed","finished"}
+            or not kept[0].get("sku_code") or not positive_quantity(kept[0].get("qty"))
+            or not all(r.get("refund_status") == "退款成功" and (money_cents(r.get("amount")) or 0)>0
+                       and money_cents(r.get("amount")) == money_cents(r.get("refund_amount")) for r in removed)
+            or (money_cents(kept[0].get("amount")) or 0) <= 0
+            or money_cents(kept[0].get("amount")) != (money_cents(order.get("paid_amount")) or 0) - (money_cents(order.get("refund_amount")) or 0)):
+        return {**order, "uncertain_sku": True}
+    line = kept[0]
+    return {**order, "sku_code":line["sku_code"], "sku":line.get("sku_name"),
+            "product_name":line.get("product_name"), "qty":line["qty"], "retained_suborder":line["sub_order_no"]}
+
+
+def _materials(text, rules):
+    has = lambda k: any(word in text for word in rules["月结·"+k])
+    rail = has("轨道") and has("灯带")
+    flags = {"glass":has("玻璃"), "rock_slab":has("岩板"),
+             "hardware":has("五金"), "electric_rail":has("电力轨道") and not rail, "rail_led":rail}
+    hits = {k for k,v in flags.items() if v}
+    if hits.intersection({"rock_slab","glass"}) and (has("灯带") or has("轨道")):
+        hits.add("mixed")
+    return hits
+
+
+def _label(norm, text, day, key):
+    match = re.match(r"(20\d{2})-(0[1-9]|1[0-2])", str(day or ""))
+    from app.services.unified_finance_parameters import bill_rules
+    rules = bill_rules(norm.get("master_controls"))
+    if len(_materials(text,rules))>1 and ("月" in text or "年" in text):
+        norm.setdefault("gaps", []).append({"id":"mixed_bill:"+key, "code":"mixed_bill",
+            "message":"同票含多种配件，保留逐单预估，待拆分票额", "action":"按供应商明细拆分，不按第一项全额核销",
+            "blocking":True,"month":day[:7] if match else None})
+        return None
+    if not match and not re.search(r"20\d{2}年",text):
+        return None
+    parsed = parse_explicit_monthly_bill_label(text, rules=rules, reference_year=int(match[1]) if match else 0)
+    if parsed and match and not re.search(r"20\d{2}年", text):
+        start,end,kind = parsed
+        if start[:4] != end[:4] and match[2] >= start[5:]:
+            return match[1]+start[4:], str(int(match[1])+1)+end[4:], kind
+        if start[:4] == end[:4] and start[5:] > match[2]:
+            # No guess between last year's bill and an advance.
+            norm.setdefault("gaps", []).append({"id":"bill_year:"+key, "code":"bill_year",
+                "message":"未写年份且账期晚于付款月", "action":"补供应商账期年份", "blocking":True,"month":day[:7]})
+            return None
+    return parsed
+
+
 def parse_explicit_monthly_bill_label(
     text: str,
     *,
-    reference_year: int = 2026,
+    reference_year: int = 2026, rules=None,
 ) -> tuple[str, str, str] | None:
     """Parse explicit period supplier bill labels from historical part_purchases / alipay_flows.
 
     Excludes deposits ('定金'/'预付'), daily single-date purchases ('1月16日'), and non-parts items.
     Returns ``(expense_from, expense_to, cost_component)`` or ``None``.
     """
-    clean = str(text or "").split("\n")[0].strip()
-    if not clean:
-        return None
-    if any(skip in clean for skip in ("定金", "预付", "押金", "退", "维修", "顺丰", "打包", "房租", "工资", "货款结算")):
+    clean = str(text or "").split("\n")[0].strip().replace("–","-").replace("—","-")
+    from app.services.unified_finance_parameters import bill_rules
+    rules = rules or bill_rules(None)
+    hits = _materials(str(text or ""),rules)
+    if len(hits)!=1 or any(w in str(text or "") for w in rules["月结·不自动分摊"]):
         return None
     if re.search(r"\d{1,2}\s*月\s*\d{1,2}\s*[日号]", clean):
         return None
-
-    comp = ""
-    if "玻璃" in clean:
-        comp = "glass"
-    elif "电力轨道" in clean:
-        comp = "electric_rail"
-    elif ("轨道" in clean or "滑轨" in clean) and "灯带" in clean:
-        comp = "rail_led"
-    elif "五金" in clean:
-        comp = "hardware"
-    elif "岩板" in clean and ("月" in clean or "年" in clean):
-        comp = "rock_slab"
-    if not comp:
-        return None
+    comp = next(iter(hits))
 
     # 1. Explicit full-year label e.g. "2025年玻璃费用-挚乐"
     m_yr = re.search(r"(?<!\d)(202\d)\s*年(?!\s*\d{1,2}\s*月)", clean)
@@ -275,10 +325,8 @@ def _collect_monthly_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
         amt = money_cents(pp.get("amount"))
         if amt is None or amt <= 0:
             continue
-        parsed = parse_explicit_monthly_bill_label(
-            f"{pp.get('material_name') or ''} {pp.get('remark') or ''}",
-            reference_year=year,
-        )
+        parsed = _label(norm, f"{pp.get('material_name') or ''} {pp.get('remark') or ''}",
+                        p_day, f"pp-{pid}")
         if not parsed:
             continue
         exp_from, exp_to, comp = parsed
@@ -320,7 +368,7 @@ def _collect_monthly_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
         if rel in active_orders or plat in active_orders:
             continue
         rmk = str(raw_flow.get("remark") or "").strip()
-        parsed = parse_explicit_monthly_bill_label(rmk, reference_year=year)
+        parsed = _label(norm, rmk, ev.get("date"), eid)
         if not parsed:
             continue
         exp_from, exp_to, comp = parsed
@@ -477,7 +525,9 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
         if not active_fields:
             return 0, []
 
-        raw_o = raw_orders_by_no.get(oid) or {}
+        raw_o = retained_sku(raw_orders_by_no.get(oid) or {}, details_by_order.get(oid, []))
+        if raw_o.get("uncertain_sku"):
+            return 0, []
         sku = str(raw_o.get("sku_code") or "").strip()
         qty = positive_quantity(raw_o.get("qty")) or 1
         sub_cents = 0
@@ -548,12 +598,12 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
             continue
 
         # Cross-year split (e.g. 12-2月 -> exclude 2025-12, keep 2026-01 & 2026-02)
-        active_bill_months = prior_months + months_in_year
-        in_year_cents = (
-            total_cents
-            if len(months_in_year) == len(active_bill_months)
-            else half_up_cents(total_cents * len(months_in_year), len(active_bill_months))
-        )
+        # Cumulative rounding makes adjacent reporting slices telescope, including odd cents.
+        start = len(prior_months)
+        stop = start + len(months_in_year)
+        in_year_cents = (half_up_cents(total_cents * stop, len(all_months))
+                         - half_up_cents(total_cents * start, len(all_months)))
+        outside = [m for m in all_months if m not in months_in_year]
         excluded_prior_cents = total_cents - in_year_cents
 
         fields = SUBCOMPONENT_PRICING_FIELDS[bill["subcomponent"]]
@@ -611,6 +661,8 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
                 "id": row_id,
                 "link_key": link_key,
                 "purchase_id": purchase_group_id,
+                "bill_total_cents": total_cents, "period_count": len(all_months),
+                "period_start": start, "period_stop": stop,
                 "purchase_no": f"{bill['purchase_no']}（{bill['expense_from']}~{bill['expense_to']}）",
                 "order_id": oid,
                 "month": norm_orders_by_id[oid]["month"],
@@ -648,13 +700,13 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
                 norm.setdefault("period_expense_candidates", []).append({
                     "id": f"cross-year-excluded:{bill['bill_key']}:{eid}",
                     "month": ev["date"][:7],
-                    "category": f"跨年账单{prior_months[0][:4]}年部分剔除",
+                    "category": f"跨期账单{outside[0][:4]}年部分剔除",
                     "amount_cents": clr,
                     "cash_event_id": eid,
                     "source_id": bill["source_ref"],
                     "deduplication_confirmed": True,
                     "order_allocation_confirmed": True,
-                    "treatment": f"跨年账单({bill['expense_from']}~{bill['expense_to']})剔除{','.join(prior_months)}部分，不计入{year}年损益",
+                    "treatment": f"跨年账单({bill['expense_from']}~{bill['expense_to']})剔除{','.join(outside)}部分，不计入{year}年损益",
                 })
 
             pid = f"payment:{eid}"

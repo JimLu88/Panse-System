@@ -15,14 +15,16 @@ KNOWN_FLAGS[TABLE].update({'原票金额':'分摊输入已知','本单分摊':'�
 
 def install(calc):
     for spec in [field(n) for n in ('采购行编号','采购单号','分配数量','采购总数量','配件分项','处理结果')] + [field(n, 2, formatter='0') for n in
-            ('采购原额分', '分配数量单位', '采购数量单位', '稳定顺序', '分摊输入已知', '已核销', '替换原预估分','预估替换已知')]:
+            ('原票全额分','账期月数','已过月数','截至月序','采购原额分', '分配数量单位', '采购数量单位', '稳定顺序', '分摊输入已知', '已核销', '替换原预估分','预估替换已知')]:
         calc.ensure_input_field(TABLE, spec)
     r = lambda n: calc.ref(TABLE, n)
-    base = calc.formula(TABLE, '基础分', f'IF({r("分摊输入已知")}=1,ROUNDDOWN({r("采购原额分")}*{r("分配数量单位")}/{r("采购数量单位")},0),0)')
-    remainder = calc.formula(TABLE, '余数', f'IF({r("分摊输入已知")}=1,MOD({r("采购原额分")}*{r("分配数量单位")},{r("采购数量单位")}),0)')
+    portion = calc.formula(TABLE, '账期金额分',
+        f'ROUND({r("原票全额分")}*{r("截至月序")}/{r("账期月数")},0)-ROUND({r("原票全额分")}*{r("已过月数")}/{r("账期月数")},0)')
+    base = calc.formula(TABLE, '基础分', f'IF({r("分摊输入已知")}=1,ROUNDDOWN({portion}*{r("分配数量单位")}/{r("采购数量单位")},0),0)')
+    remainder = calc.formula(TABLE, '余数', f'IF({r("分摊输入已知")}=1,MOD({portion}*{r("分配数量单位")},{r("采购数量单位")}),0)')
     matches = [('批次', '批次'), ('采购行编号', '采购行编号')]
     floors = calc.filtered(TABLE, '基础分', TABLE, matches)
-    tail = calc.formula(TABLE, '尾差份数', f'{r("采购原额分")}-{floors}')
+    tail = calc.formula(TABLE, '尾差份数', f'{portion}-{floors}')
     ahead = f'OR({calc.ref(TABLE,"余数",True)}>{remainder},AND({calc.ref(TABLE,"余数",True)}={remainder},{calc.ref(TABLE,"稳定顺序",True)}<{r("稳定顺序")}))'
     rank = calc.formula(TABLE, '尾差顺位', calc.filtered(TABLE, '记录编号', TABLE, matches, extra=[ahead], function='COUNTA'))
     calc.formula(TABLE, '实分摊分', f'IF({r("分摊输入已知")}=1,{base}+IF({rank}<{tail},1,0),0)')
@@ -45,6 +47,8 @@ def build_rows(calc, result):
             '采购单号': item.get('purchase_no') or '', '分配数量': item.get('quantity') or '',
             '采购总数量': item.get('purchase_quantity') or '',
             '处理结果': '已替换对应预估并核销付款' if item['status']=='applied' else item.get('reason') or '待核',
+            '原票全额分': item.get('bill_total_cents', item.get('amount_cents',0)),
+            '账期月数':item.get('period_count',1),'已过月数':item.get('period_start',0),'截至月序':item.get('period_stop',1),
             '采购原额分': item.get('amount_cents',0), '分配数量单位': item.get('weight',0),
             '采购数量单位': item.get('denominator',1), '稳定顺序': item.get('sequence',0),
             '分摊输入已知': int(known), '已核销': int(item['status']=='applied'),
@@ -58,6 +62,7 @@ def build_rows(calc, result):
             sum(1 for r in group if (r.get('remainder',0)>item.get('remainder',0) or
                 (r.get('remainder')==item.get('remainder') and r.get('sequence',0)<item.get('sequence',0)))) if known else None,
             item.get('allocated_cents'))))
+        expected[row['记录编号']]['账期金额分'] = item.get('amount_cents',0)
         expected[row['记录编号']].update({'原票金额':item.get('amount_cents'),
             '本单分摊':item.get('allocated_cents'),'替换预估':item.get('replaced_estimate_cents')})
     calc._unified_purchase_expected = {TABLE: expected}

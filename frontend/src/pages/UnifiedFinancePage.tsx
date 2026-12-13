@@ -56,7 +56,7 @@ const FIELD_LABELS: Record<string, string> = {
   cost_cents: '成本', amount_cents: '金额', balance_cents: '余额', profit_cents: '利润', net_profit_cents: '净利润',
   paid_cents: '已付', outstanding_cents: '仍欠', order_cost_cents: '订单成本', period_cost_cents: '期间费用',
   fixed_scope:'固定费用口径', refund_excess_cents:'退款超过实付（待核）', fixed_cost_cents: '固定费用', total_expense_cents: '支出合计', expected_cents: '应有金额', actual_value_cents: '读回金额',
-  rent_cents: '其中：房租', received_cents: '已到账净额', receivable_cents: '待收净额',
+  rent_cents: '其中：房租', received_cents: '已到账净额', merchant_cents:'商家实扣', platform_credit_cents:'平台待归单', debit_cents:'扣款', credit_cents:'返还', business_date:'平台业务日', coupon_clearing_cents: '消费券清算', receivable_cents: '客户待收',
   refund_due_cents: '待退款', settlement_fee_cents: '结算扣费', net_future_cents: '预计净流入',
   available_cents: '可用现金', forecast_cents: '预计剩余现金', remaining_cash_cents: '预计剩余现金',
   budget_asset_cents: '预算未用余额', asset_cents: '未用余额', funded_cents: '预算拨入',
@@ -444,6 +444,7 @@ function PeriodRecords({ batchId, version, active, cutoff, onEditing }: {
           { title: '收入', render: (_, row) => formatFinanceCents(row.erp_controls.income_cents) },
           { title: '支出', render: (_, row) => formatFinanceCents(row.erp_controls.expense_cents) },
           { title: '核对结果', render: (_, row) => row.ok ? <Tag color="green">{row.full_month ? '整月通过' : '截至时点通过'}</Tag> : <Space direction="vertical" size={0}>
+            {row.fragment_check && <Text>已对原件 {row.fragment_check.matched_rows}/{row.fragment_check.original_rows} 笔，系统另有 {row.fragment_check.erp_without_unique_match} 笔待核</Text>}
             {row.movements_verified && <Text>流水与收支已对上</Text>}<Text type="warning">{row.issue_messages?.join('；') || '凭据仍待补齐'}</Text></Space> },
         ]} expandable={{ expandedRowRender: row => <Descriptions size="small" column={3} items={[
           { key: 'asof', label: '账单截至', children: row.as_of || '未确认' },
@@ -521,7 +522,8 @@ export default function UnifiedFinancePage() {
     staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const queryClient = useQueryClient();
   const latest = status.data?.latest_batch || status.data?.batch;
-  const latestId = latest ? String(latest.id) : '';
+  const reviewed = status.data && 'reviewed_batch' in status.data ? status.data.reviewed_batch : latest;
+  const latestId = reviewed ? String(reviewed.id) : '';
   const batchId = selectedBatch || automaticBatch;
   const requestedYear = yearSelection?.batchId === batchId ? yearSelection.year : undefined;
   const filterMatches = monthFilter?.batchId === batchId && monthFilter?.year === requestedYear;
@@ -594,11 +596,11 @@ export default function UnifiedFinancePage() {
   const filteredCatalog = allCatalog.filter(table => (!catalogClass || table.classification === catalogClass)
     && (!catalogSearch || `${table.name} ${table.table_key}`.toLowerCase().includes(catalogSearch.toLowerCase())));
   const batchOptions = useMemo(() => {
-    const available = [...(batches.data?.batches || status.data?.batches || []), ...(latest ? [latest] : [])];
+    const available = [...(batches.data?.batches || status.data?.batches || []), ...(latest ? [latest] : []), ...(reviewed ? [reviewed] : [])];
     return [...new Map(available.map(batch => [String(batch.id), batch])).values()].map(batch => ({ value: String(batch.id),
       label: `${batch.cutoff || batch.as_of || batch.created_at || batch.id} · ${STATE_LABELS[financeBatchReviewState(batch)] || financeBatchReviewState(batch)}` }));
-  }, [status.data, batches.data, latest]);
-  const currentBatch = (batches.data?.batches || status.data?.batches)?.find(batch => String(batch.id) === batchId) || (String(latest?.id) === batchId ? latest : undefined);
+  }, [status.data, batches.data, latest, reviewed]);
+  const currentBatch = (batches.data?.batches || status.data?.batches)?.find(batch => String(batch.id) === batchId) || (String(latest?.id) === batchId ? latest : String(reviewed?.id) === batchId ? reviewed : undefined);
   const downloadArchive = useMutation({
     mutationFn: async () => ({ blob: await getUnifiedFinanceArchive(batchId), selectedId: batchId }),
     onSuccess: ({ blob, selectedId }) => {
@@ -673,7 +675,7 @@ export default function UnifiedFinancePage() {
     <Card size="small" className="uf-batch-card">
       <div className="uf-result-heading"><Space wrap><Text strong>查看批次</Text><Select aria-label="选择财务批次" style={{ minWidth: 260 }} value={batchId || undefined}
         placeholder="尚无批次" options={batchOptions} disabled={editing} onChange={setSelectedBatch} /><StatusTag state={financeBatchReviewState(currentBatch)} />
-        {selectedBatch ? <Button size="small" disabled={editing} onClick={() => { setSelectedBatch(undefined); setAutomaticBatch(latestId); }}>跟随最新批次</Button> : <Text type="secondary">自动跟随最新批次</Text>}</Space>
+        {selectedBatch ? <Button size="small" disabled={editing} onClick={() => { setSelectedBatch(undefined); setAutomaticBatch(latestId); }}>跟随已复算批次</Button> : <Text type="secondary">自动跟随已复算批次</Text>}{latest && latest.id !== reviewed?.id && <Text type="warning">第{latest.id}批尚未通过复算，{reviewed ? `最近通过的是第${reviewed.id}批` : '暂时没有可用结果'}</Text>}</Space>
         <Space wrap><Text type="secondary">待处理备注：{status.data?.pending_notes_count ?? '—'}{status.data?.attention_notes_count ? `，需补充说明：${status.data.attention_notes_count}` : ''}</Text>
           <Button size="small" icon={<DownloadOutlined />} disabled={!batchId} loading={downloadArchive.isPending} onClick={() => downloadArchive.mutate()}>下载本批依据</Button></Space></div>
       <div className="uf-version-line"><span>资料截至：{currentBatch?.cutoff || currentBatch?.as_of || '未登记'}</span>

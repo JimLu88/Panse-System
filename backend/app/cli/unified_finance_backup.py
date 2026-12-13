@@ -429,6 +429,12 @@ def daily_tick(state_root, backup_root, *, now=None, startup=False, backup_fn=cr
                         current.update(state='completed', backup_id=manifest['backup_id'], path=str(path), recovered_ack=True)
                         _write(status_path, current)
                         break
+        # Older schedulers consumed every retry while waiting for the writer.
+        # Allow a single recovery slot, without discarding real IO failures.
+        if (current.get('state') == 'needs_attention' and current.get('error_code') == 'BlockingIOError'
+                and current['attempts'] == 3 and not current.get('lock_recovery')):
+            current.update(attempts=2, lock_recovery=True, state='retry_wait',
+                           previous_lock_failure=dict(current))
         if current.get('state') == 'completed' or current['attempts'] >= 3:
             return current
         if not startup and (now.hour, now.minute) < (3, 30):
@@ -442,6 +448,11 @@ def daily_tick(state_root, backup_root, *, now=None, startup=False, backup_fn=cr
             receipt = backup_fn(state_root, backup_root, schedule_day=today)
             current.update(state='completed', backup_id=receipt['backup_id'], path=receipt['path'],
                            finished_at=datetime.now(ZONE).isoformat(), error_code=None)
+        except BlockingIOError as error:
+            # Never unlock or interrupt another writer. Poll only until day rollover.
+            current.update(attempts=current['attempts'] - 1, state='waiting_for_writer',
+                lock_waits=current.get('lock_waits', 0) + 1, error_code=type(error).__name__,
+                next_retry_at=now.timestamp() + 60)
         except Exception as error:
             current.update(state='needs_attention' if current['attempts'] >= 3 else 'retry_wait',
                 error_code=type(error).__name__, finished_at=datetime.now(ZONE).isoformat())

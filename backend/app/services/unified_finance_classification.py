@@ -264,14 +264,24 @@ def outflow_audit(normalized, result, *, settlement_links=None):
         for key in b.get('fund_cash_event_ids', [])}
     unverified_budgets = {g['id'].removeprefix('voucher_use_unverified:')
         for g in normalized.get('gaps', []) if g.get('code') == 'voucher_use_unverified'}
+    from app.services.unified_finance_parameters import bill_rules
+    words = bill_rules(normalized.get("master_controls"))
     rows, totals = [], {}
     for event in normalized.get('cash_events', []):
         paired = event.get("kind")=="internal_transfer" and event.get("transfer_id")
+        if event.get("kind")=="internal_transfer" and not paired and event["amount_cents"] >= 0:
+            rows.append({**deepcopy(event), "category":"内部往来待配对",
+                "direction":"收入" if event["amount_cents"] >= 0 else "支出",
+                "rule_version":VERSION,"treatment":"本金保留在流水，不计营业收支；尚无唯一对端",
+                "needs_review":True,"evidence_ids":[],"issues":[]})
+            continue
         if event['amount_cents'] >= 0:
             rule = rule_for('refund_in' if event['id'] in legacy_refunds else event.get('source_category'))
-            rows.append({**deepcopy(event), 'name': event.get('name') or event['id'], 'category': '内部划账' if paired else rule['category'],
+            rebate = (not paired and (event.get('account_id') == 'account:企业号' or rule['category'] == '平台费用') and event['amount_cents'] > 0
+                      and any(term in str(event.get('name') or '') for term in words['清算·平台返款']))
+            rows.append({**deepcopy(event), 'name': event.get('name') or event['id'], 'category': '平台消费券返款' if rebate else '内部划账' if paired else rule['category'],
                 'direction': '收入', 'rule_version': VERSION,
-                'treatment': ('内部划账本金，不计收入' if paired else '已关联原付款退款核销；冲回原支出，不另记营业收入'
+                'treatment': ('按平台业务日归集，未逐单核销，不作销售收入' if rebate else '内部划账本金，不计收入' if paired else '已关联原付款退款核销；冲回原支出，不另记营业收入'
                     if event['id'] in refund_uses else '收入流水原件；收入确认见原订单，分类不代表已核销')})
             continue
         identity = event['id']; amount = -event['amount_cents']
@@ -323,6 +333,12 @@ def outflow_audit(normalized, result, *, settlement_links=None):
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
         parts = []
         shown = '内部划账' if paired else rule['category']
+        if not paired and shown == '待核杂费' and any(term in str(event.get('name')) for term in words['清算·推广充值']) and '充值' in str(event.get('name')):
+            shown = '营销推广'
+            parts.append('充值本金，核对预算余额及实际消耗，不能重复计费')
+        if event.get("kind")=="internal_transfer" and not paired:
+            shown = "内部往来待配对"
+            parts.append("缺唯一对端，保留本金，不作费用")
         reserve_label = '保留待核预留'
         if (not paired and reserved == amount and not excess and len(reserve_categories)==1
                 and (shown == '待核杂费' or event.get('source_category') == 'customer_payment')):

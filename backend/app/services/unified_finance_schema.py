@@ -6,6 +6,8 @@ def numeric(*names):
     return [field(n,2,formatter='0') for n in names]
 
 SPECIAL={
+    'calculation_15':META,
+    'calculation_14':META,
     'calculation_13':META,
     'calculation_12':META,
     'calculation_11':META,

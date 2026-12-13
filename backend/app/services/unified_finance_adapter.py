@@ -417,6 +417,13 @@ class UnifiedFinanceFeishuAdapter:
                         if key=='calculation_10' else {'名称','内容/订单','付款月份','分类组','待核金额','处理结果'})
                     visible={name for name in fields if name in desired or any(
                         name==calc.actual_formula_name(key,column) for column in desired)}
+                if key == 'calculation_15':
+                    desired={'月份','覆盖月数','收入','成本','利润','房租','固定费用'}
+                    visible = {name for name in fields if name in {'月份'} or any(
+                        name==calc.actual_formula_name(key,column) for column in desired if column!='月份')}
+                if key == 'calculation_14':
+                    visible = {name for name in fields if name in {'月份','业务日','入账日','订单编号','分类'} or any(
+                        name==calc.actual_formula_name(key,column) for column in ('待清算','商家实扣','未归单返款'))}
                 if key == 'calculation_11':
                     desired={'月份','订单编号','采购单号','分配数量','采购总数量','配件分项','原票金额','本单分摊','替换预估','处理结果'}
                     visible={name for name in fields if name in desired or any(

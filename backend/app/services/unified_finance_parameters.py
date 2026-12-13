@@ -26,6 +26,25 @@ TEXT = "关键词"
 INT = "整数"
 
 
+# Seeds for upgrading an existing 64-row master. Live batches read these
+# from the same authenticated sheet and verify its shape and effective values.
+BILL_RULES = {
+    "月结·玻璃": ("玻璃","逐单玻璃预估作权重"),
+    "月结·五金": ("五金","五金含灯带等，按未覆盖预估分摊"),
+    "月结·电力轨道": ("电力轨道","独立电力轨道"),
+    "月结·轨道": ("轨道|滑轨","与灯带同时出现时按组合配件"),
+    "月结·灯带": ("灯带","仅配合轨道或五金关键词"),
+    "月结·岩板": ("岩板","按未核销岩板预估分摊"),
+    "月结·不自动分摊": ("定金|预付|押金|退|维修|顺丰|打包|房租|工资|货款结算|仅报价|未付|未结算","排除非月结及未付款"),
+    "清算·平台返款": ("超过消费券封顶金额的平台出资合作费用","按业务日归集，不自动当作订单收款"),
+    "清算·推广充值": ("万象台","须同时含充值，不直接确认为消耗"),
+    "清算·消费券": ("消费券|平台出资合作费用","仅已核对订单的结算明细"),
+    "清算·商家承担": ("商家出资","临时全额承担期外的商家实扣标识"),
+}
+def bill_rules(master):
+    return (master or {}).get("bill_rules") or {k:v[0].split("|") for k,v in BILL_RULES.items()}
+
+
 def cell_ref(tid, fields, label, *, current=False):
     prefix = "CurrentValue" if current else "bitable::$table[" + tid + "]"
     return prefix + ".$field[" + fields[label]["field_id"] + "]"
@@ -56,7 +75,7 @@ def unit_for(name):
         return RATE
     if name.endswith(("起始日", "截止日", "生效日", "日整数")):
         return DAY
-    if name.startswith("备注·") or name in GROUPS:
+    if name.startswith("备注·") or name in GROUPS or name in BILL_RULES:
         return TEXT
     return INT
 
@@ -134,11 +153,17 @@ def parse(rows, items, spec):
     if window["start_date"] > window["end_date"] or Decimal(window["estimate_rate"]) + Decimal(result["fin_platform_handling_rate"]) > 1:
         raise ValueError("临时消费券日期或费率错误")
     words = {k: r["设置"].split("|") for k,r in by_name.items() if r["类型"] == TEXT}
+    bill = {k:words[k] for k in BILL_RULES if k in words}
+    if bill and set(bill) != set(BILL_RULES):
+        raise ValueError("缺少月结或消费券参数")
+    terms = [w for k,values in bill.items() if k.startswith("月结·") for w in values]
+    if len(terms) != len(set(terms)):
+        raise ValueError("月结用途重复")
     aliases = {k.split("·",1)[1]: v for k,v in words.items() if k.startswith("备注·")}
     folded = [v.casefold() for entries in aliases.values() for v in entries]
     if len(folded) != len(set(folded)):
         raise ValueError("不同科目出现相同关键词")
-    result[KEY] = cost.encode(dict(aliases=aliases, guards={k: words[k] for k in GROUPS},
+    result[KEY] = cost.encode(dict(**({"bill_rules":bill} if bill else {}), aliases=aliases, guards={k: words[k] for k in GROUPS},
         window=window, rent=live["房租年额（元）"], rent_start=day("房租生效日"),
         source=spec["source"], url=spec["url"], version=cost.digest(sorted((k,r["设置"],live[k]) for k,r in by_name.items()))))
     return result
@@ -170,6 +195,21 @@ MONTH = {**SUMMARY,"订单成本分":"order_cost_cents","期间费用分":"perio
          "最保守利润分":"conservative_profit_cents","常规核算利润分":"aligned_profit_cents"}
 
 
+def month_ranges(months):
+    """Return only contiguous intervals. Unavailable months never imply zero."""
+    by_month = {row['month']:row for row in months}
+    if len(by_month)!=len(months):
+        raise ValueError('重复财务月份')
+    for start in sorted(by_month):
+        group = []
+        for num in range(int(start[5:7]),13):
+            end = f"{start[:4]}-{num:02d}"
+            if end not in by_month:
+                break
+            group.append(by_month[end])
+            yield start, end, list(group)
+
+
 def readback_amounts(observed, result, prefix):
     packed = {}
     datasets = result["datasets"]
@@ -191,6 +231,36 @@ def readback_amounts(observed, result, prefix):
                     raise ValueError("飞书经营状况与月报不符")
                 saved[key] = v
             packed[target][row["id"]] = saved
+    if "coupon_clearing" in datasets:
+        values = observed.get("calculation_14",{})
+        coupons = {}
+        for item in datasets["coupon_clearing"]:
+            got = values[str(prefix)+":"+item["id"]]
+            data = {"coupon_clearing_cents":got["待清算分"],"merchant_cents":got["商家实扣分"],
+                    "platform_credit_cents":got["未归单返款分"]}
+            if any(type(v) is not int or item.get(k)!=v for k,v in data.items()):
+                raise ValueError("消费券清算与独立复核不符")
+            coupons[item["id"]]=data
+        if len(values)!=len(coupons) or len(coupons)!=len(datasets["coupon_clearing"]):
+            raise ValueError("消费券记录重复或缺少")
+        packed["coupon_clearing"]=coupons
+    if "calculation_15" in observed:
+        ranges = {}
+        for first,last,group in month_ranges(rows):
+            key = first + "~" + last
+            rec = observed["calculation_15"][str(prefix)+":"+key]
+            if rec["覆盖月数"] != len(group):
+                raise ValueError("区间月数不符")
+            ranges[key] = {}
+            for label,column in MONTH.items():
+                values = [m.get(column) for m in group]
+                total = sum(values) if all(type(v) is int for v in values) else None
+                if rec[label] != total:
+                    raise ValueError("区间合计不符")
+                ranges[key][column] = rec[label]
+        if len(ranges)!=len(observed["calculation_15"]):
+            raise ValueError("区间重复或缺少")
+        packed['ranges']=ranges
     return packed
 
 
@@ -211,10 +281,12 @@ def persist_amounts(db, batch, amounts):
 def returned_rows(db,batch,dataset):
     from app.services import unified_finance_store as store
     signature = (batch.verification or {}).get("feishu_amounts_hash")
-    if not signature or dataset not in ("months","orders"):
+    if not signature or dataset not in ("months","orders","ranges","coupon_clearing"):
         return None
     receipt = store.control(db, f"feishu_amounts:{batch.id}")
     if (receipt is None or store.digest(receipt.payload)!=signature or
             receipt.payload["result_hash"]!=batch.result_hash or receipt.payload["batch_id"]!=batch.id):
         raise ValueError("飞书回传凭证不一致")
+    if dataset in ("ranges","coupon_clearing"):
+        return receipt.payload["datasets"].get(dataset)
     return receipt.payload["datasets"][dataset]

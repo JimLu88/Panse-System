@@ -72,6 +72,7 @@ def full(parts):
 
 
 def test_generation_is_stable_and_expansion_creates_new_generation():
+    assert topology_generation({'foundation_04':['foundation_04']})!='g13c75c455a49'
     assert topology_generation({'b':['b'],'a':['a','a2']})==topology_generation({'a':['a','a2'],'b':['b']})
     assert topology_generation({'a':['a','a2']})!=topology_generation({'a':['a','a2','a3']})
     with pytest.raises(ValueError,match='generation_topology_mismatch'):

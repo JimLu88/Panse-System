@@ -32,7 +32,12 @@ KNOWN_FLAGS.update(purchase_formulas.KNOWN_FLAGS)
 from app.services import unified_finance_cost_tables as cost_tables
 KNOWN_FLAGS.update(cost_tables.KNOWN_FLAGS)
 
+from app.services.unified_finance_parameters import MONTH, month_ranges
+KNOWN_FLAGS["calculation_15"] = {name:"齐全"+str(i) for i,name in enumerate(MONTH)}
+
 INPUT_FIELDS = {
+    "calculation_15": [field(n,2) for n in ("起月","止月",*KNOWN_FLAGS["calculation_15"].values())],
+    "calculation_14": [field("入账日"),field("业务日"),field("扣款分",2),field("返还分",2)],
     "foundation_14": [field("预算编号"), field("事件类型"), field("事件金额分", 2)],
     "foundation_21": [field(name, 2) for name in ("净到账分", "实扣费用分", "到账已核", "扣费已核")],
     "calculation_01": [field("预算编号"), field("预算预留", 2), field("产品公式编号"), field("使用产品公式", 2)],
@@ -104,6 +109,28 @@ def install_extensions(calc):
     calc.formula(key, "预算费用分", f"{funded}-{refunded}")
     calc.formula(key, "未来现金分", "0")
 
+    key = "calculation_15"
+    calc.formula("calculation_04","月份整数", f'VALUE(SUBSTITUTE({calc.ref("calculation_04","月份")},"-",""))')
+    source = calc.ref("calculation_04","月份整数",True)
+    filters = [f'{source}>={calc.ref(key,"起月")}', f'{source}<={calc.ref(key,"止月")}']
+    for label in ("覆盖月数",*MONTH):
+        count = label == "覆盖月数"
+        expr = calc.filtered("calculation_04","记录编号" if count else label,key,
+            [("批次","批次")],extra=filters,function="COUNTA" if count else "SUM")
+        if not count:
+            flag = calc.ref(key,KNOWN_FLAGS[key][label])
+            expr = f'IF({flag}=1,{expr},"待核金额")'
+        calc.formula(key,label,expr)
+    for name in ("收入","成本","利润","房租","固定费用"):
+        flag = calc.ref(key,KNOWN_FLAGS[key][name+"分"])
+        calc.formula(key,name,f'IF({flag}=1,{calc.ref(key,name+"分")}/100,"待核金额")')
+    key = "calculation_14"
+    r = lambda n: calc.ref(key,n)
+    calc.formula(key,"待清算分",f'IF({r("分类")}="订单代垫",{r("扣款分")}-{r("返还分")},0)')
+    calc.formula(key,"商家实扣分",f'IF({r("分类")}="商家实扣",{r("扣款分")}-{r("返还分")},0)')
+    calc.formula(key,"未归单返款分",f'IF({r("分类")}="平台返款待归单",{r("返还分")},0)')
+    for name in ("待清算","商家实扣","未归单返款"):
+        calc.formula(key,name,f'SUM({r(name+"分")})/100')
     key = "calculation_06"
     r = lambda name: calc.ref(key, name)
     kind = r("类型")
@@ -118,8 +145,9 @@ def install_extensions(calc):
     refund = calc.filtered("foundation_06", "退款分", key, order_matches)
     received = calc.filtered("foundation_21", "净到账分", key, order_matches)
     fees = calc.filtered("foundation_21", "实扣费用分", key, order_matches)
-    calc.formula(key, "核算待收分", f'IF({kind}="应收",MAX(0,{gross}-{refund}-{received}-{fees}),0)')
-    calc.formula(key, "核算待退分", f'IF({kind}="应收",MAX(0,{received}+{fees}-({gross}-{refund})),0)')
+    advance = calc.filtered("calculation_14", "待清算分", key, order_matches)
+    calc.formula(key, "核算待收分", f'IF({kind}="应收",MAX(0,{gross}-{refund}-{received}-{fees}-{advance}),0)')
+    calc.formula(key, "核算待退分", f'IF({kind}="应收",MAX(0,{received}+{fees}+{advance}-({gross}-{refund})),0)')
     cash = calc.formula(key, "可用合计分", f'IF({kind}="现金预测",'
                         + calc.filtered("calculation_05", "当前可用核算分", key, [("批次", "批次")]) + ',0)')
 
@@ -223,6 +251,17 @@ def build_extension_rows(calc, result, snapshot):
         row[flag] = _known(totals.get(key))
     rows["calculation_06"].append(row)
     from app.services.unified_finance_price_formulas import build_price_rows
+    rows["calculation_15"] = []
+    months = result["datasets"].get("historical_months", result["datasets"].get("months",[]))
+    for first,last,group in month_ranges(months):
+        row = _base(calc, first+"~"+last, month=first+"~"+last)
+        row.update(起月=int(first.replace("-","")),止月=int(last.replace("-","")))
+        for name,flag in KNOWN_FLAGS["calculation_15"].items():
+            row[flag] = int(all(type(m.get(MONTH[name])) is int for m in group))
+        rows["calculation_15"].append(row)
+    rows["calculation_14"] = [{**calc.base_row(item), "入账日":item.get("date") or "",
+        "业务日":item.get("business_date") or "", "扣款分":item["debit_cents"], "返还分":item["credit_cents"]}
+        for item in result["datasets"].get("coupon_clearing",[])]
     rows.update(purchase_formulas.build_rows(calc, result))
     for key, price_rows in build_price_rows(calc, result, snapshot).items():
         rows.setdefault(key, []).extend(price_rows)
@@ -287,6 +326,21 @@ def expected_extension_values(calc, result):
         for key, values in mapping.items():
             expected.setdefault(key,{}).update(values)
     expected.update(center.expected_values(calc,result))
+    expected["calculation_15"] = {}
+    months = result["datasets"].get("historical_months",result["datasets"].get("months",[]))
+    for first,last,group in month_ranges(months):
+        values = {"覆盖月数":len(group)}
+        for label,k in MONTH.items():
+            amounts = [r.get(k) for r in group]
+            values[label] = sum(amounts) if all(type(v) is int for v in amounts) else None
+        for name in ("收入","成本","利润","房租","固定费用"):
+            values[name]=values[name+"分"]
+        expected["calculation_15"][f"{calc.batch}:{first}~{last}"] = values
+    expected["calculation_14"] = {f"{calc.batch}:{item['id']}":{
+        "待清算分":item["coupon_clearing_cents"],"商家实扣分":item["merchant_cents"],
+        "未归单返款分":item["platform_credit_cents"]} for item in result["datasets"].get("coupon_clearing",[])}
+    for row in expected["calculation_14"].values():
+        row.update({name:row[name+"分"] for name in ("待清算","商家实扣","未归单返款")})
     expected.update(purchase_formulas.expected_values(calc))
     expected.update(cost_tables.expected_values(calc, result))
     from app.services.unified_finance_return_disposal import expected_return_disposal_values

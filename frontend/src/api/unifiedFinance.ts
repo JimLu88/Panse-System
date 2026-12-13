@@ -28,6 +28,7 @@ export interface UnifiedFinanceStatus {
   production_unchanged: boolean;
   active_version_id?: string | number | null;
   published_version_id?: string | number | null;
+  reviewed_batch?: FinanceBatch | null;
   latest_batch?: FinanceBatch | null;
   batch?: FinanceBatch | null;
   batches?: FinanceBatch[];
@@ -190,6 +191,7 @@ export const saveUnifiedFinanceNote = (body: FinanceNoteInput) =>
 
 export interface FinanceAccountControl {
   account: string; month: string; ok: boolean; full_month: boolean; movements_verified?: boolean;
+  fragment_check?: {matched_rows:number; original_rows:number; erp_without_unique_match:number};
   source_controls: Record<string, unknown>; erp_controls: Record<string, unknown>;
   issue_messages?: string[]; missing_rows: number; extra_rows: number; as_of?: string;
 }

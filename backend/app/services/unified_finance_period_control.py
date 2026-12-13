@@ -282,6 +282,7 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
         target = min(target,cutoff)
     if target.date()<first:raise ValueError('cutoff_before_requested_month')
     issues, accepted, source, statistics = [], [], None, []
+    fragments = {}
     for document in documents:
         if document.get('account') != account:
             continue
@@ -292,6 +293,20 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
             begin, end = _stamp(c['coverage_start']), _stamp(c['coverage_end'])
         except (KeyError, ValueError, TypeError):
             issues.append('statement_coverage_missing'); continue
+        # Preserve partial original evidence without treating it as full-month balances.
+        if (document.get('basis') != 'transaction_statistics' and begin <= target
+                and end >= datetime.combine(first,time(),TZ)
+                and not set(document.get('issues',[])).difference({
+                    'missing_or_invalid_control:opening_cents','missing_or_invalid_control:closing_cents'})
+                and all(type(c.get(k)) is int and c[k] == document.get('measured',{}).get(k)
+                        for k in ('row_count','income_cents','expense_cents'))
+                and c['row_count'] == len(document.get('rows',[]))):
+            for r in document['rows']:
+                when = _stamp(r['timestamp'])
+                if (begin <= when <= min(end,target) and when.date() >= first
+                        and type(r.get('amount_cents')) is int and r.get('transaction_no')):
+                    key=(r['transaction_no'],r['kind'],when.isoformat(),r['amount_cents'],r.get('balance_cents'))
+                    fragments.setdefault(key,set()).add(document['sha256'])
         if begin.date() != first or begin.time() != time() or end != target:
             continue
         if document.get('basis') == 'transaction_statistics':
@@ -351,6 +366,15 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
         'erp_controls': totals, 'missing_rows': sum(missing.values()) if source is not None else None,
         'extra_rows': sum(extra.values()) if source is not None else None,
         'cash_digest': cash_digest(projections), 'cash_ids': sorted(seen_ids)}
+    if fragments:
+        # One original movement can appear in overlapping exports. Never
+        # certify the balance or allocate an ambiguous duplicate.
+        count = Counter(observed)
+        matched = [key for key in fragments if count[key] == 1]
+        result['fragment_check'] = dict(original_rows=len(fragments), matched_rows=len(matched),
+            unmatched_rows=len(fragments)-len(matched), erp_without_unique_match=len(observed)-len(matched),
+            matched_net_cents=sum(key[3] for key in matched),
+            document_hashes=sorted(set().union(*fragments.values())))
     if statistics:
         result['transaction_statistics'] = statistics
     result['movements_verified'] = bool(accepted) and not missing and not extra and all(

@@ -18,7 +18,7 @@ from app.services.unified_finance_cost_tables import TABLES as COST_TABLES
 FORMULA_LOGICAL_TABLES = frozenset({
     'foundation_04', 'foundation_06', 'foundation_12', 'foundation_13',
     'foundation_14', 'foundation_19', 'foundation_21', 'foundation_25',
-    *(f'calculation_{number:02d}' for number in range(1, 14)),
+    *(f'calculation_{number:02d}' for number in range(1, 16)),
     *COST_TABLES,
 })
 
@@ -42,7 +42,9 @@ def normalized_parts(parts):
 def topology_generation(parts):
     """Stable for the same ordered physical ownership; grows on new shards."""
     canonical = normalized_parts(parts)
-    value = 'cost-policy-20261212-v3:' + json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    # Receipt clearing and supplier shares have new dependencies even when
+    # the shard count stays fixed. Preserve previously sealed formula columns.
+    value = 'reconcile-20261213-v4:' + json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return 'g' + hashlib.sha256(value.encode('utf-8')).hexdigest()[:12]
 
 
