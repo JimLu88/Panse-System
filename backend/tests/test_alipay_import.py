@@ -121,3 +121,41 @@ def test_import_dedup_normalizes_across_separate_imports(db_session):
         db_session, "交易时间,交易流水号,交易类型,收支金额\n2026-04-28,T301,交易分账,99.00\n", account="企业号")
     assert r.inserted == 0
     assert r.skipped_duplicate == 1
+
+
+def _business_rows(balances, kind="交易退款"):
+    return ("账务流水号,业务流水号,发生时间,收入金额,支出金额,账户余额,业务类型\n" +
+            "".join(f"L{i},B01,2026-12-05 20:50:{i:02d},0,-20.41,{bal},{kind}\n"
+                    for i,bal in enumerate(balances)))
+
+
+def test_repeated_refund_with_distinct_balances_and_reimport(db_session):
+    balances = ['14820.55','14800.14','14779.73','14759.32']
+    for order in (balances, balances[::-1]):
+        report = alipay_import.import_alipay_csv(db_session, _business_rows(order + order), account="企业号")
+        assert report.inserted == (4 if order==balances else 0)
+        assert report.skipped_duplicate == 8-report.inserted
+    flows=db_session.query(AlipayFlow).all()
+    assert len({r.sync_key for r in flows})==4 and sum(r.amount for r in flows)==Decimal('-81.64')
+
+
+def test_business_mixed_alias_and_pending_file(db_session):
+    for name,values,count in (('分账',['0'],1), ('交易分账',['0','1'],1), ('分账',['1',''],0)):
+        r=alipay_import.import_alipay_csv(db_session,_business_rows(values,name),account="企业号",commit=False)
+        assert r.inserted==count
+    db_session.commit()
+    assert db_session.query(AlipayFlow).count()==2
+
+
+def test_unproven_balance_keeps_conservative_key(db_session):
+    for account in ('企业号','主力号'):
+        assert alipay_import.import_alipay_csv(db_session,_business_rows(['']),account=account).inserted==1
+        assert alipay_import.import_alipay_csv(db_session,_business_rows(['33','32']),account=account).inserted==0
+
+
+def test_only_enterprise_original_gets_balance_discriminator(db_session):
+    assert alipay_import.import_alipay_csv(db_session,_business_rows(['33','32']),account='主力号').inserted==1
+    data=[dict(transaction_no="B01",transaction_type="交易退款",amount="-20.41",balance=b) for b in ('33','32')]
+    assert alipay_import.import_alipay_rows(db_session,data,account='企业号').inserted==1
+    bad=alipay_import.import_alipay_csv(db_session,_business_rows(['nan','1e20','1.333']),account='企业号')
+    assert bad.skipped_invalid==3 and bad.inserted==0

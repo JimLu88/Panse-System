@@ -173,7 +173,7 @@ def import_alipay_bill(
         # 合成带符号金额: 收入正 / 支出负 (与历史企业号流水 amount 符号一致)。
         amount = income - abs(expense)
         # transaction_no 用『业务流水号』(28/32位) 与历史企业号流水一致, 避免重复计数;
-        # 一个业务流水号下的收款+手续费是不同 type/amount, 去重键 (no,type,amount) 不会误判。
+        # 同号、同类、同额也可能连续发生。企业原件须再核对交易后余额。
         rows.append({
             "transaction_no": g("业务流水号"),
             "transaction_time": g("发生时间"),
@@ -184,7 +184,8 @@ def import_alipay_bill(
             "balance": g("账户余额"),
             "remark": " ".join(x for x in (g("商品名称"), g("备注")) if x)[:500] or None,
         })
-    return import_alipay_rows(db, rows, account=account, report=report, commit=commit)
+    return import_alipay_rows(db, rows, account=account, report=report, commit=commit,
+                             enterprise_bill=account == "企业号")
 
 
 def import_alipay_personal_csv(
@@ -373,15 +374,23 @@ def _reconcile_personal_daily(
 def import_alipay_rows(
     db: Session, rows: list[dict[str, Any]], *, account: str,
     report: Optional[AlipayImportReport] = None, commit: bool = True,
+    enterprise_bill: bool = False,
 ) -> AlipayImportReport:
     """把已规范化的流水行(payload dict 列表)写入 AlipayFlow, 带去重。
 
     供 CSV 导入 与 截图 OCR(parse_alipay_flow_screenshot)共用。
-    去重键含「交易类型 + 金额」: 同号配对流水(在线支付货款 + 分账手续费)都能入库,
-    仅「同号 + 同类型 + 同金额」才算真重复 (与 uq_alipay_flow_acct_no / migration 0039 一致)。
+    企业资金原件按 0057 的五列去重。无余额的旧行不能证明另一笔，
+    保持旧判断。个人、标准 CSV 和 OCR 不据余额改变身份。
     """
     report = report or AlipayImportReport()
-    seen: set[tuple] = set()
+    detailed = enterprise_bill and account == "企业号"
+    seen: dict[tuple, set] = {}
+    if detailed:
+        # Some multi-file transactions disable autoflush.
+        for row in getattr(db, "new", ()):
+            if isinstance(row, AlipayFlow) and row.account == account:
+                key = (row.transaction_no, _dedup_type(row.transaction_type), row.amount)
+                seen.setdefault(key, set()).add(row.balance)
     for payload in rows:
         tx_no = (payload.get("transaction_no") or "").strip()
         amount = _decimal(payload.get("amount"))
@@ -391,25 +400,30 @@ def import_alipay_rows(
         tx_type = payload.get("transaction_type")
         nat_type = _dedup_type(tx_type)   # 分账/交易分账 归一, 防同笔双入
         nat_key = (tx_no, nat_type, amount)
-        if nat_key in seen:
+        balance = _decimal(payload.get("balance"))
+        if detailed and balance is not None and (
+            not balance.is_finite() or abs(balance) >= Decimal("1e12")
+            or balance != balance.quantize(Decimal("0.01"))
+        ):
+            report.skipped_invalid += 1
+            continue
+        balances = seen.setdefault(nat_key, set())
+        if balances and (not detailed or balance is None or None in balances or balance in balances):
             report.skipped_duplicate += 1
             continue
         # DB 存在性: 归一类型(分账∪交易分账)匹配所有别名; 其它(含 NULL)保持原精确比对(== 处理 IS NULL)
         variants = [nat_type] + [k for k, v in _DEDUP_TYPE_ALIASES.items() if v == nat_type]
         type_cond = (AlipayFlow.transaction_type.in_(variants) if len(variants) > 1
                      else AlipayFlow.transaction_type == tx_type)
-        if db.execute(
-            select(AlipayFlow.id).where(
-                AlipayFlow.account == account,
-                AlipayFlow.transaction_no == tx_no,
-                type_cond,
-                AlipayFlow.amount == amount,
-            )
-        ).first():
+        query = select(AlipayFlow.id).where(
+            AlipayFlow.account == account, AlipayFlow.transaction_no == tx_no,
+            type_cond, AlipayFlow.amount == amount)
+        if detailed and balance is not None:
+            query = query.where((AlipayFlow.balance == balance) | AlipayFlow.balance.is_(None))
+        if db.execute(query).first():
             report.skipped_duplicate += 1
-            seen.add(nat_key)
             continue
-        seen.add(nat_key)
+        balances.add(balance)
         flow = AlipayFlow(
             account=account,
             transaction_no=tx_no,
@@ -419,7 +433,7 @@ def import_alipay_rows(
             counterparty_account=payload.get("counterparty_account"),
             amount=amount,
             related_order_no=payload.get("related_order_no"),
-            balance=_decimal(payload.get("balance")),
+            balance=balance,
             reconciliation_status=payload.get("reconciliation_status") or "open",
             reconciliation_type=payload.get("reconciliation_type"),
             remark=payload.get("remark"),

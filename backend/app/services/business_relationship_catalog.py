@@ -416,7 +416,7 @@ EDGES = [
 # not new workflow steps and not an assertion that a deployment has run them.
 NODES += [
     node('after.remark','支付宝客户退款备注','after','keyword / unique order / actual amount','services/customer_refund_remark.py','def resolve','差价和售后关键词；订单号任意位置；冲突和金额不符保留待核对。'),
-    node('after.alipay_import','支付宝原始流水导入','after','AlipayFlow.platform_order_no','services/alipay_import.py','def import_alipay_rows','保留原始关联字段、备注与实付，只补派生订单号。'),
+    node('after.alipay_import','支付宝原始流水导入','after','AlipayFlow.platform_order_no','services/alipay_import.py','def import_alipay_rows','企业资金账单同号同类同额另核交易后余额，缺余额不推定多笔。保留原始关联字段、备注与实付，只补派生订单号。'),
     node('after.excel_import','支付宝表格导入','after','AlipayFlow.platform_order_no','services/excel_importer.py','def _commit_alipay_flows','同一备注规则，不改变原始流水金额。'),
     node('after.classify','客户支出分类','after','reconciliation_type','services/smart_matching_service.py','def _classify','差价退款优先于货款；内部转账和人工/已确认关联保护。'),
     node('after.ledger','个人支付宝售后关联账','after','AfterSalesPaymentLink','services/aftersales_payment_link_service.py','def persist_scan','唯一真实订单自动关联；明确旧订单号的差价补偿可关联已取消订单；不改订单退款状态。'),
