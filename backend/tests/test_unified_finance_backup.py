@@ -148,3 +148,39 @@ def test_corrupt_recovery_candidate_is_not_adopted_or_an_endless_scan(state,tmp_
     (rejected/'manifest.json').write_text('{}')
     result=backup.daily_tick(state,output,now=datetime(2026,12,3,4,0,tzinfo=backup.ZONE))
     assert result['state']=='completed' and result['rejected_backup_ids']==[rejected.name]
+
+
+def test_large_backup_progress_past_old_deadline():
+    t = [0]
+    watch = backup._copy_watchdog(20 * 1024**3, clock=lambda: t[0])
+    for i in range(1, 31):
+        t[0] = i * 60
+        watch(sqlite3.SQLITE_OK, 31-i, 31)
+    watch(sqlite3.SQLITE_DONE, 0, 31)
+
+
+@pytest.mark.parametrize("status,remaining", [(sqlite3.SQLITE_BUSY, 0),
+                                             (sqlite3.SQLITE_OK, 90),
+                                             (sqlite3.SQLITE_OK, 99)])
+def test_stuck_copy_cannot_reset_idle_limit(status, remaining):
+    t = [0]
+    watch = backup._copy_watchdog(20 * 1024**3, clock=lambda: t[0])
+    t[0] = 10
+    watch(sqlite3.SQLITE_OK, 90, 100)
+    t[0] = 110
+    watch(status, remaining, 100)
+    t[0] = 131
+    with pytest.raises(TimeoutError, match='sqlite_backup_stalled'):
+        watch(status, remaining, 100)
+
+
+@pytest.mark.parametrize('size,seconds', [(8 * 1024**2, 121), (100 * 1024**3, 3600)])
+def test_total_copy_deadline_even_with_progress(size, seconds):
+    t = [0]
+    watch = backup._copy_watchdog(size, clock=lambda: t[0])
+    for elapsed in range(60, seconds + 1, 60):
+        t[0] = elapsed
+        watch(sqlite3.SQLITE_OK, 4000-elapsed, 4000)
+    t[0] = seconds + 1
+    with pytest.raises(TimeoutError, match='sqlite_backup_time_limit'):
+        watch(sqlite3.SQLITE_OK, 1, 4000)

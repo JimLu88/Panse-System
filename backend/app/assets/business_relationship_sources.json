@@ -22,7 +22,7 @@
     "backend/app/cli/bed_quote_validate.py": "8ba82288d32b0d09094c9ef7b03dc723da9c3bd221a2e27bc380f07a4da88acf",
     "backend/app/cli/custom_quote_verify.py": "11062052a63450d4a29909654bd5861f75281e15b40ab59cf0c6803ad0b5568f",
     "backend/app/cli/unified_finance.py": "eb086dff9b8882c98c970ead9513b13338114c912bae4aca78739f0dbdc44354",
-    "backend/app/cli/unified_finance_backup.py": "de087123dcd91d1e7abf6bb5a11a712fabeec6793554f6299031265b57d6137a",
+    "backend/app/cli/unified_finance_backup.py": "b8b4a2f848173654b7fa0e89ca21b41f2a210520a80119c057244208a8d6c378",
     "backend/app/dependencies.py": "0e55ab3b5d6516ae4d13e4f0a0d92671c2cbd41dea0ca27578e806052d02c233",
     "backend/app/isolated_store.html": "7435459b44d5012320bb4bf1ce4a21ae3c0f2f48d53cebb25829d1366fc15b35",
     "backend/app/isolated_store.py": "16632254a8f5e328abc702ed10d3b988b1b6a8408ce54cb407f5dff6b34254b9",

@@ -207,16 +207,35 @@ def _database_check(path):
         return {'integrity':'ok', 'tables':sorted(names)}
 
 
+def _copy_watchdog(size_bytes, clock=time.monotonic):
+    # A multi-GB NAS copy can make steady progress well past two minutes.
+    # Allow 8 MiB/s plus startup, bounded to one hour. Busy callbacks and
+    # restarts must not extend the deadline or count as forward progress.
+    started = last_progress = clock()
+    limit = min(3600, 120 + size_bytes / (8 * 1024 * 1024))
+    best = 0
+
+    def progress(status, remaining, total):
+        nonlocal best, last_progress
+        now = clock()
+        if now - started > limit:
+            raise TimeoutError('sqlite_backup_time_limit')
+        if now - last_progress > 120:
+            raise TimeoutError('sqlite_backup_stalled')
+        if status == sqlite3.SQLITE_OK and total - remaining > best:
+            best = total - remaining
+            last_progress = now
+    return progress
+
+
 def _online_backup(source, destination):
     # Caller holds a RESERVED write lock on a DIFFERENT connection. Backing up
     # that same write-transaction connection would wait for itself indefinitely.
     with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as reader, \
             closing(sqlite3.connect(destination)) as writer:
-        deadline = time.monotonic() + 120
-        def progress(_status, _remaining, _total):
-            if time.monotonic() > deadline:
-                raise TimeoutError('sqlite_backup_time_limit')
-        reader.backup(writer, pages=256, progress=progress, sleep=0.01)
+        # SQLite page count includes committed WAL pages, unlike file size.
+        size = reader.execute('PRAGMA page_count').fetchone()[0] * reader.execute('PRAGMA page_size').fetchone()[0]
+        reader.backup(writer, pages=256, progress=_copy_watchdog(size), sleep=0.01)
         writer.execute('PRAGMA journal_mode=DELETE')
     with destination.open('r+b') as stream:
         os.fsync(stream.fileno())
