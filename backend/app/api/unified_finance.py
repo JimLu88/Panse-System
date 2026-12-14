@@ -145,10 +145,19 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
         raise HTTPException(422,'起止月份须属于所选年度')
     query_dataset=('historical_months' if monthly and 'historical_months' in
         batch.source_manifest.get('counts',{}) else dataset)
-    records=db.scalars(select(UnifiedFinanceRow).where(UnifiedFinanceRow.batch_id==batch_id,
-        UnifiedFinanceRow.table_key==query_dataset).order_by(UnifiedFinanceRow.id)).all() if dataset else []
+    records = []
     if dataset:
+        # ORDER BY id makes SQLite walk the whole batch. Read the contiguous
+        # (batch_id, table_key, row_id) slice, then restore insertion order
+        # for pagination. Still verify every row, including off-page rows.
+        row = UnifiedFinanceRow
+        records = db.execute(
+            select(row.id, row.row_id, row.content_hash, row.payload)
+            .where(row.batch_id == batch_id, row.table_key == query_dataset)
+            .order_by(row.row_id)
+        ).all()
         _check_archive_rows(batch, query_dataset, records)
+        records.sort(key=lambda record: record.id)
     available_years=sorted({int(str(r.payload.get('month'))[:4]) for r in records
         if str(r.payload.get('month') or '')[:4].isdigit()}) if monthly else []
     if actuals is not None and (not isinstance(actuals,dict) or set(actuals)!={record.row_id for record in records}):

@@ -14,7 +14,7 @@ import re
 from collections import defaultdict
 from contextlib import closing
 
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 
 from app.models.unified_finance import UnifiedFinanceBatch, UnifiedFinanceControl, UnifiedFinanceNote, UnifiedFinanceRow
 from app.services import unified_finance_catalog as catalog
@@ -125,8 +125,11 @@ def save_note(db, *, batch_id, table_key, row_id, note, expected_revision, autho
     return row
 
 
-def _latest(db):
-    rows = db.scalars(select(UnifiedFinanceNote).order_by(UnifiedFinanceNote.id)).all()
+def _latest(db, table_key=None):
+    statement = select(UnifiedFinanceNote)
+    if table_key is not None:
+        statement = statement.where(UnifiedFinanceNote.table_key == table_key)
+    rows = db.scalars(statement.order_by(UnifiedFinanceNote.id)).all()
     return {(r.table_key, r.row_id): r for r in rows}
 
 
@@ -425,9 +428,23 @@ def apply_notes(db, snapshot, *, persist=True):
     return result
 
 
+def _status_controls(db, namespace):
+    # These internal keys use a literal lower-case namespace followed by ':'.
+    # SQLite LIKE scans unrelated (often very large) archived controls and
+    # treats '_' as a wildcard. The binary key index covers [name:, name;).
+    key = UnifiedFinanceControl.key
+    query = select(UnifiedFinanceControl).where(
+        key >= namespace + ":", key < namespace + ";"
+    )
+    if db.get_bind().dialect.name == "sqlite":
+        # Preserve the previous scan order if several conflicts share a row.
+        query = query.order_by(literal_column("rowid"))
+    return db.scalars(query).all()
+
+
 def note_statuses(db, table_key):
-    latest = _latest(db)
-    rows = db.scalars(select(UnifiedFinanceControl).where(UnifiedFinanceControl.key.like("note_latest_outcome:%"))).all()
+    latest = _latest(db, table_key)
+    rows = _status_controls(db, "note_latest_outcome")
     output = {}
     for row in rows:
         value = row.payload
@@ -436,7 +453,7 @@ def note_statuses(db, table_key):
             continue
         output[note.row_id] = {"note_state": value["state"], "note_reason": value["reason"],
             "note_action": value["action"], "processed_row_version": value["row_version"]}
-    conflicts = db.scalars(select(UnifiedFinanceControl).where(UnifiedFinanceControl.key.like("feishu_note_active_conflict:%"))).all()
+    conflicts = _status_controls(db, "feishu_note_active_conflict")
     for row in conflicts:
         value = row.payload
         if value.get("table_key") != table_key or value.get("resolved"):
@@ -450,7 +467,7 @@ def note_statuses(db, table_key):
             "note_action": "核对并恢复这条记录的原关联后自动解除，无需重复填写备注。" if identity_problem else "核对两份说明后，将同一列改成最终一致的备注。",
             "processed_row_version": value.get("local_revision", 0),
             "remote_note": value.get("remote_text"), "local_note": note.note if note else ""}
-    unknown = db.scalars(select(UnifiedFinanceControl).where(UnifiedFinanceControl.key.like("feishu_note_push:%"))).all()
+    unknown = _status_controls(db, "feishu_note_push")
     for row in unknown:
         value = row.payload
         if value.get("table_key") != table_key or value.get("state") not in {"claimed", "unknown"}:
