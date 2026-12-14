@@ -10,7 +10,7 @@ COMPONENT_LABELS = {'rock_slab':'岩板', 'drawer_rail':'抽屉轨道', 'led_str
     'aluminum_rail':'铝合金轨道', 'finished_goods':'外购成品',
     'rail_led':'轨道灯带配件', 'hardware':'五金配件'}
 KNOWN_FLAGS = {TABLE: {name: '分摊输入已知' for name in OUTPUTS}}
-KNOWN_FLAGS[TABLE].update({'原票金额':'分摊输入已知','本单分摊':'分摊输入已知','替换预估':'预估替换已知'})
+KNOWN_FLAGS[TABLE].update({'整票金额':'分摊输入已知','本期分摊总额':'分摊输入已知','原票金额':'分摊输入已知','本单分摊':'分摊输入已知','替换预估':'预估替换已知'})
 
 
 def install(calc):
@@ -28,7 +28,7 @@ def install(calc):
     ahead = f'OR({calc.ref(TABLE,"余数",True)}>{remainder},AND({calc.ref(TABLE,"余数",True)}={remainder},{calc.ref(TABLE,"稳定顺序",True)}<{r("稳定顺序")}))'
     rank = calc.formula(TABLE, '尾差顺位', calc.filtered(TABLE, '记录编号', TABLE, matches, extra=[ahead], function='COUNTA'))
     calc.formula(TABLE, '实分摊分', f'IF({r("分摊输入已知")}=1,{base}+IF({rank}<{tail},1,0),0)')
-    for label,operand in (('原票金额','采购原额分'),('本单分摊','实分摊分'),('替换预估','替换原预估分')):
+    for label,operand in (('整票金额','原票全额分'),('本期分摊总额','账期金额分'),('原票金额','采购原额分'),('本单分摊','实分摊分'),('替换预估','替换原预估分')):
         calc.formula(TABLE,label,f'IF({r(KNOWN_FLAGS[TABLE][label])}=1,{r(operand)}/100,"待核金额")')
     for spec in (field('使用采购公式', 2, formatter='0'), field('采购分配依赖')):
         calc.ensure_input_field('foundation_13', spec)
@@ -63,7 +63,8 @@ def build_rows(calc, result):
                 (r.get('remainder')==item.get('remainder') and r.get('sequence',0)<item.get('sequence',0)))) if known else None,
             item.get('allocated_cents'))))
         expected[row['记录编号']]['账期金额分'] = item.get('amount_cents',0)
-        expected[row['记录编号']].update({'原票金额':item.get('amount_cents'),
+        expected[row['记录编号']].update({'整票金额':item.get('bill_total_cents',item.get('amount_cents')),
+            '本期分摊总额':item.get('amount_cents'),'原票金额':item.get('amount_cents'),
             '本单分摊':item.get('allocated_cents'),'替换预估':item.get('replaced_estimate_cents')})
     calc._unified_purchase_expected = {TABLE: expected}
     return {TABLE: rows}

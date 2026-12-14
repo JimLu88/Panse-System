@@ -26,6 +26,8 @@ MAIN_KNOWN_FLAGS={
 }
 
 
+from app.services.unified_finance_calculation_center import SUMMARY_DISPLAY
+
 class FormulaCalculation:
     def __init__(self,client,batch_id,*,prepared_fields=None,table_parts=None,
                  formula_generation=None,formula_budget=None):
@@ -271,6 +273,11 @@ class FormulaCalculation:
                 cons=self.formula(dest,'最保守利润分',f'{net}-{total}')
                 self.formula(dest,'常规核算利润分',f'{cons}+{unrem}')
 
+            if dest in ('calculation_03','calculation_04'):
+                for label, column in SUMMARY_DISPLAY.items():
+                    flag = MAIN_KNOWN_FLAGS[dest][column]
+                    self.formula(dest, label, f'IF({self.ref(dest,flag)}=1,{self.ref(dest,column)}/100,"待核金额")')
+
     def base_row(self,row):
         ident=str(row['id'])
         return {'内容/订单':str(row.get('order_no') or row.get('order_id') or row.get('month') or ident),
@@ -350,6 +357,8 @@ class FormulaCalculation:
                        '最保守利润分':'conservative_profit_cents','常规核算利润分':'aligned_profit_cents'}
         monthly = result['datasets'].get('historical_months', result['datasets']['months'])
         expected['calculation_04']={self.batch+':'+r['id']:{name:r.get(key) for name,key in month_mapping.items()} for r in monthly}
+        for values in expected['calculation_04'].values():
+            values.update({label:values[column] for label,column in SUMMARY_DISPLAY.items()})
         expected['calculation_03']=expected['calculation_04']
         expected['calculation_02']={self.batch+':'+r['id']:{name:r[key] for name,key in mapping.items() if key not in ('order_cost_cents','period_cost_cents')} for r in result['datasets']['orders']}
         return expected

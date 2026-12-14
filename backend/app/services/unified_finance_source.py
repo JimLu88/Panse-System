@@ -209,6 +209,56 @@ def snapshot_from_session(db) -> dict:
     return out_raw
 
 
+def transfer_pairs(rows, as_of, timestamp, direction_overrides, date_overrides, gap):
+    """One balance statement and one wallet export for the same credit.
+    An extra debit is only a transfer if BOTH accounts and the timestamp agree.
+    """
+    groups = defaultdict(list)
+    for row in rows:
+        number = str(row.get("transaction_no") or "").strip()
+        if number:
+            groups[number].append(row)
+    mirrors, paired = {}, set()
+    for rows in groups.values():
+        if len(rows) not in (2,3) or any(not r.get("id") or not r.get("account") for r in rows):
+            continue
+        a = [r for r in rows if r.get("transaction_type")=="转账" and r.get("balance") is not None]
+        if len(a)!=1:
+            continue
+        first = a[0]
+        day = iso_day(timestamp(first))
+        if not day or day>as_of or str(timestamp(first))[11:19]!="08:00:00":
+            continue
+        try:
+            amount = money_cents(first.get("amount"))
+            credits = [r for r in rows if r.get("transaction_type")=="转账红包"
+                       and r.get("balance") is None and r["account"]==first["account"]
+                       and iso_day(timestamp(r))==day and money_cents(r.get("amount"))==amount]
+            if not amount or amount<=0 or len(credits)!=1:
+                continue
+            second = credits[0]
+            if any(r.get("reconciliation_type") or r.get("platform_order_no") or
+                   str(r["id"]) in direction_overrides or r["id"] in date_overrides
+                   for r in (first,second)):
+                continue
+            others = [r for r in rows if r not in (first,second)]
+            if others:
+                other = others[0]
+                if (other["account"]==first["account"] or other.get("transaction_type") not in ("转账红包","手机账单支出")
+                        or timestamp(other)!=timestamp(second)
+                        or money_cents(other.get("amount"))!=-amount):
+                    continue
+                if other.get("transaction_type")=="转账红包" and not other.get("reconciliation_type") and not other.get("platform_order_no"):
+                    paired.update((first["id"], other["id"]))
+            mirrors[second["id"]]=first["id"]
+            if not others:
+                gap('transfer_credit_missing_debit','两份导出为同一入账，未找到对方扣款，保留现金不计营业收入',
+                    key=f"alipay:{first['id']}", month=day[:7], blocking=True,
+                    action="按交易号核对付款账户，不增记营业收入或费用")
+        except (ValueError,TypeError):
+            continue
+    return mirrors, paired
+
 class _Normalizer:
     def __init__(self, source: dict, as_of: str, year: int, *, fixed_cost_rules=None,
                  financial_history_start_year=None, date_evidence=None, product_lineage_evidence=None):
@@ -1809,54 +1859,8 @@ class _Normalizer:
                 "source": f"staff_salaries:{row.get('id')}"})
 
     def transfer_mirrors(self):
-        """One balance statement and one wallet export for the same credit.
-        An extra debit is only a transfer if BOTH accounts and the timestamp agree.
-        """
-        groups = defaultdict(list)
-        for row in self.tables.get("alipay_flows", []):
-            number = str(row.get("transaction_no") or "").strip()
-            if number:
-                groups[number].append(row)
-        mirrors, paired = {}, set()
-        for rows in groups.values():
-            if len(rows) not in (2,3) or any(not r.get("id") or not r.get("account") for r in rows):
-                continue
-            a = [r for r in rows if r.get("transaction_type")=="转账" and r.get("balance") is not None]
-            if len(a)!=1:
-                continue
-            first = a[0]
-            day = iso_day(self.cash_timestamp(first))
-            if not day or day>self.as_of or str(self.cash_timestamp(first))[11:19]!="08:00:00":
-                continue
-            try:
-                amount = money_cents(first.get("amount"))
-                credits = [r for r in rows if r.get("transaction_type")=="转账红包"
-                           and r.get("balance") is None and r["account"]==first["account"]
-                           and iso_day(self.cash_timestamp(r))==day and money_cents(r.get("amount"))==amount]
-                if not amount or amount<=0 or len(credits)!=1:
-                    continue
-                second = credits[0]
-                if any(r.get("reconciliation_type") or r.get("platform_order_no") or
-                       str(r["id"]) in self.cash_direction_overrides or r["id"] in self.cash_date_overrides
-                       for r in (first,second)):
-                    continue
-                others = [r for r in rows if r not in (first,second)]
-                if others:
-                    other = others[0]
-                    if (other["account"]==first["account"] or other.get("transaction_type") not in ("转账红包","手机账单支出")
-                            or self.cash_timestamp(other)!=self.cash_timestamp(second)
-                            or money_cents(other.get("amount"))!=-amount):
-                        continue
-                    if other.get("transaction_type")=="转账红包" and not other.get("reconciliation_type") and not other.get("platform_order_no"):
-                        paired.update((first["id"], other["id"]))
-                mirrors[second["id"]]=first["id"]
-                if not others:
-                    self.gap('transfer_credit_missing_debit','两份导出为同一入账，未找到对方扣款，保留现金不计营业收入',
-                        key=f"alipay:{first['id']}", month=day[:7], blocking=True,
-                        action="按交易号核对付款账户，不增记营业收入或费用")
-            except (ValueError,TypeError):
-                continue
-        return mirrors, paired
+        return transfer_pairs(self.tables.get("alipay_flows", []), self.as_of,
+            self.cash_timestamp, self.cash_direction_overrides, self.cash_date_overrides, self.gap)
 
     def normalize_cash(self):
         from app.services.unified_finance_classification import RULES, rule_for

@@ -301,12 +301,30 @@ normalizer. Publication is supplied evidence, never inferred from can_publish.
         label+='；收入 '+money(original.get('income_cents'))+'/'+money(erp.get('income_cents'))
         label+='；支出 '+money(original.get('expense_cents'))+'/'+money(erp.get('expense_cents'))
         label+='；期初 '+money(original.get('opening_cents'))+'，期末 '+money(original.get('closing_cents'))
+        if control.get('full_month') is False:
+            label+='；本月尚未结束'
+        if not control.get('documents') and not erp.get('row_count') and not control.get('fragment_check'):
+            label+='；本月无已导入流水，尚缺整月原件'
+        if control.get('excluded_mirrors'):
+            label+=f"；已排除重复导出 {len(control['excluded_mirrors'])} 笔"
+        if control.get('statement_recovery_ids'):
+            label+=f"；含原件补回 {len(control['statement_recovery_ids'])} 笔，仅核资金"
+        if control.get('undated_account_hold'):
+            label+="；本账户另有缺日期流水，集中待核"
         if partial := control.get('fragment_check'):
             label+=f"；原件逐笔吻合 {partial['matched_rows']}/{partial['original_rows']}，未据此确认月末余额"
         if control.get('missing_rows') or control.get('extra_rows'):
             label+='；系统缺 '+str(control.get('missing_rows',0))+' 笔，多 '+str(control.get('extra_rows',0))+' 笔'
         output['foundation_01'].append(_fields(row,'foundation_01',batch_id,
             identity='control:'+str(control['account'])+':'+str(control['month']),source_label=label))
+    for account, sources in sorted(evidence.get('undated_by_account',{}).items()):
+        raw={f"alipay_flows:{r.get('id')}":r for r in snapshot.get('tables',{}).get('alipay_flows',[])}
+        for source in sources:
+            original=raw.get(source,{})
+            row={'id':source,'category':'缺交易日期','name':account+' / '+source,'source_id':source}
+            output['foundation_01'].append(_fields(row,'foundation_01',batch_id,
+                identity='undated:'+source,source_label='原流水金额 '+str(original.get('amount') or '待核')
+                    +' 元，缺交易日期，未计入月流水。请核对原账单。'))
     for index,issue in enumerate(evidence.get('archive_issues',[])):
         row={**deepcopy(issue),'name':'原件 '+str(issue.get('file_id','')),'category':'原件待补'}
         output['foundation_01'].append(_fields(row,'foundation_01',batch_id,

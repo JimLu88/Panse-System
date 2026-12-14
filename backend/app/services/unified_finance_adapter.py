@@ -22,6 +22,25 @@ from app.services.unified_finance_sharding import (
 )
 
 
+from app.services.unified_finance_calculation_center import SUMMARY_DISPLAY
+
+HUMAN_VIEWS = {
+    'calculation_03': ({'月份'}, set(SUMMARY_DISPLAY)),
+    'calculation_04': ({'月份'}, set(SUMMARY_DISPLAY)),
+    'calculation_10': ({'月份','分类组'}, {'应扣费用'}),
+    'foundation_25': ({'内容/订单','付款月份','分类组','处理结果'}, {'待核金额'}),
+    'calculation_11': ({'月份','订单编号','采购单号','配件分项','处理结果'}, {'整票金额','本期分摊总额','本单分摊'}),
+}
+
+
+def current_finance_columns(calc, key, fields):
+    labels, amounts = HUMAN_VIEWS[key]
+    active = {calc.actual_formula_name(key, name) for name in amounts}
+    if not active.issubset(fields):
+        raise ValueError('current_display_formula_missing:' + key)
+    return (labels & fields.keys()) | active
+
+
 class UnifiedFinanceFeishuAdapter:
     def __init__(self,credential_db,*,bootstrap=None,binding_callback=None,
                  persistent_state=None,persist_state=None,archive_root=None,partitioned_checkpoint=False,
@@ -412,11 +431,8 @@ class UnifiedFinanceFeishuAdapter:
                     visible|={n for n in ('商品与规格','工厂单号','退货来源状态','系统默认状态','解析处置状态','关联接盘单号','操作填写说明','你的备注','详情') if n in fields}
                 if key=='calculation_13':
                     visible|={n for n in ('参数集','详情') if n in fields}
-                if key in {'calculation_10','foundation_25'}:
-                    desired = ({'名称','月份','分类组','计算方式','原预估','替换预估','实际费用','应扣费用','待核销'}
-                        if key=='calculation_10' else {'名称','内容/订单','付款月份','分类组','待核金额','处理结果'})
-                    visible={name for name in fields if name in desired or any(
-                        name==calc.actual_formula_name(key,column) for column in desired)}
+                if key in HUMAN_VIEWS:
+                    visible = current_finance_columns(calc, key, fields)
                 if key == 'calculation_15':
                     desired={'月份','覆盖月数','收入','成本','利润','房租','固定费用'}
                     visible = {name for name in fields if name in {'月份'} or any(
@@ -424,10 +440,6 @@ class UnifiedFinanceFeishuAdapter:
                 if key == 'calculation_14':
                     visible = {name for name in fields if name in {'月份','业务日','入账日','订单编号','分类'} or any(
                         name==calc.actual_formula_name(key,column) for column in ('待清算','商家实扣','未归单返款'))}
-                if key == 'calculation_11':
-                    desired={'月份','订单编号','采购单号','分配数量','采购总数量','配件分项','原票金额','本单分摊','替换预估','处理结果'}
-                    visible={name for name in fields if name in desired or any(
-                        name==calc.actual_formula_name(key,column) for column in desired)}
                 from app.services.unified_finance_cost_tables import TABLES as COST_TABLES, current_columns
                 if key in COST_TABLES:
                     visible = current_columns(calc, key, fields)

@@ -267,6 +267,13 @@ def outflow_audit(normalized, result, *, settlement_links=None):
     from app.services.unified_finance_parameters import bill_rules
     words = bill_rules(normalized.get("master_controls"))
     rows, totals = [], {}
+    # Same reference on two accounts is a lead only. Never relabel a
+    # refund or a supplier payment without confirmation of account ownership.
+    opposite=defaultdict(list)
+    for movement in normalized.get('cash_events',[]):
+        number=movement.get('transaction_no')
+        if number and not movement.get('transfer_id'):
+            opposite[number,movement.get('date'),movement['amount_cents']].append(movement)
     for event in normalized.get('cash_events', []):
         paired = event.get("kind")=="internal_transfer" and event.get("transfer_id")
         if event.get("kind")=="internal_transfer" and not paired and event["amount_cents"] >= 0:
@@ -356,6 +363,12 @@ def outflow_audit(normalized, result, *, settlement_links=None):
             parts.append('付款性质已确认，逐单核销待完成')
         if identity in unverified_budgets:
             parts.append('预算发放及退回明细待核')
+        if pending and not paired and event.get('transaction_no'):
+            matches=[r for r in opposite[event['transaction_no'],event.get('date'),amount]
+                     if r.get('account_id')!=event.get('account_id')]
+            if matches:
+                parts.append('另有同号同日等额转入 '+ '、'.join(str(m['id']) for m in matches)
+                             +'，核实是否内部划账或退款，不追加成本')
         if event.get('direction_basis'):
             proof = event['direction_basis']
             parts.append(f"原导入{proof['original_amount_cents']/100:.2f}元，按手机原账单核为{event['amount_cents']/100:.2f}元；信用卡还款不重复扣费用")

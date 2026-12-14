@@ -119,6 +119,11 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
     spec,dataset=dataset_for(table_key)
     if table_key == "calculation_15":
         return _period_results(db, batch, year, from_month, to_month, offset, limit, category, review_only)
+    if year is not None and dataset != 'months':
+        if any(m and int(m[:4]) != year for m in (from_month, to_month)):
+            raise HTTPException(422,'起止月份须属于所选年度')
+        from_month = from_month or f'{year:04d}-01'
+        to_month = to_month or f'{year:04d}-12'
     actuals = _checked_amounts(db, batch, dataset)
     if dataset == "coupon_clearing" and dataset in batch.source_manifest.get("counts", {}) and actuals is None:
         raise HTTPException(409, '本批消费券尚未从飞书回传。')

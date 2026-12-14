@@ -134,56 +134,70 @@ def import_alipay_bill(
     - 收入/支出分两列 → 合成带符号金额 (收入+ / 支出-)。
     """
     report = AlipayImportReport()
-    lines = text.splitlines()
-    hdr_idx = None
-    for i, ln in enumerate(lines):
-        if "账务流水号" in ln and "账户余额" in ln:
-            hdr_idx = i
-            break
-    if hdr_idx is None:
+    # Parse records, not lines. Quoted names/remarks can contain commas and newlines.
+    reader = csv.reader(StringIO(text, newline=""), strict=True)
+    rows: list[dict[str, Any]] = []
+    header = None
+    try:
+        for cells in reader:
+            cells = [c.strip().lstrip("\ufeff") for c in cells]
+            if header is None:
+                if not any("账务流水号" in c for c in cells) or not any("账户余额" in c for c in cells):
+                    continue
+                header = cells
+                indices = {}
+                for name in ("业务流水号", "发生时间", "收入金额", "支出金额", "账户余额", "业务类型",
+                             "商品名称", "备注", "商户订单号", "对方账号"):
+                    matches = [n for n, c in enumerate(header) if name in c]
+                    if len(matches) > 1 or (not matches and name in
+                            ("业务流水号", "发生时间", "收入金额", "支出金额", "账户余额", "业务类型")):
+                        report.errors.append("支付宝账单列缺失或重复：" + name)
+                        return report
+                    if matches:
+                        indices[name] = matches[0]
+                continue
+            if not any(cells) or cells[0].startswith("#"):
+                continue
+            def get(name):
+                return cells[indices[name]] if name in indices and indices[name] < len(cells) else ""
+            def money(name, *, optional=False):
+                import re
+                raw = get(name)
+                if not raw:
+                    return None if optional else Decimal("0")
+                if not re.fullmatch(r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:[.][0-9]+)?", raw):
+                    raise ValueError(name + "无效")
+                amount = Decimal(raw.replace(",", ""))
+                if abs(amount) >= Decimal("1e12") or amount != amount.quantize(Decimal("0.01")):
+                    raise ValueError(name + "超出金额范围或分位精度")
+                return amount
+            try:
+                if len(cells) <= max(indices[n] for n in ("业务流水号","发生时间","收入金额","支出金额","账户余额","业务类型")) or any(cells[len(header):]):
+                    raise ValueError("账单列错位")
+                if not get("业务流水号") or not get("业务类型") or not _datetime(get("发生时间")):
+                    raise ValueError("缺少有效流水号、类型或交易时间")
+                if not (get("收入金额") or get("支出金额")):
+                    raise ValueError("收支金额均空")
+                income, expense = money("收入金额"), money("支出金额")
+                if income < 0 or (income and expense):
+                    raise ValueError("收入为负或收支同时非零")
+                balance = money("账户余额", optional=True)
+            except (InvalidOperation, ValueError) as exc:
+                report.skipped_invalid += 1
+                report.errors.append(f"支付宝账单第{reader.line_num}行：{exc}")
+                continue
+            rows.append(dict(transaction_no=get("业务流水号"), transaction_time=get("发生时间"),
+                transaction_type=get("业务类型"), counterparty_account=get("对方账号") or None,
+                amount=income-abs(expense), related_order_no=get("商户订单号") or None,
+                balance=balance, remark=" ".join(x for x in (get("商品名称"),get("备注")) if x)[:500] or None))
+    except csv.Error:
+        report.errors.append(f"支付宝账单第{reader.line_num}行引号或分隔符异常")
+        return report
+    if header is None:
         report.errors.append("非支付宝对账单格式 (未找到『账务流水号…账户余额』列头)")
         return report
-    header = [h.strip().strip("\t") for h in lines[hdr_idx].split(",")]
-
-    def col(sub: str) -> Optional[int]:
-        for i, h in enumerate(header):
-            if sub in h:
-                return i
-        return None
-
-    ci = {k: col(k) for k in (
-        "账务流水号", "业务流水号", "商户订单号", "商品名称", "发生时间",
-        "对方账号", "收入金额", "支出金额", "账户余额", "交易渠道", "业务类型", "备注")}
-    bal_idx = ci.get("账户余额") or 0
-    rows: list[dict[str, Any]] = []
-    for ln in lines[hdr_idx + 1:]:
-        if not ln.strip() or ln.lstrip().startswith("#"):
-            continue
-        cells = [c.strip().strip("\t").strip() for c in ln.split(",")]
-        if len(cells) <= bal_idx:
-            continue
-
-        def g(k: str) -> Optional[str]:
-            idx = ci.get(k)
-            return cells[idx] if idx is not None and idx < len(cells) else None
-
-        income = _decimal(g("收入金额")) or Decimal("0")
-        expense = _decimal(g("支出金额")) or Decimal("0")
-        # 支出金额列本身带负号 (表头『支出金额(-元)』) → 用 abs 兜底, 兼容正负两种导出;
-        # 合成带符号金额: 收入正 / 支出负 (与历史企业号流水 amount 符号一致)。
-        amount = income - abs(expense)
-        # transaction_no 用『业务流水号』(28/32位) 与历史企业号流水一致, 避免重复计数;
-        # 同号、同类、同额也可能连续发生。企业原件须再核对交易后余额。
-        rows.append({
-            "transaction_no": g("业务流水号"),
-            "transaction_time": g("发生时间"),
-            "transaction_type": g("业务类型"),
-            "counterparty_account": g("对方账号"),
-            "amount": amount,
-            "related_order_no": g("商户订单号"),
-            "balance": g("账户余额"),
-            "remark": " ".join(x for x in (g("商品名称"), g("备注")) if x)[:500] or None,
-        })
+    if report.errors:
+        return report  # An invalid batch must not partially post.
     return import_alipay_rows(db, rows, account=account, report=report, commit=commit,
                              enterprise_bill=account == "企业号")
 

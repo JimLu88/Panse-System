@@ -134,9 +134,19 @@ KNOWN_FLAGS = {'calculation_10': {
 DISPLAY_COLUMNS = {'原预估':'原预估分','实际费用':'实际费用分','替换预估':'替换预估分',
     '应扣费用':'应扣费用分','待核销':'待核销分','风险上限':'风险上限分'}
 FIELD_SCALES = {'calculation_10':{name:100 for name in DISPLAY_COLUMNS},'foundation_25':{'待核金额':100}}
+# Only these current-generation yuan formulas belong in human summary views.
+SUMMARY_DISPLAY = {
+    '净销售额': '收入分', '成本合计': '成本分', '净利润': '利润分',
+    '已确认成本': '实账分', '预留成本': '保守预留分', '其中房租': '房租分',
+    '订单成本': '订单成本分', '期间费用': '期间费用分', '固定费用合计': '固定费用分',
+}
+
+
+for _summary in ('calculation_03','calculation_04'):
+    FIELD_SCALES[_summary] = {k:100 for k in SUMMARY_DISPLAY}
 FIELD_SCALES['calculation_14'] = {n:100 for n in ('待清算','商家实扣','未归单返款')}
 FIELD_SCALES['calculation_15'] = {n:100 for n in ('收入','成本','利润','房租','固定费用')}
-FIELD_SCALES['calculation_11'] = {name:100 for name in ('原票金额','本单分摊','替换预估')}
+FIELD_SCALES['calculation_11'] = {name:100 for name in ('原票金额','整票金额','本期分摊总额','本单分摊','替换预估')}
 from app.services.unified_finance_cost_tables import FIELD_SCALES as COST_FIELD_SCALES
 FIELD_SCALES.update(COST_FIELD_SCALES)
 KNOWN_FLAGS['calculation_10'].update({name:KNOWN_FLAGS['calculation_10'][source] for name,source in DISPLAY_COLUMNS.items()})
@@ -164,13 +174,17 @@ def install_formulas(calc):
         calc.formula(key,name,f'IF({calc.ref(key,flag)}=1,{calc.ref(key,source)}/100,"待核金额")')
     calc.formula('foundation_25','待核金额',f'IF({calc.ref("foundation_25","金额已知")}=1,{calc.ref("foundation_25","待核金额分")}/100,"待核金额")')
 
+def _display_category(value):
+    return {'product_formula_adjustment':'整单补差','non_product_charge':'非商品款项'}.get(value,value)
+
+
 def build_rows(calc,result):
     def base(row):
         return calc.base_row(row)
-    spans=[{'记录编号':f'{calc.batch}:{s["id"]}','分类组':category(s['category'])} for s in result['formula_rows']]
+    spans=[{'记录编号':f'{calc.batch}:{s["id"]}','分类组':_display_category(category(s['category']))} for s in result['formula_rows']]
     pending=[]
     for row in result['datasets'].get('pending_clearings',[]):
-        pending.append({**base(row),'内容/订单':row['name'],'分类组':row['category'],
+        pending.append({**base(row),'内容/订单':row['name'],'分类组':_display_category(row['category']),
             '待核金额分':row['pending_cents'] if type(row['pending_cents']) is int else 0,
             '金额已知':int(type(row['pending_cents']) is int),'原流水号':row.get('transaction_no') or '',
             '处理结果':row['treatment'],'付款月份':row['month']})
@@ -178,7 +192,7 @@ def build_rows(calc,result):
     fields={'预估已知':'estimate_cents','实际已知':'actual_cents','替换已知':'replaced_estimate_cents',
             '费用已知':'cost_cents','待核已知':'pending_cents','风险已知':'exposure_cents'}
     for row in result['datasets'].get('category_months',[]):
-        summary.append({**base(row),'分类组':row['category'],'计算方式':row['formula'],
+        summary.append({**base(row),'分类组':_display_category(row['category']),'计算方式':row['formula'],
             **{name:int(type(row.get(source)) is int) for name,source in fields.items()}})
     return {'calculation_01':spans,'foundation_25':pending,'calculation_10':summary}
 

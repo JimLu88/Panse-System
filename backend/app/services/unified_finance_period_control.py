@@ -525,7 +525,69 @@ inserted into absent official summary cells to manufacture a successful control.
     return result
 
 
-def capture_archive_controls(source, *, as_of, read_archive=None, months=None, account_aliases=None):
+def recover_statement_rows(documents, cash, cutoff):
+    """Project only provably distinct legacy four-key collisions. No ERP inserts.
+
+    Require original controls, a different posted balance *and* time, and
+    a positive identity of the already imported peer. Never infer a sale,
+    expense, refund or settlement from the missing movement alone.
+    """
+    from collections import defaultdict
+    known = defaultdict(list)
+    for row in cash:
+        if row.get('account') != '企业号':
+            continue
+        try:
+            k = (str(row['transaction_no']).strip(), _kind(row['transaction_type']), _cents(row['amount']))
+            known[k].append((_stamp(row['transaction_time']).isoformat(), _cents(row['balance'])))
+        except (ValueError, TypeError, KeyError):
+            if row.get('transaction_no') and row.get('amount') is not None:
+                try:
+                    known[(str(row['transaction_no']).strip(), _kind(row.get('transaction_type')), _cents(row['amount']))].append((None,None))
+                except ValueError:
+                    pass
+    candidates = defaultdict(set)
+    by_stamp = defaultdict(set)
+    by_balance = defaultdict(set)
+    for doc in documents:
+        if (doc.get('account') != '企业号' or doc.get('parser')!='automatic-alipay-v1'
+                or type(doc.get('archive_id')) is not int
+                or doc.get('basis')=='transaction_statistics'
+                or not re.fullmatch('[a-f0-9]{64}',doc.get('sha256') or '')
+                or doc.get('evidence_hash') != digest({k:v for k,v in doc.items() if k!='evidence_hash'})
+                or set(doc.get('issues',[]))-{'missing_or_invalid_control:opening_cents','missing_or_invalid_control:closing_cents'}):
+            continue
+        c=doc['controls']
+        if (c.get('row_count') != len(doc['rows']) or any(type(c.get(k)) is not int
+                or c[k]!=doc['measured'].get(k) for k in ('row_count','income_cents','expense_cents'))):
+            continue
+        for r in doc['rows']:
+            if type(r.get('balance_cents')) is not int or not r.get('transaction_no'):
+                continue
+            when=_stamp(r['timestamp'])
+            if not (_stamp(c['coverage_start'])<=when<=_stamp(c['coverage_end']) and when.date().isoformat()<=cutoff):
+                continue
+            k=(r['transaction_no'],r['kind'],r['amount_cents'])
+            stamp=when.isoformat();balance=r['balance_cents']
+            by_stamp[k,stamp].add(balance)
+            by_balance[k,balance].add(stamp)
+            candidates[k,stamp,balance].add((doc['sha256'],doc['archive_id']))
+    restored=[]
+    for (k,stamp,balance),proofs in sorted(candidates.items()):
+        peers=known.get(k,[])
+        if (not peers or not k[2] or len(by_stamp[k,stamp])!=1 or len(by_balance[k,balance])!=1
+                or any(not ts or ts==stamp or bal is None or bal==balance for ts,bal in peers)):
+            continue
+        identity='original-'+digest(['企业号',k,stamp,balance])
+        receipt=[dict(sha256=h,archive_id=i) for h,i in sorted(proofs)]
+        restored.append(dict(id=identity,account='企业号',transaction_no=k[0],transaction_type=k[1],
+            transaction_time=stamp,amount=str(Decimal(k[2])/100),balance=str(Decimal(balance)/100),
+            archive_proof=receipt))
+    return restored
+
+
+def capture_archive_controls(source, *, as_of, read_archive=None, months=None, account_aliases=None,
+                             supplemental_events=None):
     """Read server-owned imported_files archives; no SQL writes or downloads.
 
 Returns explicit missing-original/boundary gaps, never synthetic successful
@@ -599,11 +661,58 @@ proofs based on import counters or account_balances' legacy default zeros.
             elif _stamp(row['transaction_time']).date().isoformat()!=event.get('date'):
                 problem('raw_normalized_cash_date_conflict')
         except (ValueError,TypeError):problem('raw_normalized_cash_unverified')
+    recovered_rows=[]
+    if supplemental_events is not None and canonical is not None:
+        if supplemental_events:
+            raise ValueError('supplemental_target_must_be_empty')
+        recovered_rows=recover_statement_rows(documents,cash,str(as_of)[:10])
+        for r in recovered_rows:
+            event=_cash_projection(r,r['account'])
+            if any(e.get('id')==event['id'] for e in canonical):
+                raise ValueError('duplicate_statement_recovery')
+            event.update(source_id='statement:'+r['id'],transaction_no=r['transaction_no'],
+                kind='unclassified',source_category=None,related_order_id=None,
+                name='原件补回 · '+r['transaction_type']+' · 仅核资金，归属另核',
+                original_evidence=r['archive_proof'],original_balance_cents=_cents(r['balance']),
+                original_timestamp=r['transaction_time'])
+            supplemental_events.append(event)
+        cash.extend(recovered_rows)
+        canonical=[*canonical,*supplemental_events]
     account_set={str(r.get('account')) for r in cash if r.get('account')}|{d['account'] for d in documents}
     account_set|={str(r['id']).removeprefix('account:') for r in source.get('normalized',{}).get('accounts',[]) if r.get('id')}
     account_set|={str(account_aliases.get(r['account_name'],r['account_name']))
         for r in tables.get('account_balances',[]) if r.get('account_name')}
     accounts=sorted(account_set)
+    exclusions = []
+    undated = {}
+    if canonical is not None:
+        # Require the same independent raw proof and a retained canonical credit.
+        from app.services.unified_finance_source import transfer_pairs
+        original = tables.get("alipay_flows", [])
+        by_id = {r.get('id'):r for r in original}
+        dates = {r['id']: canonical_by_id.get(f"alipay_flows:{r['id']}",{}).get('date_basis',{}).get('transaction_time')
+                 for r in original if r.get('id') is not None and not r.get('transaction_time')}
+        verified,_ = transfer_pairs(original, str(as_of)[:10],
+            lambda r:r.get('transaction_time') or dates.get(r.get('id')), corrections, dates, lambda *a,**kw:None)
+        decisions = {(x.get('excluded_source_id'),x.get('retained_source_id'))
+            for x in source['normalized'].get('manual_decisions',[]) if x.get('decision')=='same_transfer_two_exports'}
+        filtered=[]
+        for r in cash:
+            i=r.get('id'); peer=verified.get(i)
+            pair=(f'alipay_flows:{i}',f'alipay_flows:{peer}')
+            if (peer is not None and pair in decisions and pair[0] not in canonical_by_id
+                    and pair[1] in canonical_by_id and len(by_id)==len(original)
+                    and pair[1]==canonical_by_id[pair[1]].get('source_id')
+                    and canonical_by_id[pair[1]].get('id')==f'alipay:{peer}'
+                    and canonical_by_id[pair[1]].get('amount_cents')==_cents(r['amount'])):
+                exclusions.append({'excluded':pair[0],'retained':pair[1],
+                    'account':r['account'],'month':str(r['transaction_time'])[:7],'cents':_cents(r['amount'])})
+                continue
+            if not r.get('transaction_time') and pair[0] not in canonical_by_id:
+                undated.setdefault(r['account'],[]).append(pair[0])
+                continue
+            filtered.append(r)
+        cash=filtered
     selected=sorted(set(months or [str(as_of)[:7]]))
     controls=[reconcile_account_month(account=a,month=m,documents=documents,cash_rows=cash,as_of=as_of)
         for m in selected for a in accounts if m<=str(as_of)[:7]]
@@ -614,13 +723,22 @@ proofs based on import counters or account_balances' legacy default zeros.
             raw_digest=control['cash_digest'];bound_digest=cash_digest(rows)
             issues=set(control['issues'])|normalization_issues.get(a,set())
             if raw_digest!=bound_digest:issues.add('raw_normalized_cash_scope_difference')
+            if undated.get(a):
+                # Keep the close gate closed, without 15 independent copies of one missing-date issue.
+                control['undated_account_hold']=len(undated[a])
+                control['movements_verified']=False
+            if recovered_rows and a=='企业号':
+                control['statement_recovery_ids']=['alipay:'+r['id'] for r in recovered_rows if r['transaction_time'][:7]==m]
+            if exclusions:
+                control['excluded_mirrors']=[x for x in exclusions if x['account']==a and x['month']==m]
             control.update(raw_cash_digest=raw_digest,cash_digest=bound_digest,
                 date_recoveries=[r for r in recovered.get(a,[]) if r['date_basis']['transaction_time'][:7]==m],
                 direction_recoveries=[r for r in direction_recovered.get(a,[]) if r['date'][:7]==m],
-                issues=sorted(issues),ok=not issues)
+                issues=sorted(issues),ok=not issues and not undated.get(a))
             if normalization_issues.get(a) or raw_digest!=bound_digest:control['movements_verified']=False
             control['control_hash']=digest({k:v for k,v in control.items() if k!='control_hash'})
     return {'documents':documents,'controls':controls,'archive_issues':archive_issues,
+        'undated_by_account':undated,
         'expected_accounts':accounts,'as_of':str(as_of),'all_controls_verified':bool(controls) and all(c['ok'] for c in controls)}
 
 

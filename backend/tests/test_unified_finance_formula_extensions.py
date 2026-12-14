@@ -222,7 +222,10 @@ def test_readback_uses_income_flag_separately_and_compares_rent_and_reserve():
         for identity, values in rows.items():
             fields = {"记录编号": identity, "批次": "42"}
             for name, value in values.items():
-                fields[name] = 0 if value is None else value
+                from app.services.unified_finance_calculation_center import FIELD_SCALES
+                scale=FIELD_SCALES.get(table,{}).get(name,1)
+                fields[name] = (("待核金额" if value is None else value / scale)
+                                if scale!=1 else (0 if value is None else value))
                 flag = MAIN_KNOWN_FLAGS.get(table, {}).get(name)
                 if flag:
                     fields[flag] = int(value is not None)

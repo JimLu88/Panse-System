@@ -348,7 +348,8 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
     { title: '订单', dataIndex: 'order_id', width: 210 },
     { title: '采购单', dataIndex: 'purchase_no', width: 150 },
     { title: '分配数量 / 采购数量', width: 170, render: (_, row) => `${display(row.quantity)} / ${display(row.purchase_quantity)}` },
-    ...[['原票金额','amount_cents'],['本单分摊','allocated_cents'],['替换预估','replaced_estimate_cents']].map(([title,key]) =>
+    { title: '整票金额', width: 130, align: 'right', render: (_, row) => formatFinanceCents(row.bill_total_cents ?? row.amount_cents) },
+    ...[['本期分摊总额','amount_cents'],['本单分摊','allocated_cents']].map(([title,key]) =>
       ({ title, width: 130, align: 'right' as const, render: (_: unknown,row: FinanceRow) => formatFinanceCents(row[key]) })),
     { title: '处理结果', width: 280, render: (_, row) => row.status === 'applied' ? '已替换对应预估，付款已核销' : display(row.reason || '待核') },
   ] : table.table_key === 'control_08' ? [
@@ -735,7 +736,7 @@ export default function UnifiedFinancePage() {
         { key:'pending', label:'待核销款项', children:
           <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'pending'} table={catalog.data?.support_tables.find(t => t.table_key === 'foundation_25')} /> },
         { key:'purchase', label:'采购分摊', children:<Space direction="vertical" className="uf-full-width" size="middle">
-          <Text>一张采购单按实际数量分给各订单，分摊合计等于原票金额。只替换对应配件的预估，付款不再扣一次。</Text>
+          <Text>跨年账单先分账期，再按对应订单分摊。合计只加“本单分摊”，整票和本期总额仅供核对。付款不重复扣费。</Text>
           <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'classification' && classificationView === 'purchase'} table={catalog.data?.support_tables.find(t => t.table_key === 'calculation_11')} />
         </Space> },
         { key:'flows', label:'分类与逐笔流水', children:<Space direction="vertical" className="uf-full-width" size="middle">

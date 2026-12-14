@@ -116,8 +116,18 @@ def attach_capture_evidence(snapshot,*,root,as_of,allow_policy_creation=True):
     result=dict(snapshot)
     result['inventory_policy']=policy
     result['inventory_evidence']=evidence
+    additions=[]
     result['account_control_evidence']=capture_archive_controls(result,as_of=as_of,
-        months=historical_control_months(result,as_of))
+        months=historical_control_months(result,as_of),supplemental_events=additions)
+    if additions:
+        normalized=dict(snapshot['normalized'])
+        normalized['cash_events']=[*normalized['cash_events'],*additions]
+        from app.services.unified_finance_classification import rule_rows
+        normalized['classification_rules']=rule_rows(normalized['cash_events'])
+        normalized['source_coverage']=[dict(row,statement_recovery_count=len(additions),
+            normalized_count=len(normalized['cash_events'])) if row.get('id')=='cash_events' else row
+            for row in normalized.get('source_coverage',[])]
+        result['normalized']=normalized
     return result
 
 
