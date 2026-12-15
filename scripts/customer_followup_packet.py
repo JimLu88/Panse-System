@@ -13,7 +13,7 @@ import re
 import tempfile
 
 INBOX = Path(r"\\192.168.31.21\docker\panse\agent_output\customer-followup")
-FIELDS = {"row", "topic", "at", "action", "evidence", "summary", "order_no", "due"}
+FIELDS = {"row", "topic", "at", "action", "evidence", "summary", "order_no", "due", "progress", "source_line", "reviewed_through"}
 
 
 def require(ok, reason):
@@ -21,7 +21,22 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def encode(roster, outcomes):
+def pending_index(roster):
+    """Private review input only. No raw chats, customer list or order changes."""
+    from customer_archive import run_sql
+    rows = {hashlib.sha256(("431991266|" + x["name"].strip()).encode()).hexdigest():i
+            for i,x in enumerate(roster["rows"],1)}
+    if not rows:
+        return []
+    ids = ",".join("'" + p + "'" for p in rows)
+    result = run_sql(["SELECT json_build_array(fact->>'peer',fact->>'topic',fact->>'order_no',"
+                      "fact->>'action',fact->>'summary',state) FROM customer_followups "
+                      "WHERE state IN ('open','waiting') AND fact->>'peer' IN (" + ids + ");"])
+    return [dict(row=rows[p], topic=t, order_no=n, action=a, summary=s, state=st)
+            for p,t,n,a,s,st in map(json.loads,result.splitlines())]
+
+
+def encode(roster, outcomes, history):
     now = datetime.now(timezone(timedelta(hours=8))).date()
     day = date.fromisoformat(roster["day"])
     require(1 <= (now-day).days <= 7, "only closed days in the last week")
@@ -38,6 +53,8 @@ def encode(roster, outcomes):
     require(outcomes["staff"] == employee and outcomes["day"] == str(day)
             and outcomes["shop"] == "畔色木作" and outcomes["reviewed"] == len(names), "wrong coverage")
     require(len(outcomes["events"]) <= 500, "too many items")
+    require(all(history.get(k)==roster.get(k) for k in ("staff","day","rows"))
+            and len(history["archive"])==len(people), "history mismatch")
     result = []
     for item in outcomes["events"]:
         require(not (set(item) - FIELDS), "unapproved data")
@@ -59,12 +76,26 @@ def encode(roster, outcomes):
                 re.fullmatch("[0-9]{12,24}", item["order_no"])), "invalid evidence")
         if item.get("due"):
             date.fromisoformat(item["due"])
-        if item["evidence"] in {"inquiry","answered"}:
+        if item["evidence"] in {"inquiry","risk","unfinished"}:
             continue
-        if item["action"] == "spec" or item["evidence"] == "risk":
-            if not item.get("order_no"):
-                continue
-        result.append(dict({k:v for k,v in item.items() if k!="row"},
+        progress = item.get("progress")
+        require(progress in {"pending","conditional","completed","withdrawn","waiting_customer"}, "missing review")
+        require((item["evidence"] in {"resolved","answered"}) == (progress in {"completed","withdrawn"}), "inconsistent resolution")
+        lines=history["archive"][row-1]
+        idx=item.get("source_line")
+        require(type(idx) is int and 1 <= idx <= len(lines) == item.get("reviewed_through") == people[row-1]["total"],
+                "review to the last message required")
+        msg=lines[idx-1]
+        require(msg["date"]==str(day) and msg["at"][:5]==item["at"], "source date or time mismatch")
+        if progress in {"pending","conditional"}:
+            author=msg["author"]
+            shop=author=="tb697331180593" or author.startswith("tb697331180593:")
+            require(shop if item["evidence"]=="promise" else author==name, "wrong speaker")
+            require(msg["text"].strip().rstrip("。！!~～") not in {"","好的","嗯嗯","收到","谢谢","好","嗯呢"}
+                    and "请在客户端查看" not in msg["text"], "no explicit action")
+        if item["action"]=="spec" and not item.get("order_no"):
+            continue
+        result.append(dict({k:v for k,v in item.items() if k not in {"row","source_line","reviewed_through"}},
                            alias=prefix+"**"+peer[:4],peer=peer))
     return dict(schema_version=1,shop="畔色木作",employee=employee,day=str(day),
                 conversations=len(names),inspected=len(names),messages=sum(x["total"] for x in people),
@@ -98,10 +129,18 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder",type=Path)
     parser.add_argument("--publish",action="store_true",help="Send only the masked packet to the ERP inbox")
+    parser.add_argument("--pending",action="store_true",help="List previous open topics locally for today's roster")
     args=parser.parse_args()
     def load(name):
         return json.loads((args.folder/name).read_text(encoding="utf-8-sig"))
-    packet=encode(load("inventory.json"),load("outcomes.json"))
+    roster=load("inventory.json")
+    if args.pending:
+        require(not args.publish,"read-only index")
+        index=pending_index(roster)
+        (args.folder/"pending.private.json").write_text(json.dumps(index,ensure_ascii=False),encoding="utf8")
+        print(json.dumps(dict(previous=len(index))))
+        raise SystemExit
+    packet=encode(roster,load("outcomes.json"),load("history.json"))
     local=publish(packet,args.folder/"redacted")
     remote=publish(packet,INBOX) if args.publish else "not_requested"
     print(json.dumps(dict(day=packet["day"],inspected=packet["inspected"],events=len(packet["events"]),

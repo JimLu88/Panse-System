@@ -11,7 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, text
 
 from app.models.customer_followup import Followup, FollowupDay
-from app.models.order import Order
+from app.models.order import Order, OrderDetail
+from app.models.customer_history import ChatCustomer, ChatOrder
+from app.models.import_file import ImportedFile
+from app.services.order_line_delivery_service import line_is_fully_refunded
 from app.services import ai_provider, settings_service
 
 CN = timezone(timedelta(hours=8))
@@ -44,12 +47,15 @@ class Event(Strict):
     at: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     action: str
     evidence: Literal["promise", "request", "unfinished", "risk", "answered", "inquiry", "resolved"]
+    progress: Literal["pending", "conditional", "completed", "withdrawn", "waiting_customer"]
     summary: str = Field(min_length=4, max_length=240)
     order_no: str | None = Field(default=None, pattern=r"^[0-9]{12,24}$")
     due: date | None = None
 
     @model_validator(mode="after")
     def check(self):
+        if (self.evidence in ("resolved", "answered")) != (self.progress in ("completed", "withdrawn")):
+            raise ValueError("inconsistent_resolution")
         if self.action not in ACTIONS or PRIVATE.search(self.summary) or not self.alias.endswith(self.peer[:4]):
             raise ValueError("invalid_action_or_private_data")
         return self
@@ -93,11 +99,12 @@ def linked_orders(db, numbers):
 
 
 def allowed(fact, order):
-    if fact["evidence"] in ("answered", "inquiry", "resolved"):
-        return False
-    if fact["action"] == "spec" or fact["evidence"] == "risk" or GUESS.search(fact["summary"]):
-        return bool(order and order.status in ("paid", "production"))
-    return fact["evidence"] in ("promise", "request", "unfinished")
+    """An order alone never turns a risk, routine check or question into work."""
+    return (fact.get("evidence") in ("request", "promise")
+            and fact.get("progress") in ("pending", "conditional")
+            and (fact["action"] != "spec" or order is not None)
+            and not GUESS.search(fact["summary"])
+            and not re.search(r"^(?:例行|日常|跟踪一下|核实是否|检查是否|等客户(?:通知|回复|提供)|等待客户)", fact["summary"]))
 
 
 def route(db, events):
@@ -141,9 +148,7 @@ def ingest(db, packet, digest):
         return False
     latest = {}
     for e in sorted(packet.events, key=lambda e: e.at):
-        if e.evidence not in ("inquiry", "answered"):
-            if not e.order_no and e.evidence != "resolved" and not allowed(e.model_dump(), None):
-                continue
+        if e.evidence in ("promise", "request", "resolved", "answered"):
             latest[task_key(e)] = e
     linked = linked_orders(db, {e.order_no for e in latest.values() if e.order_no})
     visible = [e for e in latest.values() if allowed(e.model_dump(), linked.get(e.order_no))]
@@ -153,25 +158,27 @@ def ingest(db, packet, digest):
         row = db.scalar(select(Followup).where(Followup.key == k).with_for_update())
         if row and (row.day, row.fact["at"]) >= (packet.day, e.at):
             continue
-        if e.evidence == "resolved":
-            if row and row.state == "open":
-                record(row, "done", "后续明确办结")
+        if e.evidence in ("resolved", "answered") or e.progress == "waiting_customer":
+            if row and row.state in ("open", "waiting"):
+                row.actions = [*row.actions, {"previous": row.fact, "day": row.day.isoformat()}]
+                dismissed = e.progress in ("withdrawn", "waiting_customer")
+                record(row, "dismissed" if dismissed else "done", "后续对话核对")
                 row.day = packet.day
                 row.fact = dict(row.fact, outcome=e.summary, at=e.at)
             continue
-        if k not in by_key and not e.order_no:
+        if k not in by_key:
             continue
-        fact = e.model_dump(mode="json", exclude={"peer"})
+        fact = e.model_dump(mode="json")
         fact["group"] = by_key.get(k, "跟单")
         if row:
-            if row.state != "open" and row.fact["summary"] == fact["summary"] and row.fact["due"] == fact["due"]:
+            if row.state in ("done", "dismissed") and row.fact["summary"] == fact["summary"] and row.fact["due"] == fact["due"]:
                 continue
             row.actions = [*row.actions, {"previous": row.fact, "day": row.day.isoformat()}]
         else:
             row = Followup(key=k)
             db.add(row)
         row.day, row.employee, row.fact = packet.day, packet.employee, fact
-        record(row, "open", "客服日报")
+        record(row, "waiting" if e.progress == "conditional" else "open", "客服日报")
     db.add(FollowupDay(key=key, day=packet.day, employee=packet.employee, digest=digest,
                        coverage=packet.model_dump(mode="json", exclude={"events", "day"}), model=model))
     db.flush()
@@ -213,23 +220,75 @@ def scan_inbox(db):
 def visible_rows(db, *, open_only=False):
     clause = Followup.state == "open"
     if not open_only:
-        clause = clause | (Followup.day >= today() - timedelta(days=30))
+        clause = clause | (Followup.state == "waiting") | (Followup.day >= today() - timedelta(days=30))
     rows = db.scalars(select(Followup).where(clause).order_by(
         Followup.day.desc(), Followup.key)).all()
     orders = linked_orders(db, {x.fact["order_no"] for x in rows if x.fact.get("order_no")})
     for row in rows:
         order = orders.get(row.fact.get("order_no"))
-        if allowed(row.fact, order):
+        if (not open_only and row.state != "open") or allowed(row.fact, order):
             yield row, order
 
 
-def board(db):
+def verified_peer(row):
+    f = row.fact
+    peer = f.get("peer")
+    if peer and sha256(f"431991266/{peer}/{f.get('order_no') or '-'}/{f['topic']}".encode()).hexdigest() == row.key:
+        return peer
+    return None
+
+
+def sheet_links(db, entries):
+    """Require the exact shop, unambiguous labelled chat order, current child and sent archive."""
+    numbers = {o.order_no for row, o in entries if o and verified_peer(row)}
+    if not numbers:
+        return {}
+    owners = {}
+    labelled = set()
+    for ref in db.scalars(select(ChatOrder).where(ChatOrder.number.in_(numbers))):
+        owners.setdefault(ref.number, set()).add(ref.peer)
+        if ref.evidence == "label":
+            labelled.add(ref.number)
+    verified = {o.order_no for row, o in entries if o and o.order_no in labelled
+                and owners.get(o.order_no) == {verified_peer(row)}}
+    if not verified:
+        return {}
+    lines = {str(line.sub_order_no): line for line in db.scalars(select(OrderDetail).where(
+        OrderDetail.order_no.in_(verified), OrderDetail.factory_delivery_state == "sent",
+        OrderDetail.factory_no.is_not(None))) if line.sub_order_no and line.factory_delivery_message_id
+        and line.line_status != "cancelled" and not line_is_fully_refunded(line, db)}
+    if not lines:
+        return {}
+    files = db.scalars(select(ImportedFile).where(
+        ImportedFile.kind.in_(("order_sheet_sent", "order_sheet_void")),
+        ImportedFile.row_summary["sub_order_no"].as_string().in_(list(lines))).order_by(ImportedFile.id))
+    latest = {str(f.row_summary["sub_order_no"]): f for f in files}
+    result = {}
+    for sub, file in latest.items():
+        line, meta = lines[sub], file.row_summary
+        if (file.kind != "order_sheet_sent" or not file.file_hash or meta.get("delivery_superseded")
+                or meta.get("recall_verified") or meta.get("pushed") is not True or meta.get("line_delivery") is not True
+                or str(meta.get("order_no")) != line.order_no or str(meta.get("line_id")) != str(line.id)
+                or str(meta.get("factory_no_at_render")) != str(line.factory_no)):
+            continue
+        peer, = owners[line.order_no]
+        result.setdefault((peer, line.order_no), []).append({"number":line.factory_no, "id":file.id})
+    return result
+
+
+def board(db, *, include_sheets=False):
     reports = db.scalars(select(FollowupDay).order_by(FollowupDay.day.desc()).limit(31)).all()
     tasks = []
-    for row, order in visible_rows(db):
+    entries = list(visible_rows(db))
+    peers = {verified_peer(row) for row, _ in entries} - {None}
+    names = {c.peer:c.nickname for c in db.scalars(select(ChatCustomer).where(ChatCustomer.peer.in_(peers)))}
+    sheets = sheet_links(db, entries) if include_sheets else {}
+    for row, order in entries:
+        peer = verified_peer(row)
         f = row.fact
         tasks.append(dict(key=row.key, revision=row.revision, state=row.state, employee=row.employee,
-                          day=row.day, alias=f["alias"], at=f["at"], action=ACTIONS[f["action"]],
+                          day=row.day, nickname=names.get(peer), peer=peer,
+                          sheets=sheets.get((peer, order.order_no), []) if order else [], at=f["at"], action=ACTIONS[f["action"]],
                           group=f["group"], summary=f["summary"], outcome=f.get("outcome"), due=f["due"],
                           order_no=order.order_no if order else None, order_status=order.status if order else None,
                           last_update=row.actions[-1]))

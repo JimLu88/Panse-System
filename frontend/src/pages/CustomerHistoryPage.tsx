@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Card, Empty, Input, Pagination, Select, Space, Spin, Switch, Tag } from 'antd';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { api } from '../api/base';
 import { useAuth } from '../auth/AuthProvider';
+import { foldedMessage } from './customerHistoryDisplay';
 import './customerHistory.css';
 
 type Person = {peer:string; nickname:string; last:string|null; count:number};
@@ -24,13 +25,11 @@ function Transcript({person, filters, uid}:{person:Person; filters:typeof empty;
   const [reveal, setReveal] = useState(false);
   const [page, setPage] = useState(1);
   const [context,setContext] = useState(false);
-  const [compact,setCompact] = useState(true);
   const params = {...filters, keyword:context?'':filters.keyword, peer:person.peer, source, page, reveal};
   const {data,isError} = useQuery({queryKey:['chat-detail',uid,params],gcTime:0,retry:false,
     queryFn:async()=> (await api.post<History>(path+'messages',params)).data});
   return <section className="ch-detail">
     <header><strong>{person.nickname}</strong><Space wrap>
-      <Switch checked={compact} onChange={setCompact} size="small" />精简话术
       <Switch checked={reveal} onChange={setReveal} size="small" />查看原始资料
     </Space></header>
     {isError ? failure : !data ? <Spin /> : <>
@@ -48,13 +47,14 @@ function Transcript({person, filters, uid}:{person:Person; filters:typeof empty;
       </div>)}</div>}
       <div className="ch-body" key={source+page+context}>{data.messages.map((m,i)=>{
         const side=m.speaker==='客户'?'buyer':['客服','助手'].includes(m.speaker)?'seller':'unknown';
+        const fold = foldedMessage(m.text);
         const body = <>{mark(m.text || '［无文字］', filters.keyword)}
           {reveal && m.raw && m.raw!==m.text && <details><summary>原始记录</summary>{m.raw}</details>}</>;
-        return <div key={m.source+m.seq}>
+        return <div key={m.source+":"+m.seq}>
           {(!i||m.day!==data.messages[i-1].day) && <div className="ch-date">{m.day||'原件未标日期'}</div>}
           <div className={'ch-msg '+side}>
             <small>{m.speaker==='客服'?'我方客服':m.speaker}　{m.at} · {m.source}</small>
-            {compact && m.label && !filters.keyword ? <details><summary>{m.label} · 展开</summary>{body}</details> : <article>{body}</article>}
+            {fold && !filters.keyword ? <details><summary>{fold}</summary>{body}</details> : <article>{body}</article>}
           </div>
         </div>;
       })}{!data.messages.length && <Empty description="没有匹配的对话" />}</div>
@@ -65,26 +65,27 @@ function Transcript({person, filters, uid}:{person:Person; filters:typeof empty;
 }
 export default function CustomerHistoryPage(){
   const {user}=useAuth();
-  const [draft,setDraft]=useState(empty);
-  const [values,setValues]=useState(empty);
-  const [peer,setPeer]=useState('');
+  const fromTask=useLocation().state;
+  const initial={...empty,nickname:fromTask?.nickname||''};
+  const [draft,setDraft]=useState(initial);
+  const [values,setValues]=useState(initial);
+  const [peer,setPeer]=useState(fromTask?.peer||'');
   const [page,setPage]=useState(1);
   const filters = {...values,start:values.start||undefined,end:values.end||undefined};
   const {data,isError}=useQuery({queryKey:['chat-customers',user?.id,filters,page],gcTime:0,retry:false,
     queryFn:async()=> (await api.post<List>(path+'search',{...filters,page})).data});
-  const person=data?.customers.find(c=>c.peer===peer)||data?.customers[0];
+  const person=peer ? data?.customers.find(c=>c.peer===peer) : data?.customers[0];
   const run=(f:typeof empty)=>{setValues(f);setPeer('');setPage(1)};
   const field=(k:keyof typeof empty,name:string,type='text')=><Input aria-label={name} placeholder={name} type={type}
     style={{width:type==='date'?150:185}} maxLength={k==='number'?24:180} allowClear value={draft[k]}
     onChange={e=>setDraft({...draft,[k]:e.target.value})} />;
   return <div className="ch-archive">
-    <h2>客户聊天档案　<Tag color="cyan">仅内部查阅</Tag></h2>
     <form onSubmit={e=>{e.preventDefault();run(draft)}}><Space wrap>
       {field('nickname','客户昵称')}{field('number','完整订单号')}{field('keyword','聊天关键词')}
       {field('start','起始日期','date')}至{field('end','结束日期','date')}
       <Button htmlType="submit" type="primary">查询</Button><Button onClick={()=>{setDraft(empty);run(empty)}}>重置</Button>
     </Space></form>
-    <p>客户在左，我方在右。旧资料可能有重叠，未标日期的记录仅在不限日期时显示。仅按本店单号关联收货资料。</p>
+    <p><Tag color="cyan">仅内部查阅</Tag>客户在左，我方在右。旧资料可能有重叠，未标日期的记录仅在不限日期时显示。仅按本店单号关联收货资料。</p>
     {isError?failure:!data?<Card loading/>:!person?<Empty description="没有匹配的客户"/>:
       <div className="ch-grid"><aside>
         <header>{data.total.toLocaleString()} 个档案 · {data.messages.toLocaleString()} 条记录</header>

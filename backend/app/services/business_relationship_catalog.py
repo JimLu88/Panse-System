@@ -823,7 +823,7 @@ EDGES += [
 
 NODES += [
     node('order.service_inbox','客服脱敏日报','order','FollowupDay / employee / digest','models/customer_followup.py','class FollowupDay','只接收已翻完的独立日清单，原始聊天独立入档，截图留在本机。'),
-    node('order.service_followup','客服待办','order','Followup.state / revision','services/customer_followup.py','def allowed','未匹配有效订单只显示明确承诺、客户请求和未办结事项。'),
+    node('order.service_followup','客服待办','order','Followup.state / revision','services/customer_followup.py','def allowed','只保留客户明确要求或客服承诺且我方未办的事项；有前提的单列。'),
     node('order.service_board','客服待办页面','order','customer-followup','api/customer_followup.py','def dashboard','完成和忽略有版本校验，定时接入不触发群消息。'),
 ]
 EDGES += [
@@ -839,6 +839,8 @@ NODES += [
     node('order.chat_search','客户聊天检索','order','customer-history','api/customer_history.py','def search','按日期、昵称、完整单号和内容查找，不触发提醒。'),
 ]
 EDGES += [
+    edge('order.chat_archive','order.service_board','显示档案原昵称','店铺客户标识及事项键核验','不按昵称前缀猜测，不外发原文','services/customer_followup.py','def verified_peer'),
+    edge('factory.archive','order.service_board','查看实际制单图','本店明确单号、唯一客户、有效子单、工厂号及已发送归档一致','撤回、作废、退款及无订单权限不展示，不改原单','services/customer_followup.py','def sheet_links'),
     edge('order.chat_archive','order.chat_search','分来源展示原文','已授权的客服档案','未知发言不指定方向，旧稿不作为下单凭证','api/customer_history.py','def messages'),
     edge('order.parent','order.chat_search','按本店订单号查询收货信息','订单权限并明确展开','多客户引用或未核实的订单不公开姓名地址，不回写订单','api/customer_history.py','def linked',kind='protect'),
     edge('governance.auth','order.chat_search','独立聊天原文权限','管理员或显式授权','普通待办权限不能查聊天记录','page_permissions.py','/api/customer-history',kind='protect'),

@@ -1,12 +1,12 @@
 import { Suspense, lazy, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api/base';
-import { Avatar, Badge, Button, Drawer, Dropdown, Grid, Layout, Menu, Space, Spin, Tag } from 'antd';
+import { Avatar, Badge, Button, Drawer, Dropdown, Grid, Layout, Menu, Space, Spin, Tabs, Tag } from 'antd';
 import { BulbFilled, BulbOutlined, EditOutlined, LogoutOutlined, MenuOutlined, SearchOutlined, SettingOutlined, UserOutlined } from '@ant-design/icons';
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import LoginPage from './pages/LoginPage';
 import ProgramErrorPage from './pages/ProgramErrorPage';
-import { canAccessPerm, filterMenuByPerms, homePathFor, resolvePagePerm } from './auth/permissions';
+import { canAccessPerm, customerServiceTabs, filterMenuByPerms, homePathFor, resolvePagePerm } from './auth/permissions';
 import ForcePasswordChange from './components/ForcePasswordChange';
 import NotificationBell from './components/NotificationBell';
 import CommandPalette from './components/CommandPalette';
@@ -113,7 +113,7 @@ const PATH_TO_GROUP: Record<string, string> = {
   npd: 'g-product',
   pricing: 'g-price', 'price-recon': 'g-price', 'pricing-formulas': 'g-price', quote: 'g-price', customization: 'g-price',
   inventory: 'g-stock', 'product-inventory': 'g-stock', producibility: 'g-stock', samples: 'g-stock',
-  orders: 'g-order', 'customer-followup': 'g-order', 'customer-history': 'g-order', customers: 'g-order', aftersales: 'g-order',
+  orders: 'g-order', customers: 'g-order', aftersales: 'g-order',
   'logistics-bills': 'g-logistics', 'wanshifu-bills': 'g-logistics',
   marketing: 'g-marketing',
   suppliers: 'g-supply', 'supplier-scores': 'g-supply', purchases: 'g-supply', materials: 'g-supply',
@@ -124,6 +124,7 @@ const PATH_TO_GROUP: Record<string, string> = {
   'factory-recon': 'g-finance', 'shop-deposits': 'g-finance', 'promotion-flows': 'g-finance',
   accounting: 'g-finance', assets: 'g-finance', 'assets-cashflow': 'g-finance',
   reports: 'g-analysis', exceptions: 'g-analysis',
+  'customer-followup': 'g-service', 'customer-history': 'g-service',
   importer: 'g-tools', 'data-explorer': 'g-tools', 'import-archive': 'g-tools', feishu: 'g-tools', admin: 'g-tools',
   'web-agent': 'g-tools', 'audit-trail': 'g-tools', 'data-export': 'g-tools', 'ops-tools': 'g-tools',
 };
@@ -136,7 +137,26 @@ function FollowupBadge() {
     enabled: !!user && canAccessPerm(user, 'customer-followup'),
     refetchInterval: 120000, staleTime: 60000, retry: false,
   });
-  return <Link to="/customer-followup">客服待办 <Badge size="small" count={q.data?.count} /></Link>;
+  return <Badge size="small" count={q.data?.count} />;
+}
+
+function CustomerService({ active }: { active: string }) {
+  const { user } = useAuth();
+  const nav = useNavigate();
+  if (!user) return null;
+  const tabs = customerServiceTabs(user);
+  return <div style={{ maxWidth: 1470, margin: '0 auto' }}>
+    <Tabs activeKey={active} onChange={key => nav('/' + key)}
+      items={tabs.map(tab => ({
+        ...tab,
+        label: tab.key === 'customer-followup' ? <span>{tab.label} <FollowupBadge /></span> : tab.label,
+        children: tab.key === active
+          ? <Suspense fallback={<PageFallback />}>
+              {tab.key === 'customer-history' ? <CustomerHistoryPage /> : <CustomerFollowupPage />}
+            </Suspense>
+          : null,
+      }))} />
+  </div>;
 }
 
 export default function App() {
@@ -228,8 +248,6 @@ export default function App() {
         { key: 'orders', label: <Link to="/orders">订单</Link> },
         { key: 'orders-kanban', label: <Link to="/orders/kanban">看板（含配件备料）</Link> },
         { key: 'custom-reconcile', label: <Link to="/orders/custom-reconcile">定制单核对</Link> },
-        { key: 'customer-followup', label: <FollowupBadge /> },
-        { key: 'customer-history', label: '客户聊天档案' },
         { key: 'customers', label: <Link to="/customers">客户</Link> },
         { key: 'aftersales', label: <Link to="/aftersales">退货/售后</Link> },
       ],
@@ -282,6 +300,13 @@ export default function App() {
         // 会计期间(关账)暂时隐藏 (用户 2026-06-12: 没有专业财务先不用) —
         // 路由保留, 需要时直接访问 /accounting 或恢复此行
         // { key: 'accounting', label: <Link to="/accounting">会计期间</Link> },
+      ],
+    },
+    {
+      key: 'g-service', label: '客服',
+      children: [
+        { key: 'customer-followup', label: <Link to="/customer-followup">客服待办 <FollowupBadge /></Link> },
+        { key: 'customer-history', label: <Link to="/customer-history">客户聊天档案</Link> },
       ],
     },
     // 「分析」组已撤 (2026-06-17): 报表并入「数据分析」; 异常右上角已有入口, 不再重复
@@ -483,8 +508,8 @@ export default function App() {
             <Route path="/orders/kanban" element={<OrdersKanbanPage />} />
             <Route path="/orders/custom-reconcile" element={<CustomReconcilePage />} />
             <Route path="/orders/:orderId/factory-sheet" element={<FactorySheetPage />} />
-            <Route path="/customer-history" element={<CustomerHistoryPage />} />
-            <Route path="/customer-followup" element={<CustomerFollowupPage />} />
+            <Route path="/customer-history" element={<CustomerService active="customer-history" />} />
+            <Route path="/customer-followup" element={<CustomerService active="customer-followup" />} />
             <Route path="/customers" element={<CustomersPage />} />
             <Route path="/customization" element={<CustomizationPage />} />
             <Route path="/custom-quote-v2" element={<CustomQuoteV2Page />} />

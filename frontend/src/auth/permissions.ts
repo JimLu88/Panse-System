@@ -46,8 +46,6 @@ export const PERM_TREE: PermGroup[] = [
     { key: 'orders', label: '订单' },
     { key: 'orders-kanban', label: '看板（含配件备料）' },
     { key: 'custom-reconcile', label: '定制单核对' },
-    { key: 'customer-followup', label: '客服待办' },
-    { key: 'customer-history', label: '客户聊天档案（含原文）' },
     { key: 'customers', label: '客户' },
     { key: 'aftersales', label: '退货/售后' },
   ] },
@@ -79,6 +77,10 @@ export const PERM_TREE: PermGroup[] = [
     { key: 'staff-salary', label: '人员工资' },
     { key: 'per-order-reconcile', label: '逐单核对' },
     { key: 'recon-center', label: '对账中心' },
+  ] },
+  { key: 'g-service', label: '客服', children: [
+    { key: 'customer-followup', label: '客服待办' },
+    { key: 'customer-history', label: '客户聊天档案（含原文）' },
   ] },
   { key: 'g-todo', label: '待办', children: [
     { key: 'ops-checklist', label: '待办事项' },
@@ -173,6 +175,14 @@ export function canAccessPerm(user: MeUser | null | undefined, permKey: string |
   if (isUnrestricted(user)) return true;      // admin / 主账号 / 存量账号
   if (permKey === ADMIN_ONLY) return false;   // 管理员专属, 受限子账号拿不到
   return (user!.page_perms || []).includes(permKey);
+}
+
+// 共用一个菜单入口，两个标签沿用各自的页面权限与收藏链接。
+export function customerServiceTabs(user: MeUser) {
+  return [
+    { key: 'customer-followup', label: '客服待办' },
+    { key: 'customer-history', label: '客户聊天档案' },
+  ].filter(tab => canAccessPerm(user, tab.key));
 }
 
 // permKey → 落地路由 (多数 = /{key}; 少数带 ?tab= 或子路由的在此列出)

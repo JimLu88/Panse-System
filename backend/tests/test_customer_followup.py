@@ -17,7 +17,7 @@ NO = "1234567890123456789"
 
 def event(**extra):
     return dict(dict(peer="c"*64, alias="测试**cccc", topic="case1", action="drawing",
-                     evidence="promise", summary="明天给客户补发图纸", at="12:20"), **extra)
+                     progress="completed" if extra.get("evidence") in ("answered","resolved") else "pending", evidence="promise", summary="明天给客户补发图纸", at="12:20"), **extra)
 
 
 def packet(*events, days=1):
@@ -33,7 +33,7 @@ def isolate(monkeypatch):
 
 
 @pytest.mark.parametrize("fields", [
-    dict(evidence="inquiry"), dict(evidence="answered"), dict(evidence="risk"),
+    dict(evidence="unfinished"), dict(evidence="inquiry"), dict(evidence="answered"), dict(evidence="risk"),
     dict(action="spec"), dict(action="reply", summary="这个尺寸可能做错"),
     dict(evidence="resolved"), dict(order_no=NO, evidence="risk"),
 ])
@@ -42,7 +42,7 @@ def test_no_purchase_no_guess(db_session, fields):
     assert not s.board(db_session)["tasks"]
 
 
-@pytest.mark.parametrize("reason", ["request", "promise", "unfinished"])
+@pytest.mark.parametrize("reason", ["request", "promise"])
 def test_explicit_without_order(db_session, reason):
     s.ingest(db_session, packet(event(evidence=reason)), "a")
     item, = s.board(db_session)["tasks"]
@@ -67,7 +67,7 @@ def test_dynamic_match_and_no_writes(db_session):
     order = Order(platform="淘宝", shop="畔色木作", order_no=NO, status="paid", paid_amount=100)
     db_session.add(order)
     db_session.flush()
-    assert s.board(db_session)["tasks"][0]["order_no"] == NO
+    assert s.board(db_session)["tasks"] == []  # No task without an explicit request, even after linking.
     assert not db_session.dirty and not db_session.new
     order.status = "cancelled"
     db_session.flush()
@@ -170,11 +170,18 @@ def test_private_packet_to_board(db_session, tmp_path, monkeypatch):
     person = dict(name="测试用户乙",total=3,image=1,unknown=0,end=True)
     staff = "tb697331180593" if (s.today()-timedelta(days=1)).weekday()==5 else "鹭鸶"
     roster = dict(rows=[person],staff=staff,day=day)
-    quote = dict(row=1,at="14:50",topic="table",action="quote",summary="用户要求补实木桌报价",evidence="request")
+    msg = dict(author=person["name"],date=day,at="14:50:02",text="请给实木桌报个价")
+    history = dict(roster, archive=[[msg,msg,msg]])
+    original=module["encode"]
+    module["encode"]=lambda roster, results:original(roster,results,history)
+    quote = dict(row=1,progress="pending",source_line=1,reviewed_through=3,at="14:50",topic="table",action="quote",summary="用户要求补实木桌报价",evidence="request")
     results = dict(reviewed=1,day=day,staff=staff,shop="畔色木作",events=[
-        quote,dict(quote,evidence="answered",topic="b"),dict(quote,action="spec",topic="c",evidence="risk")])
+        quote,dict(quote,evidence="inquiry",topic="b"),dict(quote,action="spec",topic="c",evidence="risk")])
     with pytest.raises(ValueError,match="wrong service shift"):
         module["encode"](dict(roster,staff="其他"),dict(results,staff="其他"))
+    for fields in [dict(reviewed_through=2),dict(source_line=0),dict(evidence="promise"),dict(at="15:30")]:
+        with pytest.raises(ValueError):
+            original(roster, dict(results,events=[dict(quote,**fields)]), history)
     data = module["encode"](roster,results)
     assert len(data["events"]) == 1 and person["name"] not in json.dumps(data,ensure_ascii=False)
     target = tmp_path / "customer-followup"
@@ -190,3 +197,64 @@ def test_private_packet_to_board(db_session, tmp_path, monkeypatch):
     assert s.scan_inbox(db_session)["imported"] == 1
     assert s.board(db_session)["tasks"][0]["summary"] == quote["summary"]
     assert s.scan_inbox(db_session)["imported"] == 0
+
+
+def test_rollover_and_conditional(db_session):
+    from app.api.customer_followup import pending_count
+    s.ingest(db_session, packet(event(progress="conditional"), days=3), "p")
+    assert pending_count(db_session)["count"] == 0
+    assert s.board(db_session)["tasks"][0]["state"] == "waiting"
+    s.ingest(db_session, packet(event(), days=2), "q")
+    assert pending_count(db_session)["count"] == 1
+    s.ingest(db_session, packet(event(progress="waiting_customer"), days=1), "r")
+    assert pending_count(db_session)["count"] == 0
+    assert s.board(db_session)["tasks"][0]["state"] == "dismissed"
+
+
+def test_last_answer_excludes_request(db_session):
+    s.ingest(db_session,packet(event(),event(at="12:21",evidence="answered")),"s")
+    assert not s.board(db_session)["tasks"]
+
+
+def test_verified_image_and_name(db_session,monkeypatch):
+    from hashlib import sha256
+    from app.api.customer_followup import sheet, import_storage
+    from app.models.customer_history import ChatCustomer, ChatOrder
+    from app.models.order import OrderDetail
+    from app.models.import_file import ImportedFile
+    db=db_session
+    user=SimpleNamespace(role="operator",page_perms=["orders","customer-followup"])
+    data=b"\xff\xd8\xffimage"
+    monkeypatch.setattr(import_storage,"read",lambda _:data)
+    db.add_all([ChatCustomer(peer="c"*64,nickname="完整用户昵称"),
+                ChatOrder(peer="c"*64,number=NO,evidence="label"),
+                Order(platform="淘宝",shop="畔色木作",order_no=NO,status="paid",paid_amount=100)])
+    line=OrderDetail(order_no=NO,sub_order_no="333",factory_no=77,factory_delivery_state="sent",
+                     factory_delivery_message_id="test",amount=100)
+    db.add(line)
+    db.flush()
+    meta=dict(order_no=NO,sub_order_no="333",line_id=line.id,pushed=True,line_delivery=True,factory_no_at_render=77)
+    f=ImportedFile(kind="order_sheet_sent",stored_path="a",file_hash=sha256(data).hexdigest(),row_summary=meta)
+    db.add(f)
+    s.ingest(db,packet(event(order_no=NO)),"d")
+    task=s.board(db,include_sheets=True)["tasks"][0]
+    assert task["nickname"]=="完整用户昵称" and "alias" not in task
+    assert task["sheets"]==[dict(number=77,id=f.id)]
+    assert sheet(task["key"],f.id,db,user).body==data
+    assert s.board(db)["tasks"][0]["sheets"]==[]
+    for perm in ["orders","customer-followup"]:
+        with pytest.raises(HTTPException) as e:
+            sheet(task["key"],f.id,db,SimpleNamespace(role="operator",page_perms=[perm]))
+        assert e.value.status_code==403
+    with pytest.raises(HTTPException):
+        sheet(task["key"],f.id+1,db,user)
+    for fields in [dict(pushed=False),dict(factory_no_at_render=78),dict(line_id=0),dict(delivery_superseded=True),
+                   dict(order_no="wrong"),dict(sub_order_no="000"),dict(recall_verified=True)]:
+        f.row_summary=dict(meta,**fields)
+        db.flush()
+        with pytest.raises(HTTPException):
+            sheet(task["key"],f.id,db,user)
+    f.row_summary=meta
+    db.add(ChatOrder(peer="a"*64,number=NO,evidence="mention"))
+    db.flush()
+    assert not s.board(db,include_sheets=True)["tasks"][0]["sheets"]
