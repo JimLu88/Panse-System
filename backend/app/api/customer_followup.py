@@ -1,3 +1,4 @@
+from datetime import date
 from hashlib import sha256
 from typing import Literal
 from fastapi.responses import Response
@@ -20,8 +21,13 @@ router = APIRouter(prefix="/api/customer-followup", tags=["客服待办"],
 
 
 @router.get("")
-def dashboard(db: Session = Depends(get_db), user=Depends(get_current_user)):
-    return service.board(db, include_sheets=is_user_allowed(user.role, user.page_perms, "/api/orders"))
+def dashboard(db: Session = Depends(get_db), user=Depends(get_current_user),
+              start: date | None = None, end: date | None = None):
+    if start or end:
+        start, end = start or end, end or start
+        if start > end or end >= service.today():
+            raise HTTPException(422, "请选择截至昨天的有效日期范围")
+    return service.board(db, start=start, end=end, include_sheets=is_user_allowed(user.role, user.page_perms, "/api/orders"))
 
 
 @router.get("/{key}/sheets/{file_id}")

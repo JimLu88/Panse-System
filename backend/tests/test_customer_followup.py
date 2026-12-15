@@ -258,3 +258,76 @@ def test_verified_image_and_name(db_session,monkeypatch):
     db.add(ChatOrder(peer="a"*64,number=NO,evidence="mention"))
     db.flush()
     assert not s.board(db,include_sheets=True)["tasks"][0]["sheets"]
+
+
+def test_closed_chat_days_range_and_missing_report(db_session):
+    from app.api.customer_followup import dashboard
+    actor = SimpleNamespace(role="admin", page_perms=[])
+    old = s.today()-timedelta(days=60)
+    recent = s.today()-timedelta(days=1)
+    s.ingest(db_session,packet(event(topic="old"),days=60),"1")
+    s.ingest(db_session,packet(days=5),"2")
+    s.ingest(db_session,packet(event(topic="new")),"3")
+    def view(**kwargs):
+        return dashboard(db_session,actor,**kwargs)
+    assert len(view(start=old,end=recent)["tasks"]) == 2
+    assert len(view(start=old)["tasks"]) == 1
+    assert len(view(end=recent)["tasks"]) == 1
+    assert not view(start=old+timedelta(days=1))["reports"]
+    empty=view(start=s.today()-timedelta(days=5))
+    assert empty["reports"] and not empty["tasks"]
+    for span in [dict(start=recent,end=old),dict(end=s.today())]:
+        with pytest.raises(HTTPException):
+            view(**span)
+
+
+@pytest.mark.parametrize("memo,has", [
+    ("通知延迟发货",True),("延迟等通知",True),("发货前请先联系客户",True),("客户要求先通知再发货",True),
+    ("无需通知延迟发货",False),("不必发货前通知",False),("取消延迟等通知",False),("发货前通知？",False),
+    ("延迟制作",False),("已报价",False),("",False)])
+def test_check_shipping_note(db_session,memo,has):
+    db_session.add(Order(order_no=NO,platform="淘宝",shop="畔色木作",status="paid",paid_amount=80,seller_memo=memo))
+    db_session.flush()
+    s.ingest(db_session,packet(event(action="notify",scenario="notice_missing",order_no=NO,
+                                     summary="补写发货前先通知客户的备注")),"1")
+    assert len(s.board(db_session)["tasks"]) == int(not has)
+
+
+@pytest.mark.parametrize("action,scenario,wanted", [
+    ("install","standard_install",False),("install","return_visit",True),
+    ("notify","notice_present",False),("notify","notice_missing",True)])
+def test_reviewed_scenario(db_session,action,scenario,wanted):
+    s.ingest(db_session,packet(event(action=action,scenario=scenario,
+        progress="conditional" if action=="install" else "pending")),"1")
+    rows=s.board(db_session)["tasks"]
+    assert len(rows)==int(wanted)
+    if wanted:
+        assert rows[0]["state"]=="open"
+
+
+def test_full_day_required_even_for_unselected_chat():
+    import runpy
+    from pathlib import Path
+    encode=runpy.run_path(str(Path(__file__).resolve().parents[2]/"scripts/customer_followup_packet.py"))["encode"]
+    day=s.today()-timedelta(days=1)
+    staff="tb697331180593" if day.weekday()==5 else "鹭鸶"
+    people=[dict(name=name,total=1,image=0,unknown=0,end=True) for name in ("甲","乙")]
+    roster=dict(staff=staff,day=str(day),rows=people)
+    m=dict(author="甲",date=str(day),at="16:00:01",text="请再安排师傅上门")
+    history=dict(roster,archive=[[m],[dict(m,author="乙",date=str(s.today()))]])
+    ev=dict(action="install",topic="visit",evidence="request",summary="联系安装师傅二次上门",
+            progress="conditional",row=1,source_line=1,reviewed_through=1,at="16:00",scenario="return_visit")
+    outcomes=dict(staff=staff,day=str(day),shop="畔色木作",reviewed=2,events=[ev])
+    with pytest.raises(ValueError,match="mixed days"):
+        encode(roster,outcomes,history)
+    history["archive"][1][0]["date"]=str(day)
+    assert encode(roster,outcomes,history)["events"][0]["progress"]=="pending"
+    ev["scenario"]="standard_install"
+    assert not encode(roster,outcomes,history)["events"]
+    ev.update(action="notify",scenario="notice_present",summary="补充发货前通知客户备注")
+    assert not encode(roster,outcomes,history)["events"]
+    ev.pop("scenario")
+    with pytest.raises(ValueError,match="shipping note"):
+        encode(roster,outcomes,history)
+    ev.update(scenario="notice_missing")
+    assert encode(roster,outcomes,history)["events"][0]["progress"]=="pending"

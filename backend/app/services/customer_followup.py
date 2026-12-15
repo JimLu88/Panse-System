@@ -19,7 +19,7 @@ from app.services import ai_provider, settings_service
 
 CN = timezone(timedelta(hours=8))
 ACTIONS = {
-    "quote": "补报价", "drawing": "发图确认", "reply": "答复客户", "aftercare": "处理售后",
+    "notify": "补发货备注", "quote": "补报价", "drawing": "发图确认", "reply": "答复客户", "aftercare": "处理售后",
     "replacement": "补寄跟进", "pickup": "安排取件", "delivery": "核实发货", "install": "联系安装",
     "refund": "跟进退差", "spec": "核对制单规格", "hold": "暂缓安排", "change": "确认变更",
 }
@@ -46,6 +46,8 @@ class Event(Strict):
     topic: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     at: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     action: str
+    scenario: Literal["standard_install", "return_visit", "special_install",
+                      "notice_missing", "notice_present", "other"] | None = None
     evidence: Literal["promise", "request", "unfinished", "risk", "answered", "inquiry", "resolved"]
     progress: Literal["pending", "conditional", "completed", "withdrawn", "waiting_customer"]
     summary: str = Field(min_length=4, max_length=240)
@@ -58,6 +60,12 @@ class Event(Strict):
             raise ValueError("inconsistent_resolution")
         if self.action not in ACTIONS or PRIVATE.search(self.summary) or not self.alias.endswith(self.peer[:4]):
             raise ValueError("invalid_action_or_private_data")
+        if self.scenario in ("standard_install", "return_visit", "special_install") and self.action != "install":
+            raise ValueError("wrong_install_action")
+        if (self.scenario in ("notice_missing", "notice_present")) != (self.action == "notify"):
+            raise ValueError("check_shipping_note_first")
+        if self.scenario == "return_visit" and self.progress == "conditional":
+            self.progress = "pending"
         return self
 
 
@@ -98,8 +106,25 @@ def linked_orders(db, numbers):
             if eligible_order(o)} if numbers else {}
 
 
+def has_shipping_notice(order):
+    if not order:
+        return False
+    for field in ("remark", "seller_memo", "production_note", "platform_remark_tags"):
+        for clause in re.split(r"[。；;\n]", getattr(order, field, None) or ""):
+            words = re.sub(r"\s+", "", clause)
+            if re.search(r"不用|无需|取消|不再|不必|不要|未备注|未通知|不需要|无须|是否|[?？]", words):
+                continue
+            if re.search(r"通知延迟发货|延迟等通知|等(?:客户)?通知(?:再)?发货|发货前(?:请|务必|一定要)?(?:提前|先)?(?:电话)?(?:通知|联系)(?:客户|买家|收件人)?|先(?:联系|通知)(?:客户|买家)?再发货", words):
+                return True
+    return False
+
+
 def allowed(fact, order):
     """An order alone never turns a risk, routine check or question into work."""
+    if fact.get("scenario") in ("standard_install", "notice_present"):
+        return False
+    if fact["action"] == "notify" and (fact.get("scenario") != "notice_missing" or has_shipping_notice(order)):
+        return False
     return (fact.get("evidence") in ("request", "promise")
             and fact.get("progress") in ("pending", "conditional")
             and (fact["action"] != "spec" or order is not None)
@@ -217,10 +242,12 @@ def scan_inbox(db):
     return result
 
 
-def visible_rows(db, *, open_only=False):
-    clause = Followup.state == "open"
-    if not open_only:
-        clause = clause | (Followup.state == "waiting") | (Followup.day >= today() - timedelta(days=30))
+def visible_rows(db, *, open_only=False, start=None, end=None):
+    clause = Followup.day < today()
+    if open_only:
+        clause = clause & (Followup.state == "open")
+    if start and end:
+        clause = clause & Followup.day.between(start, end)
     rows = db.scalars(select(Followup).where(clause).order_by(
         Followup.day.desc(), Followup.key)).all()
     orders = linked_orders(db, {x.fact["order_no"] for x in rows if x.fact.get("order_no")})
@@ -276,10 +303,13 @@ def sheet_links(db, entries):
     return result
 
 
-def board(db, *, include_sheets=False):
-    reports = db.scalars(select(FollowupDay).order_by(FollowupDay.day.desc()).limit(31)).all()
+def board(db, *, include_sheets=False, start=None, end=None):
+    query = select(FollowupDay).where(FollowupDay.day < today()).order_by(FollowupDay.day.desc())
+    if start and end:
+        query = query.where(FollowupDay.day.between(start, end))
+    reports = db.scalars(query).all()
     tasks = []
-    entries = list(visible_rows(db))
+    entries = list(visible_rows(db, start=start, end=end))
     peers = {verified_peer(row) for row, _ in entries} - {None}
     names = {c.peer:c.nickname for c in db.scalars(select(ChatCustomer).where(ChatCustomer.peer.in_(peers)))}
     sheets = sheet_links(db, entries) if include_sheets else {}

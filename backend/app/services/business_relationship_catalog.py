@@ -823,8 +823,8 @@ EDGES += [
 
 NODES += [
     node('order.service_inbox','客服脱敏日报','order','FollowupDay / employee / digest','models/customer_followup.py','class FollowupDay','只接收已翻完的独立日清单，原始聊天独立入档，截图留在本机。'),
-    node('order.service_followup','客服待办','order','Followup.state / revision','services/customer_followup.py','def allowed','只保留客户明确要求或客服承诺且我方未办的事项；有前提的单列。'),
-    node('order.service_board','客服待办页面','order','customer-followup','api/customer_followup.py','def dashboard','完成和忽略有版本校验，定时接入不触发群消息。'),
+    node('order.service_followup','客服待办','order','Followup.state / revision','services/customer_followup.py','def allowed','只看已结束的聊天日，常规首装不列，二次上门直接列，发货前通知先核备注。'),
+    node('order.service_board','客服待办页面','order','customer-followup','api/customer_followup.py','def dashboard','按聊天日或日期区间查日报，缺报区别于零待办，操作有版本校验，不触发群消息。'),
 ]
 EDGES += [
     edge('automation.timer','order.service_inbox','接收最近七天日报','上海时区已结束的自然日','同内容不重复接收，缺报不得表示为零待办','services/scheduler.py','def _register_default_jobs'),

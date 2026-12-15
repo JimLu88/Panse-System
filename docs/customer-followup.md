@@ -13,7 +13,7 @@
 
 ## 提炼
 
-先运行 python -B scripts/customer_followup_packet.py "私有日期目录" --pending，读取 pending.private.json 中和名单准确对应的未结事项。逐项核原主题的后续，沿用 topic 和 order_no；有确切完成、撤回或改约就更新，不为同一件事换标题另建。报价已发又答应出图时，改为发图并写清最新要求。昨天结束后有今天的回复，浏览器能查到时也要核；不能把昨天的任务重新推成今天的新事项。今天未结束，不提前生成今天整份日报。缺关键证据保留原状态。
+先运行 python -B scripts/customer_followup_packet.py "私有日期目录" --pending，读取 pending.private.json 中和名单准确对应的未结事项。逐项核原主题的后续，沿用 topic 和 order_no；有确切完成、撤回或改约就更新，不为同一件事换标题另建。报价已发又答应出图时，改为发图并写清最新要求。北京时间昨天 00:00 至 24:00 前为唯一新对话来源。不得查询、引用今天的聊天，也不能据此提前结案或修改昨天的事项。今天的回复明天再核。前期未结事项仅用昨日对话中的新证据更新。缺关键证据保留原状态。
 
 按 results 中的发言顺序和明确的后续处理，写同一私有日期目录的 outcomes.json。先从原对话中找“谁答应给谁做什么、什么时候、是否已办”，再核同一对话的后半段有没有完成、撤回或重新约定。以最后一次明确约定为准。未下单客户有报价、改图、答复等具体未结事项要提醒。只问过、已答、讨论备选方案、一般尺寸担心绝不提醒。不能把客户已下单的口头说法当系统订单，也不要把明确要求改图归为猜测。只有聊天中可核实属于当前事项的完整淘宝主单号才能填 order_no，orderHints 只是候选。不因有订单就加猜测或例行复查，只有客户明确要求、我方明确承诺尚未办的动作才登记。订单事实由 ERP 再核验。
 
@@ -25,7 +25,15 @@
 ]}
 ```
 
-row 从 1 开始，对应原名单。reviewed 等于巡完的人数。action 从 quote、drawing、reply、aftercare、replacement、pickup、delivery、install、refund、spec、hold、change 中选。source_line 是该客户从 1 数的原话序号，时间和发言人必须对得上。reviewed_through 是实际读到的最后一条序号。evidence 只用 promise（客服承诺）、request（客户明确要求）、resolved（原事项已结束）。progress 用 pending（现在要做）、conditional（明确承诺但需等收货、发货等条件）、completed（已办）、withdrawn（撤销）、waiting_customer（仅等客户、无需我方动作）。后两种结束情形中的办结与撤销用 resolved，必须有对应的后续证据。到货后再上门等条件未到，不进待处理，保留在等条件到齐，满足后改 pending。单纯答复时间、问候、已回复、已预约和例行催查不新增。允许零条。收到图片不能猜图内细节。明确要求重算价格用 quote，需要补图用 drawing，要求变更用 change。
+row 从 1 开始，对应原名单。reviewed 等于巡完的人数。action 从 notify、quote、drawing、reply、aftercare、replacement、pickup、delivery、install、refund、spec、hold、change 中选。source_line 是该客户从 1 数的原话序号，时间和发言人必须对得上。reviewed_through 是实际读到的最后一条序号。evidence 只用 promise（客服承诺）、request（客户明确要求）、resolved（原事项已结束）。progress 用 pending（现在要做）、conditional（明确承诺但需等收货、发货等条件）、completed（已办）、withdrawn（撤销）、waiting_customer（仅等客户、无需我方动作）。后两种结束情形中的办结与撤销用 resolved，必须有对应的后续证据。普通首次到货安装不列；已白跑、漏件后再次上门要直接列待办。单纯答复时间、问候、已回复、已预约和例行催查不新增。允许零条。收到图片不能猜图内细节。明确要求重算价格用 quote，需要补图用 drawing，要求变更用 change。
+
+## 逐人审核后再提交
+
+逐一核对十项并在私有目录保留序号及结论，不抄原文。①消息完整且全属昨日 ②发言人、时间 ③明确请求或承诺 ④末条结果及是否已办 ⑤只等客户或已过期的条件 ⑥常规首装与二次上门 ⑦发货前通知及是否已备注 ⑧报价、出图和售后实际动作 ⑨同主题去重及人工处理保护 ⑩名单、来源序号和最终待办逐一对照。不要将不可见的卡片当作结果。只写下一步具体动作，不附核查过程。
+
+- 安装必须选 action=install，普通首装 scenario=standard_install 不列。需再次上门的用 return_visit、pending，收到配件前也直接列联系师傅。其他客户明确要求的特殊安装用 special_install。
+- 发货前要先通知客户的，先核准确本店订单的商家备注、人工备注、生产备注和标签。ERP 未收录时只读查千牛已卖出的宝贝，用完整昵称、下单时间、商品规格和付款信息验证唯一主单，打开备注看完取消退出。不要用昵称猜单或修改订单。明确写有通知延迟发货、延迟等通知或同义要求时不新增；如需结清原事项用同 topic 和 order_no，action=notify、scenario=notice_present、evidence=resolved、progress=completed。无备注才用 notify、notice_missing、pending，摘要写补备注。取消、否定或问句不算肯定备注。无法核实或有矛盾单独报缺口，不按备注为空处理。
+- 只在截止日内有明确完成证据时结案。常规流程不另建条件任务，当天限定的时段已过不可将原时间套到次日，不声称已经办完。
 
 ## 入库与核对
 

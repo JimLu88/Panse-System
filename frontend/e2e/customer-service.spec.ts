@@ -9,13 +9,16 @@ for (const perms of [[todo,history], [todo], [history]]) {
     await page.route('**/api/**', async route => {
       const url = new URL(route.request().url()).pathname;
       calls.push(url);
+      const params = new URL(route.request().url()).searchParams;
+      const visible = (params.get('end') || '2026-12-14') >= '2026-12-14';
       const result: Record<string, unknown> = {
         '/api/auth/login': { user, token: 'local-test' },
         '/api/auth/me': user,
         '/api/customer-followup/pending-count': {count: 3},
-        '/api/customer-followup': {today:'2026-12-15',yesterday:'2026-12-14',reports:[],tasks:['发图确认','补报价'].map((action,i)=>({
+        '/api/customer-followup': {today:'2026-12-15',yesterday:'2026-12-14',reports:visible?[{employee:'鹭鸶',day:'2026-12-14',messages:5,conversations:2}]:[],
+          tasks:(visible?['发图确认','补报价']:[]).map((action,i)=>({
           action,key:String(i),state:'open',employee:'客服',day:'2026-12-14',nickname:'完整昵称'+i,peer:'a'.repeat(64),
-          group:'设计',summary:'客户明确提出的工作',last_update:{actor:'测试'},sheets:i?[]:[{number:787,id:9}]
+          group:'设计',outcome:'已核对 12 月 15 日网页版后续对话',summary:'客户明确提出的工作',last_update:{actor:'测试'},sheets:i?[]:[{number:787,id:9}]
         }))},
         '/api/customer-history/search': {customers:[{peer:'a'.repeat(64),nickname:'测试',count:4}],total:1,messages:4},
         '/api/customer-history/messages': {sources:{},orders:[],contacts:[],total:4,messages:[
@@ -54,6 +57,21 @@ for (const perms of [[todo,history], [todo], [history]]) {
       await expect(page.getByText('仅 ERP 内部提醒')).toBeVisible();
       await expect(page.getByText('完整昵称0')).toBeVisible();
       await expect(page.getByText(/787 单/)).toBeVisible();
+      await expect(page.getByText(/后续记录|网页版后续对话/)).toHaveCount(0);
+      const pick = async (label:string,day:string) => {
+        const input=page.getByPlaceholder(label);
+        await input.click();
+        await input.fill(day);
+        await input.press('Enter');
+      };
+      await pick('全部日期','2026-12-13');
+      await expect(page.getByText('2026-12-13 尚未生成日报')).toBeVisible();
+      await expect(page.getByText('完整昵称0')).toHaveCount(0);
+      await page.getByText('区间',{exact:true}).click();
+      await pick('开始日期','2026-12-12');
+      await pick('结束日期','2026-12-14');
+      await expect(page.getByText('已生成 1 天日报，另有 2 天尚未生成')).toBeVisible();
+      await expect(page.getByText('完整昵称0')).toBeVisible();
       await page.getByRole('combobox',{name:'处理类型'}).click();
       await page.getByText('补报价 (1)',{exact:true}).last().click();
       await expect(page.getByText('完整昵称0')).toHaveCount(0);

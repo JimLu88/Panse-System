@@ -13,7 +13,7 @@ import re
 import tempfile
 
 INBOX = Path(r"\\192.168.31.21\docker\panse\agent_output\customer-followup")
-FIELDS = {"row", "topic", "at", "action", "evidence", "summary", "order_no", "due", "progress", "source_line", "reviewed_through"}
+FIELDS = {"scenario", "row", "topic", "at", "action", "evidence", "summary", "order_no", "due", "progress", "source_line", "reviewed_through"}
 
 
 def require(ok, reason):
@@ -28,10 +28,11 @@ def pending_index(roster):
             for i,x in enumerate(roster["rows"],1)}
     if not rows:
         return []
+    day = date.fromisoformat(roster["day"])
     ids = ",".join("'" + p + "'" for p in rows)
     result = run_sql(["SELECT json_build_array(fact->>'peer',fact->>'topic',fact->>'order_no',"
                       "fact->>'action',fact->>'summary',state) FROM customer_followups "
-                      "WHERE state IN ('open','waiting') AND fact->>'peer' IN (" + ids + ");"])
+                      f"WHERE day < '{day}' AND state IN ('open','waiting') AND fact->>'peer' IN (" + ids + ");"])
     return [dict(row=rows[p], topic=t, order_no=n, action=a, summary=s, state=st)
             for p,t,n,a,s,st in map(json.loads,result.splitlines())]
 
@@ -55,6 +56,9 @@ def encode(roster, outcomes, history):
     require(len(outcomes["events"]) <= 500, "too many items")
     require(all(history.get(k)==roster.get(k) for k in ("staff","day","rows"))
             and len(history["archive"])==len(people), "history mismatch")
+    for person, messages in zip(people, history["archive"]):
+        require(len(messages) == person["total"] and all(m["date"] == str(day) for m in messages),
+                "mixed days or missing messages")
     result = []
     for item in outcomes["events"]:
         require(not (set(item) - FIELDS), "unapproved data")
@@ -67,7 +71,7 @@ def encode(roster, outcomes, history):
         require(not any(n in summary for n in names if len(n) >= 3), "nickname in summary")
         require(not re.search(r"https?://|@|\d{7,}|(?:电话|地址|收件人|密码|口令)\s*[:：]|[\r\n]", summary),
                 "private data in summary")
-        require(item["action"] in {"quote","drawing","reply","aftercare","replacement","pickup","delivery",
+        require(item["action"] in {"notify","quote","drawing","reply","aftercare","replacement","pickup","delivery",
                 "install","refund","spec","hold","change"} and item["evidence"] in
                 {"inquiry","answered","promise","request","unfinished","risk","resolved"}, "unknown action")
         require(re.fullmatch(r"[a-z0-9_-]{1,48}", item["topic"]) and
@@ -93,6 +97,23 @@ def encode(roster, outcomes, history):
             require(shop if item["evidence"]=="promise" else author==name, "wrong speaker")
             require(msg["text"].strip().rstrip("。！!~～") not in {"","好的","嗯嗯","收到","谢谢","好","嗯呢"}
                     and "请在客户端查看" not in msg["text"], "no explicit action")
+        scenario = item.get("scenario")
+        if item["action"] == "install":
+            require(scenario in {"standard_install","return_visit","special_install"}, "check installation type")
+            if scenario == "standard_install" and progress in {"pending","conditional"}:
+                continue
+            if scenario == "return_visit" and progress == "conditional":
+                item = dict(item, progress="pending")
+        elif item["action"] == "notify":
+            require(scenario in {"notice_present","notice_missing"}, "verify shipping note first")
+            if scenario == "notice_present" and progress in {"pending","conditional"}:
+                continue
+            if progress == "conditional":
+                item = dict(item, progress="pending")
+        else:
+            require(scenario in {None,"other"}, "inconsistent review type")
+            if item["action"] == "delivery" and re.search("发货前.{0,8}(通知|联系)|通知延迟发货", summary):
+                raise ValueError("verify shipping note first")
         if item["action"]=="spec" and not item.get("order_no"):
             continue
         result.append(dict({k:v for k,v in item.items() if k not in {"row","source_line","reviewed_through"}},
