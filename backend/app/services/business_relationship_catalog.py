@@ -820,3 +820,16 @@ EDGES += [
     edge('finance.unified_monthly_bills','finance.unified_purchase_formula','月结分摊进入飞书calculation_11公式核验','采购原额分与预估权重整数分守恒',
         '飞书独立重算基础分与余数尾差并逐行回读零分差','services/unified_finance_purchase_formulas.py','def build_rows'),
 ]
+
+NODES += [
+    node('order.service_inbox','客服脱敏日报','order','FollowupDay / employee / digest','models/customer_followup.py','class FollowupDay','只接收已翻完的独立日清单，图片、客户名单和原始消息留在本机。'),
+    node('order.service_followup','客服待办','order','Followup.state / revision','services/customer_followup.py','def allowed','未匹配有效订单只显示明确承诺、客户请求和未办结事项。'),
+    node('order.service_board','客服待办页面','order','customer-followup','api/customer_followup.py','def dashboard','完成和忽略有版本校验，定时接入不触发群消息。'),
+]
+EDGES += [
+    edge('automation.timer','order.service_inbox','接收最近七天日报','上海时区已结束的自然日','同内容不重复接收，缺报不得表示为零待办','services/scheduler.py','def _register_default_jobs'),
+    edge('order.service_inbox','order.service_followup','按客户代号与事项去重','本机去标识后才接收','AI只建议分组，禁止上传原话和客户信息','services/customer_followup.py','def ingest'),
+    edge('order.parent','order.service_followup','精确核实已下单','淘宝本店主单号且实付正数','未付款、取消、补单、无单号及非本店不得产生制单风险','services/customer_followup.py','def eligible_order',kind='protect'),
+    edge('order.service_followup','order.service_board','显示未结事项','登录且有页面权限','操作待办不改变订单、不发图、不发飞书','main.py','app.include_router(customer_followup_api.router)'),
+    edge('governance.auth','order.service_board','限定查看和处理','客服待办页面权限','操作仅限有权限的管理员或操作员','page_permissions.py','/api/customer-followup',kind='protect'),
+]

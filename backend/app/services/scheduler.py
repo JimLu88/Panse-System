@@ -195,7 +195,7 @@ def _run_with_logging(job_id: str, label: str, fn: Callable[[Session], dict]) ->
                 started_at=started, completed_at=datetime.now(timezone.utc),
             ))
             log_db.commit()
-            if status == "fail" and job_id not in _CRITICAL_PIPELINE_JOB_IDS and job_id not in _LOCAL_ONLY_FINANCE_JOB_IDS:
+            if status == "fail" and job_id not in _CRITICAL_PIPELINE_JOB_IDS and job_id not in _LOCAL_ONLY_FINANCE_JOB_IDS and job_id != 'customer_followup_daily':
                 _maybe_alert_repeated_failure(log_db, job_id, label)
         except Exception as e:  # pragma: no cover
             _logger.warning("写 ScheduledJobRun 失败: %s", e)
@@ -2429,6 +2429,8 @@ def _job_review_asset_remind(db: Session) -> dict:
 
 
 def _register_default_jobs() -> None:
+    from app.services.customer_followup import scan_inbox
+    register_job('customer_followup_daily', '客服待办 · 接收脱敏日报', scan_inbox, interval_minutes=10)
     from app.services.unified_finance_triggers import daily_job as finance_shadow_job
     from app.services.unified_finance_runtime import poll_feishu_notes_job
     from app.services.unified_finance_triggers import drain_job as finance_dirty_job

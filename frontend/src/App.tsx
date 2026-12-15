@@ -1,5 +1,7 @@
 import { Suspense, lazy, useState } from 'react';
-import { Avatar, Button, Drawer, Dropdown, Grid, Layout, Menu, Space, Spin, Tag } from 'antd';
+import { useQuery } from '@tanstack/react-query';
+import { api } from './api/base';
+import { Avatar, Badge, Button, Drawer, Dropdown, Grid, Layout, Menu, Space, Spin, Tag } from 'antd';
 import { BulbFilled, BulbOutlined, EditOutlined, LogoutOutlined, MenuOutlined, SearchOutlined, SettingOutlined, UserOutlined } from '@ant-design/icons';
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import LoginPage from './pages/LoginPage';
@@ -40,6 +42,7 @@ const OpsToolsPage = lazy(() => import('./pages/OpsToolsPage'));
 const ImporterPage = lazy(() => import('./pages/ImporterPage'));
 const SuppliersPage = lazy(() => import('./pages/SuppliersPage'));
 const ReportsPage = lazy(() => import('./pages/ReportsPage'));
+const CustomerFollowupPage = lazy(() => import('./pages/CustomerFollowupPage'));
 const UnifiedFinancePage = lazy(() => import('./pages/UnifiedFinancePage'));
 const FactorySheetPage = lazy(() => import('./pages/FactorySheetPage'));
 const CustomizationPage = lazy(() => import('./pages/CustomizationPage'));
@@ -109,7 +112,7 @@ const PATH_TO_GROUP: Record<string, string> = {
   npd: 'g-product',
   pricing: 'g-price', 'price-recon': 'g-price', 'pricing-formulas': 'g-price', quote: 'g-price', customization: 'g-price',
   inventory: 'g-stock', 'product-inventory': 'g-stock', producibility: 'g-stock', samples: 'g-stock',
-  orders: 'g-order', customers: 'g-order', aftersales: 'g-order',
+  orders: 'g-order', 'customer-followup': 'g-order', customers: 'g-order', aftersales: 'g-order',
   'logistics-bills': 'g-logistics', 'wanshifu-bills': 'g-logistics',
   marketing: 'g-marketing',
   suppliers: 'g-supply', 'supplier-scores': 'g-supply', purchases: 'g-supply', materials: 'g-supply',
@@ -123,6 +126,17 @@ const PATH_TO_GROUP: Record<string, string> = {
   importer: 'g-tools', 'data-explorer': 'g-tools', 'import-archive': 'g-tools', feishu: 'g-tools', admin: 'g-tools',
   'web-agent': 'g-tools', 'audit-trail': 'g-tools', 'data-export': 'g-tools', 'ops-tools': 'g-tools',
 };
+
+function FollowupBadge() {
+  const { user } = useAuth();
+  const q = useQuery({
+    queryKey: ['customer-followup', 'count', user?.id],
+    queryFn: async () => (await api.get<{count: number}>('/api/customer-followup/pending-count')).data,
+    enabled: !!user && canAccessPerm(user, 'customer-followup'),
+    refetchInterval: 120000, staleTime: 60000, retry: false,
+  });
+  return <Link to="/customer-followup">客服待办 <Badge size="small" count={q.data?.count} /></Link>;
+}
 
 export default function App() {
   const { user, loading, logout } = useAuth();
@@ -213,6 +227,7 @@ export default function App() {
         { key: 'orders', label: <Link to="/orders">订单</Link> },
         { key: 'orders-kanban', label: <Link to="/orders/kanban">看板（含配件备料）</Link> },
         { key: 'custom-reconcile', label: <Link to="/orders/custom-reconcile">定制单核对</Link> },
+        { key: 'customer-followup', label: <FollowupBadge /> },
         { key: 'customers', label: <Link to="/customers">客户</Link> },
         { key: 'aftersales', label: <Link to="/aftersales">退货/售后</Link> },
       ],
@@ -466,6 +481,7 @@ export default function App() {
             <Route path="/orders/kanban" element={<OrdersKanbanPage />} />
             <Route path="/orders/custom-reconcile" element={<CustomReconcilePage />} />
             <Route path="/orders/:orderId/factory-sheet" element={<FactorySheetPage />} />
+            <Route path="/customer-followup" element={<CustomerFollowupPage />} />
             <Route path="/customers" element={<CustomersPage />} />
             <Route path="/customization" element={<CustomizationPage />} />
             <Route path="/custom-quote-v2" element={<CustomQuoteV2Page />} />
