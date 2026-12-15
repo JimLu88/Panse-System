@@ -1,0 +1,365 @@
+import base64
+import json
+import re
+import sys
+import time
+from contextlib import contextmanager
+from datetime import date, datetime
+from pathlib import Path
+
+from customer_archive import MAIN, SH, shift
+from playwright.sync_api import sync_playwright
+
+AGENT = Path("D:/AI/畔色ERP系统/Web-Agent程序")
+URL = "https://myseller.taobao.com/home.htm/app-customer-service/toolpage/Message"
+FRAME = 'iframe[src*="market.m.taobao.com/app/qn/im-history-search/"]'
+
+
+def need(ok, code):
+    if not ok:
+        raise ValueError(code)
+
+
+@contextmanager
+def browser():
+    sys.path.insert(0, str(AGENT))
+    from app.vault import store
+
+    storage = store.load_session("taobao")
+    need(storage, "login_required")
+    with sync_playwright() as p:
+        # Keep this signed-in browser isolated from both chat reception and order exports.
+        profile = Path("D:/AI/畔色ERP系统/客服待办/历史查询专用Edge")
+        context = p.chromium.launch_persistent_context(
+            str(profile),
+            channel="msedge",
+            headless=False,
+            viewport={"width": 1440, "height": 950},
+            accept_downloads=False,
+            locale="zh-CN",
+            timezone_id="Asia/Shanghai",
+        )
+        try:
+            existing = {(x["name"], x["domain"], x["path"]) for x in context.cookies()}
+            missing = [
+                x
+                for x in storage.get("cookies", [])
+                if (x["name"], x["domain"], x["path"]) not in existing
+            ]
+            if missing:
+                context.add_cookies(missing)
+            pg = context.pages[0] if context.pages else context.new_page()
+            need(pg.url == "about:blank" and len(context.pages) == 1, "unexpected_tab")
+            pg.set_default_timeout(15000)
+            yield pg
+        finally:
+            context.close()
+
+
+def gated(pg):
+    return any(
+        re.search(r"_____tmd_|captcha|punish|/verify/", f.url, re.IGNORECASE)
+        for f in pg.frames
+    ) or (
+        pg.frame_locator(FRAME).locator(".J_MIDDLEWARE_FRAME_WIDGET:visible").count()
+        > 0
+        if pg.locator(FRAME).count() == 1
+        else False
+    )
+
+
+def guard(pg):
+    """A single user challenge pauses extraction. Never retry a challenge or click it."""
+    need(len(pg.context.pages) == 1, "unexpected_tab")
+    if not gated(pg):
+        return
+    need(not getattr(pg, "customer_verification", False), "verification_repeated")
+    pg.customer_verification = True
+    getattr(pg, "customer_status", print)("verification_required")
+    until = time.monotonic() + 900
+    while gated(pg):
+        need(time.monotonic() < until, "verification_required")
+        pg.wait_for_timeout(1500)
+    # Do not re-submit a query. Wait for the original web view to settle.
+    pg.wait_for_timeout(12000)
+    need(not gated(pg), "verification_repeated")
+    getattr(pg, "customer_status", print)("verification_cleared")
+
+
+def identity(pg, url=URL):
+    need(pg.url.split("?")[0].split("#")[0] == url, "login_or_redirect")
+    guard(pg)
+    text = pg.locator("body").inner_text()
+    need("畔色木作" in text and MAIN in text, "shop_or_login_mismatch")
+
+
+def query(pg, day):
+    staff = shift(day)
+    need(date.fromisoformat(day) < datetime.now(SH).date(), "closed_days_only")
+    need(pg.url == "about:blank", "one_query_per_page")
+    pg.goto(URL, wait_until="domcontentloaded", timeout=45000)
+    f = pg.frame_locator(FRAME)
+    f.get_by_placeholder("起始日期").wait_for(timeout=30000)
+    identity(pg)
+    submit(pg, f, day, staff)
+    guard(pg)
+    if not names(f.locator(".message-list-left")):
+        # Some versions reset the entire form after a successful human verification.
+        # Restore only an observed empty form, once. No reload, looping or challenge retry.
+        need(getattr(pg, "customer_verification", False), "missing_roster")
+        pg.wait_for_timeout(30000)
+        guard(pg)
+        identity(pg)
+        if not names(f.locator(".message-list-left")):
+            values = f.locator("input").evaluate_all("els=>els.map(e=>e.value)")
+            need(
+                len(values) == 4
+                and not any(values[:2])
+                and not f.locator('[class*="_chatWrap_"]').count(),
+                "reset_requires_review",
+            )
+            submit(pg, f, day, staff)
+            guard(pg)
+    check_filters(f, day)
+    return f
+
+
+def submit(pg, f, day, staff):
+    inputs = f.locator("input")
+    need(inputs.count() == 4, "changed_form")
+    inputs.nth(0).fill("")
+    inputs.nth(1).fill(staff)
+    f.get_by_placeholder("起始日期").click()
+    picker = f.get_by_placeholder("YYYY-MM-DD")
+    picker.nth(1).wait_for()
+    for field in (picker.nth(0), picker.nth(1)):
+        field.click()
+        field.fill(day)
+        field.press("Tab")
+        pg.wait_for_timeout(300)
+    f.get_by_text("确定", exact=True).click()
+    f.get_by_text("确定", exact=True).wait_for(state="hidden")
+    pg.wait_for_timeout(350)
+    check_filters(f, day)
+    f.get_by_role("button", name="查询", exact=True).click()
+    left = f.locator(".message-list-left")
+    until = time.monotonic() + 40
+    while not left.locator(".results-list").count():
+        if gated(pg):
+            guard(pg)
+            return
+        need(time.monotonic() < until, "empty_or_incomplete_query")
+        pg.wait_for_timeout(800)
+    pg.wait_for_timeout(4000)
+
+
+def check_filters(f, day):
+    need(
+        f.locator("input").evaluate_all("els=>els.map(e=>e.value)")
+        == ["", shift(day), day, day],
+        "invalid_filters",
+    )
+
+
+def names(left):
+    return left.locator(".results-list").all_text_contents()
+
+
+def roster(pg, f):
+    left = f.locator(".message-list-left")
+    people = names(left)
+    need(
+        people and len(set(people)) == len(people) and all(n.strip() for n in people),
+        "empty_or_duplicate_roster",
+    )
+    covered = set()
+    shots = []
+    y = 0
+    left.scroll_into_view_if_needed()
+    for j in range(150):
+        left.evaluate("(el,y)=>el.scrollTop=y", y)
+        pg.wait_for_timeout(260)
+        pos, h, full, visible = left.evaluate("""el=>{
+            const top=el.getBoundingClientRect().top;
+            return [el.scrollTop,el.clientHeight,el.scrollHeight,
+                Array.from(el.querySelectorAll('.results-list'),(x,i)=>{
+                    const b=x.getBoundingClientRect();
+                    return b.top>=top && b.bottom<=top+el.clientHeight+1 ? i : -1
+                }).filter(i=>i>=0)]
+        }""")
+        need(h >= 100 and (j or pos == 0), "roster_not_visible")
+        shots.append(base64.b64encode(left.screenshot(type="jpeg")).decode())
+        covered.update(visible)
+        if pos + h >= full - 2:
+            pg.wait_for_timeout(500)
+            need(
+                left.evaluate("e=>e.scrollTop+e.clientHeight>=e.scrollHeight-2"),
+                "list_grew",
+            )
+            break
+        y = pos + int(h * 0.65)
+    else:
+        raise ValueError("too_many_screens")
+    need(
+        people == names(left) and covered == set(range(len(people))), "roster_coverage"
+    )
+    return people, shots
+
+
+# Use the same displayed message blocks and fields as the manual archive.
+READ = r"""el=>{
+    let date='',lines=[];
+    for(const n of el.querySelectorAll('[class*="_groupTime_"],[class*="_chatWrap_"]')){
+        if(n.className.includes('_groupTime_')){date=n.innerText.trim();continue}
+        const s=n.innerText.trim().split('\n'),at=s.shift(),author=s.pop();
+        lines.push({date,at,author,text:s.join(' '),image:!!n.querySelector('img')});
+    }
+    return {lines,end:el.innerText.trim().endsWith('没有更多内容了')}
+}"""
+
+
+def extract(lines, name, day):
+    selected = [m for m in lines if m["date"] == day]
+    need(
+        selected and all(re.fullmatch(r"\d\d:\d\d:\d\d", m["at"]) for m in selected),
+        "bad_date",
+    )
+    need(
+        all(
+            m["author"] in (name, MAIN, "服务助手")
+            or m["author"].startswith(MAIN + ":")
+            for m in lines
+        ),
+        "bad_speaker",
+    )
+    need(all(re.fullmatch(r"\d{4}-\d\d-\d\d", m["date"]) for m in lines), "unknown_day")
+    need(
+        [m["at"] for m in selected] == sorted(m["at"] for m in selected),
+        "message_order",
+    )
+    return selected
+
+
+def conversation(pg, f, name, day):
+    left = f.locator(".message-list-left")
+    right = f.locator(".message-list-right")
+    current = left.locator(".results-list-active")
+    guard(pg)
+    before = right.evaluate(READ)
+    changed = current.count() != 1 or current.inner_text() != name
+    # Search already selects the first conversation. A second click repeats the request.
+    if changed and current.count() == 0 and before["lines"]:
+        raise ValueError("selection_not_ready")
+    if changed:
+        pg.wait_for_timeout(3500)
+        guard(pg)
+        left.get_by_text(name, exact=True).click(timeout=7000)
+    if (
+        not changed
+        and not before["lines"]
+        and getattr(pg, "customer_verification", False)
+    ):
+        # After human verification the initial auto-selected row can remain blank.
+        # Never refresh the form. Only select the row if it never received messages.
+        pg.wait_for_timeout(18000)
+        guard(pg)
+        if not right.evaluate(READ)["lines"]:
+            left.get_by_text(name, exact=True).click(timeout=7000)
+    prefix = []
+    for page in range(40):
+        until = time.monotonic() + 20
+        while True:
+            pg.wait_for_timeout(550)
+            if gated(pg):
+                guard(pg)
+                until = time.monotonic() + 20
+            data = right.evaluate(READ)
+            if (
+                current.count() == 1
+                and current.inner_text() == name
+                and len(data["lines"]) > len(prefix)
+                and (not changed or data != before)
+            ):
+                pg.wait_for_timeout(230)
+                if data == right.evaluate(READ):
+                    break
+            need(
+                time.monotonic() < until,
+                "history_incomplete_or_unchanged"
+                if data["lines"]
+                else "no_messages_loaded",
+            )
+        lines = data["lines"]
+        need(lines[: len(prefix)] == prefix, "discontinuous_pages")
+        if data["end"]:
+            need(current.inner_text() == name, "wrong_selection")
+            return extract(lines, name, day)
+        prefix = lines
+        pg.wait_for_timeout(2000)
+        guard(pg)
+        # A new conversation may inherit the previous scroller's bottom position.
+        if right.evaluate(
+            "el=>el.scrollTop>0 && el.scrollTop+el.clientHeight>=el.scrollHeight-2"
+        ):
+            right.evaluate("el=>el.scrollTop=0")
+            pg.wait_for_timeout(350)
+        right.evaluate("el=>el.scrollTop=el.scrollHeight")
+    raise ValueError("history_too_long")
+
+
+def capture(pg, day, checkpoint=None):
+    f = query(pg, day)
+    people, shots = roster(pg, f)
+    rows = [None] * len(people)
+    archive = [None] * len(people)
+    if checkpoint is not None:
+        checkpoint.mkdir(exist_ok=True, parents=True)
+    for i in range(len(people)):
+        name = people[i]
+        check_filters(f, day)
+        need(people == names(f.locator(".message-list-left")), "roster_changed")
+        slot = checkpoint / f"conversation-{i}.json" if checkpoint is not None else None
+        if slot and slot.exists():
+            saved = json.loads(slot.read_bytes())
+            need(
+                saved["name"] == name
+                and saved["day"] == day
+                and saved["staff"] == shift(day),
+                "changed_checkpoint",
+            )
+            lines = extract(saved["lines"], name, day)
+        else:
+            lines = conversation(pg, f, name, day)
+            if slot:
+                tmp = slot.with_suffix(".pending")
+                tmp.write_text(
+                    json.dumps(
+                        {"name": name, "day": day, "staff": shift(day), "lines": lines},
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf8",
+                )
+                tmp.replace(slot)
+        if hasattr(pg, "customer_status"):
+            pg.customer_status("history", processed=i + 1, total=len(people))
+        rows[i] = {
+            "name": name,
+            "end": True,
+            "total": len(lines),
+            "unknown": sum("请在客户端查看" in x["text"] for x in lines),
+            "image": sum(x["image"] and not x["text"] for x in lines),
+        }
+        archive[i] = lines
+    identity(pg)
+    check_filters(f, day)
+    need(
+        people == names(f.locator(".message-list-left")) and all(rows),
+        "incomplete_names",
+    )
+    return {
+        "staff": shift(day),
+        "day": day,
+        "rows": rows,
+        "archive": archive,
+        "shots": shots,
+    }
