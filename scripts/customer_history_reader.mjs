@@ -1,5 +1,33 @@
 // Browser-extension session only. Pass the already logged-in history tab, never an IM client.
 // Use with the documented browser tab interface. No node modules, network or customer sends.
+async function queryDay(tab, staff, day) {
+  const page = await tab.getAXState({emit:false,disableDiffing:true})
+  if (!page.includes("畔色木作") || !page.includes("tb697331180593") || !page.includes("聊天记录查询")
+      || !page.includes("myseller.taobao.com/home.htm/app-customer-service/toolpage/Message")
+      || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !staff) throw Error("查询页或日期不符")
+  const f = tab.playwright.frameLocator('iframe[src*="market.m.taobao.com/app/qn/im-history-search/"]')
+  const inputs = f.locator('input')
+  const values = () => inputs.evaluateAll(es=>es.map(e=>e.value))
+  const state = () => tab.getAXState({emit:false,disableDiffing:true})
+  if ((await values()).length!==4) throw Error('查询表单已改变')
+  if ((await values())[0]) await inputs.nth(0).fill('')
+  if ((await values())[1]!==staff) await inputs.nth(1).fill(staff)
+  await state()
+  await f.getByPlaceholder('起始日期').click({timeout:5000})
+  await state()
+  const cell=f.locator('td[title="'+day+'"]')
+  for(let i=0;i<2;i++) {
+    if (await cell.count()!==1) throw Error("日历需检查目标月份")
+    await cell.click({timeout:4000})
+    await state()
+  }
+  await f.getByText('确定',{exact:true}).click({timeout:5000})
+  await state()
+  if (JSON.stringify(await values())!==JSON.stringify(['',staff,day,day])) throw Error("日期或员工不符")
+  await f.getByRole('button',{name:'查询',exact:true}).click({timeout:5000})
+  await state()
+}
+
 async function historyReader(tab, staff, day) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !staff) throw Error('需要员工与自然日')
   const check = (ok, reason) => { if (!ok) throw Error(reason) }
@@ -20,7 +48,7 @@ async function historyReader(tab, staff, day) {
   await checkPage()
   const list = await names()
   check(list.length && new Set(list).size===list.length,'名单为空或重名，不能自动判定无待办')
-  const shots = [], covered = new Set(), rows = [], results = []
+  const shots = [], covered = new Set(), rows = [], results = [], orderHints = []
   const measure = async loc => {
     const frame = await pw.locator(selector).evaluate(el => {
       const r=el.getBoundingClientRect()
@@ -86,8 +114,12 @@ async function historyReader(tab, staff, day) {
     await state()
     let previous=[]
     for(let p=0;p<40;p++){
-      await right.getByText('加载中...',{exact:true}).waitFor({state:'hidden',timeout:12000})
-      const data=await read()
+      let data=await read()
+      for(let retry=0;retry<5&&(data.lines.length<=previous.length ||
+          data.lines.some(x=>x.author!==name && !x.author?.startsWith('tb697331180593:') && x.author!=='服务助手'));retry++){
+        await state()
+        data=await read()
+      }
       check(await left.locator('.results-list-active').innerText({timeout:3000})===name,'切换客户失败')
       check(data.lines.length>previous.length && JSON.stringify(data.lines.slice(0,previous.length))===JSON.stringify(previous),
             '聊天空白或翻页不连续，保留缺口')
@@ -98,8 +130,11 @@ async function historyReader(tab, staff, day) {
         check(dayLines.length && dayLines.every(x=>/^\d\d:\d\d:\d\d$/.test(x.at)),'日期或时间不明')
         rows[index]={name,end:true,total:dayLines.length,unknown:dayLines.filter(x=>x.text.includes('请在客户端查看')).length,
           image:dayLines.filter(x=>x.image&&!x.text).length}
+        // Only a labelled order reference is a candidate. Never use a nickname or an unlabeled number.
+        orderHints[index]=[...new Set(dayLines.flatMap(x=>Array.from(
+          x.text.matchAll(/(?:订单号|订单编号|主订单号)\s*[:：]?\s*(\d{16,22})(?!\d)/g),m=>m[1])))]
         results[index]=dayLines.map(x=>[x.at,x.author===name?'客户':x.author==='服务助手'?'助手':'客服',
-          x.text.replace(/https?:\/\/\S+/g,'[链接]').replace(/\d{7,}/g,'[号码]').slice(0,400)||'[图]'])
+          x.text.replaceAll(name,'[客户]').replace(/(?:收件人|收货地址|联系电话|收货人|手机号码|联系地址)\s*[:：]?.*/g,'[个人信息]').replace(/https?:\/\/\S+/g,'[链接]').replace(/\d{7,}/g,'[号码]').slice(0,400)||'[图]'])
         return rows[index].total
       }
       previous=data.lines
@@ -122,5 +157,5 @@ async function historyReader(tab, staff, day) {
     }
     return JSON.stringify({staff,day,rows,shots:shots.map(encode)})
   }
-  return {count:list.length,readOne,results,roster}
+  return {count:list.length,readOne,results,orderHints,roster}
 }
