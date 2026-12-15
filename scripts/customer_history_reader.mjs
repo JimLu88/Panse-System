@@ -1,6 +1,10 @@
 // Browser-extension session only. Pass the already logged-in history tab, never an IM client.
 // Use with the documented browser tab interface. No node modules, network or customer sends.
+function shiftFor(day) {
+  return new Date(day+'T00:00:00Z').getUTCDay()===6 ? 'tb697331180593' : '鹭鸶'
+}
 async function queryDay(tab, staff, day) {
+  if (staff!==shiftFor(day)) throw Error("请按聊天当天的排班查询")
   const page = await tab.getAXState({emit:false,disableDiffing:true})
   if (!page.includes("畔色木作") || !page.includes("tb697331180593") || !page.includes("聊天记录查询")
       || !page.includes("myseller.taobao.com/home.htm/app-customer-service/toolpage/Message")
@@ -30,6 +34,8 @@ async function queryDay(tab, staff, day) {
 
 async function historyReader(tab, staff, day) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !staff) throw Error('需要员工与自然日')
+  const archive=[]
+  if (staff!==shiftFor(day)) throw Error("排班不符")
   const check = (ok, reason) => { if (!ok) throw Error(reason) }
   const state = () => tab.getAXState({emit:false,disableDiffing:true})
   const pw = tab.playwright
@@ -116,18 +122,19 @@ async function historyReader(tab, staff, day) {
     for(let p=0;p<40;p++){
       let data=await read()
       for(let retry=0;retry<5&&(data.lines.length<=previous.length ||
-          data.lines.some(x=>x.author!==name && !x.author?.startsWith('tb697331180593:') && x.author!=='服务助手'));retry++){
+          data.lines.some(x=>x.author!==name && x.author!=='tb697331180593' && !x.author?.startsWith('tb697331180593:') && x.author!=='服务助手'));retry++){
         await state()
         data=await read()
       }
       check(await left.locator('.results-list-active').innerText({timeout:3000})===name,'切换客户失败')
       check(data.lines.length>previous.length && JSON.stringify(data.lines.slice(0,previous.length))===JSON.stringify(previous),
             '聊天空白或翻页不连续，保留缺口')
-      check(data.lines.every(x=>x.author===name || x.author?.startsWith('tb697331180593:') || x.author==='服务助手'),
+      check(data.lines.every(x=>x.author===name || x.author==='tb697331180593' || x.author?.startsWith('tb697331180593:') || x.author==='服务助手'),
             '发言人需要核对')
       if(data.end) {
         const dayLines=data.lines.filter(x=>x.date===day)
         check(dayLines.length && dayLines.every(x=>/^\d\d:\d\d:\d\d$/.test(x.at)),'日期或时间不明')
+        archive[index]=dayLines
         rows[index]={name,end:true,total:dayLines.length,unknown:dayLines.filter(x=>x.text.includes('请在客户端查看')).length,
           image:dayLines.filter(x=>x.image&&!x.text).length}
         // Only a labelled order reference is a candidate. Never use a nickname or an unlabeled number.
@@ -155,7 +162,7 @@ async function historyReader(tab, staff, day) {
       }
       return result
     }
-    return JSON.stringify({staff,day,rows,shots:shots.map(encode)})
+    return JSON.stringify({staff,day,rows,archive,shots:shots.map(encode)})
   }
   return {count:list.length,readOne,results,orderHints,roster}
 }

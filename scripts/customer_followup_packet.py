@@ -27,6 +27,7 @@ def encode(roster, outcomes):
     require(1 <= (now-day).days <= 7, "only closed days in the last week")
     employee = roster["staff"]
     require(re.fullmatch(r"[\w-]{1,32}", employee), "invalid employee")
+    require(employee == ("tb697331180593" if day.weekday() == 5 else "鹭鸶"), "wrong service shift")
     people = roster["rows"]
     names = [r["name"].strip() for r in people]
     require(len(set(names)) == len(names) <= 5000 and all(names), "ambiguous roster")

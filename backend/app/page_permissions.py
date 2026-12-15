@@ -36,7 +36,7 @@ PERM_KEYS: frozenset[str] = frozenset({
     # 库存
     "inventory", "product-inventory", "samples", "marketing-wood",
     # 订单 (截图录单 2026-07-01 已停用删除)
-    "orders", "orders-kanban", "custom-reconcile", "customer-followup", "customers", "aftersales",
+    "orders", "orders-kanban", "custom-reconcile", "customer-followup", "customer-history", "customers", "aftersales",
     # 物流
     "logistics-bills", "packing-bills", "wanshifu-bills",
     # 营销 (人员外包 2026-07-01 已删, 口径改走财务/人员工资)
@@ -108,6 +108,7 @@ _API_PERM_RULES: dict[str, Optional[str]] = {
     "/api/producibility": "product-inventory",
     # --- 订单 ---
     "/api/orders": "orders",
+    "/api/customer-history": "customer-history",
     "/api/customer-followup": "customer-followup",
     "/api/match": "orders",
     "/api/shipments": "orders",

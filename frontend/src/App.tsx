@@ -42,6 +42,7 @@ const OpsToolsPage = lazy(() => import('./pages/OpsToolsPage'));
 const ImporterPage = lazy(() => import('./pages/ImporterPage'));
 const SuppliersPage = lazy(() => import('./pages/SuppliersPage'));
 const ReportsPage = lazy(() => import('./pages/ReportsPage'));
+const CustomerHistoryPage = lazy(() => import('./pages/CustomerHistoryPage'));
 const CustomerFollowupPage = lazy(() => import('./pages/CustomerFollowupPage'));
 const UnifiedFinancePage = lazy(() => import('./pages/UnifiedFinancePage'));
 const FactorySheetPage = lazy(() => import('./pages/FactorySheetPage'));
@@ -112,7 +113,7 @@ const PATH_TO_GROUP: Record<string, string> = {
   npd: 'g-product',
   pricing: 'g-price', 'price-recon': 'g-price', 'pricing-formulas': 'g-price', quote: 'g-price', customization: 'g-price',
   inventory: 'g-stock', 'product-inventory': 'g-stock', producibility: 'g-stock', samples: 'g-stock',
-  orders: 'g-order', 'customer-followup': 'g-order', customers: 'g-order', aftersales: 'g-order',
+  orders: 'g-order', 'customer-followup': 'g-order', 'customer-history': 'g-order', customers: 'g-order', aftersales: 'g-order',
   'logistics-bills': 'g-logistics', 'wanshifu-bills': 'g-logistics',
   marketing: 'g-marketing',
   suppliers: 'g-supply', 'supplier-scores': 'g-supply', purchases: 'g-supply', materials: 'g-supply',
@@ -228,6 +229,7 @@ export default function App() {
         { key: 'orders-kanban', label: <Link to="/orders/kanban">看板（含配件备料）</Link> },
         { key: 'custom-reconcile', label: <Link to="/orders/custom-reconcile">定制单核对</Link> },
         { key: 'customer-followup', label: <FollowupBadge /> },
+        { key: 'customer-history', label: '客户聊天档案' },
         { key: 'customers', label: <Link to="/customers">客户</Link> },
         { key: 'aftersales', label: <Link to="/aftersales">退货/售后</Link> },
       ],
@@ -481,6 +483,7 @@ export default function App() {
             <Route path="/orders/kanban" element={<OrdersKanbanPage />} />
             <Route path="/orders/custom-reconcile" element={<CustomReconcilePage />} />
             <Route path="/orders/:orderId/factory-sheet" element={<FactorySheetPage />} />
+            <Route path="/customer-history" element={<CustomerHistoryPage />} />
             <Route path="/customer-followup" element={<CustomerFollowupPage />} />
             <Route path="/customers" element={<CustomersPage />} />
             <Route path="/customization" element={<CustomizationPage />} />

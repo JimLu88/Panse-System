@@ -168,10 +168,13 @@ def test_private_packet_to_board(db_session, tmp_path, monkeypatch):
     module = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/customer_followup_packet.py"))
     day = str(s.today() - timedelta(days=1))
     person = dict(name="测试用户乙",total=3,image=1,unknown=0,end=True)
-    roster = dict(rows=[person],staff="员工",day=day)
+    staff = "tb697331180593" if (s.today()-timedelta(days=1)).weekday()==5 else "鹭鸶"
+    roster = dict(rows=[person],staff=staff,day=day)
     quote = dict(row=1,at="14:50",topic="table",action="quote",summary="用户要求补实木桌报价",evidence="request")
-    results = dict(reviewed=1,day=day,staff="员工",shop="畔色木作",events=[
+    results = dict(reviewed=1,day=day,staff=staff,shop="畔色木作",events=[
         quote,dict(quote,evidence="answered",topic="b"),dict(quote,action="spec",topic="c",evidence="risk")])
+    with pytest.raises(ValueError,match="wrong service shift"):
+        module["encode"](dict(roster,staff="其他"),dict(results,staff="其他"))
     data = module["encode"](roster,results)
     assert len(data["events"]) == 1 and person["name"] not in json.dumps(data,ensure_ascii=False)
     target = tmp_path / "customer-followup"

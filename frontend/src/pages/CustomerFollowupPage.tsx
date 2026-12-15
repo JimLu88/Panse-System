@@ -40,7 +40,8 @@ export default function CustomerFollowupPage() {
   if (!data) return <Card loading />;
   const latest = data.reports[0];
   const selected = day ? data.reports.filter(r => r.day === day) : data.reports.filter(r => r.day === latest?.day);
-  const missing = !data.reports.some(r => r.day === data.yesterday && r.employee === '鹭鸶');
+  const staff = new Date(data.yesterday+'T00:00:00Z').getUTCDay() === 6 ? 'tb697331180593' : '鹭鸶';
+  const missing = !data.reports.some(r => r.day === data.yesterday && r.employee === staff);
   const items = data.tasks.filter(x => (!day || x.day === day) && (!group || x.group === group)
     && [x.alias, x.employee, x.action, x.summary, x.order_no || ''].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
   const rows = items.filter(x => x.state === state).sort((a,b) =>
@@ -52,7 +53,7 @@ export default function CustomerFollowupPage() {
       <a href="https://myseller.taobao.com/home.htm/app-customer-service/toolpage/Message" target="_blank" rel="noreferrer">千牛历史查询</a>
       <Button loading={q.isFetching} onClick={() => q.refetch()}>刷新</Button>
     </Space>
-    {missing && <Alert type="warning" showIcon message={data.yesterday + ' 鹭鸶的日报尚未收到，不能判断当天没有待办。'} />}
+    {missing && <Alert type="warning" showIcon message={data.yesterday + ' ' + staff + '的日报尚未收到，不能判断当天没有待办。'} />}
     {selected.map(r => <Card key={r.day + r.employee} size="small">
       <Space wrap><Text strong>{r.day}　{r.employee}</Text><Text>{r.conversations} 个会话 · {r.messages} 条消息</Text>
         <Text type="secondary">图片 {r.images} 条 · 网页无法展示 {r.hidden} 条 · 分派建议来自 {r.model}</Text></Space>

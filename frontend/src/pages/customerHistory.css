@@ -1,0 +1,14 @@
+.ch-archive{max-width:1470px;margin:auto;color:#20374a}.ch-archive p,.ch-archive small{color:#617387;font-size:12px}.ch-grid{display:grid;grid-template-columns:minmax(235px,24%) minmax(0,1fr);gap:16px}
+.ch-grid aside,.ch-detail{border:1px solid #e0e7ef;border-radius:12px;overflow:hidden;background:white;min-width:0}
+.ch-grid header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid #e8edf3;font-size:14px}
+.ch-grid strong,.ch-grid b{overflow-wrap:anywhere}.ch-list,.ch-body{overflow-y:auto;height:clamp(340px,54vh,850px);scrollbar-width:thin}
+.ch-list button{display:block;text-align:left;width:100%;background:white;border:0;padding:13px 16px;cursor:pointer;border-bottom:1px solid #f0f3f7;line-height:1.7;color:inherit}
+.ch-list small{display:block}.ch-list button:hover,.ch-list button.selected{background:#ecf6ff}.ch-list .selected{box-shadow:inset 3px 0 #1677ff}
+.ch-body{background:#f5f8fb;padding:10px 18px}.ch-orders{max-height:130px;overflow:auto;padding:0 15px 10px;font-size:13px;line-height:1.8}
+.ch-orders>div{padding:6px 8px;background:#fafbfc;border-left:3px solid #bcd5e8;margin:4px 0}
+.ch-date{text-align:center;color:#697f94;font-size:12px;padding:10px}
+.ch-msg{display:flex;flex-direction:column;align-items:flex-start;margin:6px 0 14px;gap:5px}.ch-msg.seller{align-items:flex-end}.ch-msg.unknown{align-items:center}
+.ch-msg article,.ch-msg>details{background:white;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;max-width:78%;padding:9px 14px;border-radius:3px 13px 13px;box-shadow:0 1px 3px #1025400d}
+.ch-msg.seller article{background:#d8f4e9;border-radius:13px 3px 13px 13px}.ch-msg.unknown article{background:#fff5de}.ch-msg summary{cursor:pointer;font-size:12px;color:#4a6883}
+.ch-grid .ant-pagination{padding:12px;justify-content:center}.ch-msg mark{background:#ffe589}
+@media(max-width:800px){.ch-grid{grid-template-columns:1fr}.ch-list{height:155px}.ch-msg article{max-width:95%}.ch-body{padding:8px}}

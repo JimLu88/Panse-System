@@ -56,6 +56,7 @@ from app.api import auth as auth_api
 from app.api import briefings as briefings_api
 from app.api import web_agent as web_agent_api
 from app.api import wechat_callback as wechat_callback_api
+from app.api import customer_history as customer_history_api
 from app.api import customer_followup as customer_followup_api
 from app.api import customers as customers_api
 from app.api import pricing_diagnosis as pricing_api
@@ -436,6 +437,7 @@ app.include_router(accounting_api.router)
 app.include_router(briefings_api.router)
 app.include_router(briefings_api.supplier_router)
 app.include_router(customer_followup_api.router)
+app.include_router(customer_history_api.router)
 app.include_router(customers_api.router)
 app.include_router(pricing_api.router)
 app.include_router(pricing_list_api.router)

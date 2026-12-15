@@ -32,7 +32,7 @@
     "backend/app/isolated_store_pricing.py": "9bbe9356297a7a0e9dfd9bd5ad7268c5b043ed506e3abd98f87ebe322ea7449a",
     "backend/app/isolated_store_recovery.py": "f13a7a198abdad2b07e493890f9cedb0f5200d1b1450a4be8e6c90ff318cfc69",
     "backend/app/isolated_store_setup.py": "ae769c7d11499b4fea952829b44d86b6d26e89c15dede8e11ea5cb237e61690e",
-    "backend/app/main.py": "f97534921987e4233c5013c5fb511899b7094957b4cfda152381956515df3456",
+    "backend/app/main.py": "1af9020cbe657a0082c514b8be9dc43f421bc806219082906f14c0123240a551",
     "backend/app/models/accounting_period.py": "50a75843947ea423698c9a54e043544b95859663bc97b8d5492aacfb32b17ebc",
     "backend/app/models/aftersales_payment.py": "5136b1dd1dfe603171beae455cc662fba6c8480ce3995bc55771b9c238ef2aab",
     "backend/app/models/alert.py": "ef2e23bdea3d79de40723a43136b5e1f1a7bcd2faaa04874cf95a19f9322ad96",
@@ -66,7 +66,7 @@
     "backend/app/models/supplier_bill.py": "d37d075388aa840b314aebfcb378826a3602f79b7a7e704358eba4594191ee78",
     "backend/app/models/taobao_listing.py": "3408c4ee3fec07d611d623f83c005f0a305a301005b6c97fc504179c07130dd3",
     "backend/app/models/unified_finance.py": "1bfc48cdcb3fe0cf1abcf7115140c994b1dfe81917205b3228de8ad47d3ad672",
-    "backend/app/page_permissions.py": "26920f4687a1ddd8322f863f96e517e0c5ddbf9bcb37615bf1feadb49bca1b66",
+    "backend/app/page_permissions.py": "67f167b891365f79561c147732a9c931c3c358a6b6a260301d0d8cb825224443",
     "backend/app/services/accessory_checklist_service.py": "5f8b188215d5959281bf71e3d8c33c533fbbb213f826c501777ccd4dd545ca97",
     "backend/app/services/accounting_period_service.py": "ce5fafbbecc6bad20090011028f697caf34154fffddb32b47949d695996f0b0d",
     "backend/app/services/aftersales_auto_service.py": "be4864a89de8255bcd501ff6be02246bd8ed7f5af591b1091e923a8e20fceaa9",
@@ -79,7 +79,7 @@
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
     "backend/app/services/bed_cost_curve.py": "94f92358555146f5dcd56258a851e16a9442678293f0221bdc6addfdb72e4c8b",
-    "backend/app/services/business_relationship_catalog.py": "8e75cfcdf37edc221414b23f2c6a87b11448fdbe3ec2cb9afc195fd1d1492fbf",
+    "backend/app/services/business_relationship_catalog.py": "96d16e2ebdb594fce1b1b246c907e92bf87ba3a2782d3f841f38792932ac18c5",
     "backend/app/services/business_relationship_index.py": "3fe59dfb01482d53d8b648b5385936312302a421fd0e3a4edaef0ec8c748a929",
     "backend/app/services/business_relationship_service.py": "247ca3e4e757c1d27f704a82b912d1bb2beaeac4846ac94ccf0abf1c66d562fe",
     "backend/app/services/campaign_automation_service.py": "1045ac6e09a71b2fed81a109dd803f6a89c450631c593e670718894b6beff859",
@@ -232,6 +232,8 @@
     "backend/app/services/web_agent_service.py": "8bba2050947af89d385e05455fab01d1740597cfde3a3e490685c1d78e541e10",
     "backend/app/api/customer_followup.py": "c6394fadca4f82bac0b01a5d9464577c21d071ff14bfee19d453587f528bd653",
     "backend/app/models/customer_followup.py": "d961af417a8fd8aeabaad06fe13bdde30f475a2a291d77b30d4ed2e0901bc1b2",
-    "backend/app/services/customer_followup.py": "1528fe1713b200f61db3cd975f5aeef1834f3426eb4cd54bcc1d257b6823834b"
+    "backend/app/services/customer_followup.py": "1528fe1713b200f61db3cd975f5aeef1834f3426eb4cd54bcc1d257b6823834b",
+    "backend/app/models/customer_history.py": "e901b2285202b14ceb94a58e26329547221f2aaaed8fe33fc9ee2d41276afb1d",
+    "backend/app/api/customer_history.py": "9fa343314513ae1bb43dcaa35fe7cd7990a6c11654cd1c2ed12dcf3f1d73a4f2"
   }
 }

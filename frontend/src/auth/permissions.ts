@@ -47,6 +47,7 @@ export const PERM_TREE: PermGroup[] = [
     { key: 'orders-kanban', label: '看板（含配件备料）' },
     { key: 'custom-reconcile', label: '定制单核对' },
     { key: 'customer-followup', label: '客服待办' },
+    { key: 'customer-history', label: '客户聊天档案（含原文）' },
     { key: 'customers', label: '客户' },
     { key: 'aftersales', label: '退货/售后' },
   ] },
@@ -117,6 +118,7 @@ const EXACT_PATH_PERM: Record<string, string> = {
   '/samples': 'samples',
   '/orders': 'orders', '/orders/kanban': 'orders-kanban', '/orders/custom-reconcile': 'custom-reconcile',
   '/customer-followup': 'customer-followup',
+  '/customer-history': 'customer-history',
   '/customers': 'customers',
   '/aftersales': 'aftersales',
   '/logistics-bills': 'logistics-bills', '/packing-bills': 'packing-bills', '/wanshifu-bills': 'wanshifu-bills',
@@ -166,6 +168,7 @@ export function isUnrestricted(user: MeUser | null | undefined): boolean {
 
 /** 该用户能否访问某 permKey。 */
 export function canAccessPerm(user: MeUser | null | undefined, permKey: string | null): boolean {
+  if (permKey === 'customer-history') return user?.role === 'admin' || !!user?.page_perms?.includes(permKey);
   if (permKey === null) return true;          // 公共/未登记页
   if (isUnrestricted(user)) return true;      // admin / 主账号 / 存量账号
   if (permKey === ADMIN_ONLY) return false;   // 管理员专属, 受限子账号拿不到
@@ -203,7 +206,7 @@ interface MenuNode { key: string; label?: unknown; children?: MenuNode[] }
 
 /** 按权限过滤 antd 菜单项: 删掉无权叶子, 再删掉空了的分组。 */
 export function filterMenuByPerms<T extends MenuNode>(items: T[], user: MeUser | null | undefined): T[] {
-  if (isUnrestricted(user)) return items;     // 全看, 原样返回 (不改引用外结构)
+  if (isUnrestricted(user) && canAccessPerm(user, 'customer-history')) return items;
   const out: T[] = [];
   for (const it of items) {
     if (it.children && it.children.length) {
