@@ -1,3 +1,4 @@
+import { api } from '../api/base';
 import StoreTabs from '../components/StoreTabs';
 import React, { useState } from 'react';
 import {
@@ -125,9 +126,11 @@ export default function AdminPage() {
         管理员控制台 (Phase 6)
       </Typography.Title>
       <Tabs
+        defaultActiveKey={new URLSearchParams(window.location.search).get('tab') === 'customer' ? 'customer' : 'stores'}
         items={[
           { key: 'stores', label: '店铺入口', children: <Card title="独立店铺"><StoreTabs /><Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>孚格在独立窗口打开，两家店铺的数据分别保存。</Typography.Paragraph></Card> },
           { key: 'users', label: '用户管理', children: <UsersTab /> },
+          { key: 'customer', label: '客服待办', children: <CustomerDeepSeekSettings /> },
           { key: 'integrations', label: 'AI 集成 / OCR 配置', children: <IntegrationsTab /> },
           { key: 'monitor', label: <Space><DashboardOutlined />系统监控 / 看门狗</Space>, children: <MonitorTab /> },
           { key: 'failure-recorder', label: <Space><WarningOutlined />失败事件记录器</Space>, children: <FailureRecorderTab /> },
@@ -654,6 +657,72 @@ function RuntimeLogsTab() {
         ]}
       />
     </Space>
+  );
+}
+
+function CustomerDeepSeekSettings() {
+  const path = '/api/admin/customer-deepseek';
+  type Config = { configured: boolean; tail: string; model: string };
+  const qc = useQueryClient();
+  const cacheKey = ['admin-customer-deepseek'];
+  const { data, isError } = useQuery({
+    queryKey: cacheKey,
+    queryFn: () => api.get<Config>(path).then(r => r.data),
+    retry: false,
+  });
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string }>();
+  const update = async (method: 'save' | 'test' | 'clear') => {
+    if (busy) return;
+    setBusy(true);
+    setResult(undefined);
+    try {
+      if (method === 'save') {
+        const form = new FormData();
+        form.append('api_key', key.trim());
+        setKey('');
+        const response = await api.put<Config>(path, form, { headers: { 'Content-Type': 'multipart/form-data' } });
+        qc.setQueryData(cacheKey, response.data);
+        message.success('客服密钥已保存');
+      } else if (method === 'clear') {
+        const response = await api.delete<Config>(path);
+        qc.setQueryData(cacheKey, response.data);
+        setKey('');
+        message.success('已清除客服密钥');
+        return;
+      }
+      setResult((await api.post(path + '/test')).data);
+    } catch (e: any) {
+      setResult({ ok: false, message: e?.response?.status === 422 ? '请填写完整的 DeepSeek API 密钥' : '操作未确认，请刷新查看密钥状态' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="客服待办 · DeepSeek" extra={data && <Tag color={data.configured ? 'green' : 'default'}>
+      {data.configured ? '已保存 · 尾号 ' + data.tail : '未配置'}</Tag>}>
+      <Space direction="vertical" style={{ width: '100%', maxWidth: 640 }} size="middle">
+        <Typography.Text>每天整理昨天的聊天。保存后，系统会把去除常见个人信息的聊天文字发给 DeepSeek 分析，按量计费。</Typography.Text>
+        <Typography.Text type="secondary">仅供客服待办使用。未配置时保留聊天归档，暂停生成待办。</Typography.Text>
+        {isError && <Alert type="error" message="未能读取客服配置，请刷新" />}
+        <Input.Password prefix={<KeyOutlined />} aria-label="客服 DeepSeek API 密钥" autoComplete="new-password"
+          placeholder={data?.configured ? '留空保留原密钥，输入新密钥可更换' : '粘贴 DeepSeek API 密钥（sk- 开头）'}
+          value={key} onChange={e => { setKey(e.target.value); setResult(undefined); }} disabled={busy || !data} />
+        <Space wrap>
+          <Button type="primary" loading={busy} disabled={!data || !key.trim()} onClick={() => update('save')}>保存并测试</Button>
+          {data?.configured && <>
+            <Button disabled={busy || !!key} onClick={() => update('test')}>测试已保存的密钥</Button>
+            <Popconfirm title="清除后将暂停生成客服待办，保留历史记录。确定清除？" onConfirm={() => update('clear')}>
+              <Button disabled={busy} danger type="text">清除密钥</Button>
+            </Popconfirm>
+          </>}
+          <Typography.Link href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">获取密钥 ↗</Typography.Link>
+        </Space>
+        {result && <Alert type={result.ok ? 'success' : 'error'} showIcon message={result.message} />}
+        <Typography.Text type="secondary">模型 {data?.model}。连接测试只发送测试文字，不含聊天记录。</Typography.Text>
+      </Space>
+    </Card>
   );
 }
 

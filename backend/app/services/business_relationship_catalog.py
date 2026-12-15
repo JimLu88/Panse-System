@@ -822,13 +822,18 @@ EDGES += [
 ]
 
 NODES += [
+    node('order.service_key','客服专用密钥','order','SystemSetting.customer_deepseek_api_key','services/settings_service.py','"customer_deepseek_api_key"','只加密保存客服专用密钥，不与其他业务共用。'),
+    node('order.service_ai','客服待办分析','order','DeepSeek','services/customer_deepseek.py','def complete','只向官方服务提交去标识的文字，连接测试用固定样例。'),
     node('order.service_inbox','客服脱敏日报','order','FollowupDay / employee / digest','models/customer_followup.py','class FollowupDay','只接收已翻完的独立日清单，原始聊天独立入档，截图留在本机。'),
     node('order.service_followup','客服待办','order','Followup.state / revision','services/customer_followup.py','def allowed','只看已结束的聊天日，常规首装不列，二次上门直接列，发货前通知先核备注。'),
     node('order.service_board','客服待办页面','order','customer-followup','api/customer_followup.py','def dashboard','按聊天日或日期区间查日报，缺报区别于零待办，操作有版本校验，不触发群消息。'),
 ]
 EDGES += [
+    edge('governance.auth','order.service_key','系统设置中的客服专用密钥','仅管理员','提交正文不入审计，状态只回尾号','api/admin.py','def customer_deepseek_save',kind='protect'),
+    edge('order.service_key','order.service_ai','独立读取客服密钥','不借用其他配置','缺密钥不请求模型，不向采集机返回密钥','services/customer_deepseek.py','def configured_key'),
+    edge('order.service_ai','order.service_inbox','审核前一天待办','客户文字先去标识，返回类别和证据行号','脚本校验并与精确订单备注核对；失败不发布空日报','cli/customer_deepseek.py','def main'),
     edge('automation.timer','order.service_inbox','接收最近七天日报','上海时区已结束的自然日','同内容不重复接收，缺报不得表示为零待办','services/scheduler.py','def _register_default_jobs'),
-    edge('order.service_inbox','order.service_followup','按客户代号与事项去重','本机去标识后才接收','AI只建议分组，禁止上传原话和客户信息','services/customer_followup.py','def ingest'),
+    edge('order.service_inbox','order.service_followup','按客户代号与事项去重','本机去标识后才接收','分组只提交受控标签，缺密钥或调用失败用固定分组','services/customer_followup.py','def ingest'),
     edge('order.parent','order.service_followup','精确核实已下单','淘宝本店主单号且实付正数','未付款、取消、补单、无单号及非本店不得产生制单风险','services/customer_followup.py','def eligible_order',kind='protect'),
     edge('order.service_followup','order.service_board','显示未结事项','登录且有页面权限','操作待办不改变订单、不发图、不发飞书','main.py','app.include_router(customer_followup_api.router)'),
     edge('governance.auth','order.service_board','限定查看和处理','客服待办页面权限','操作仅限有权限的管理员或操作员','page_permissions.py','/api/customer-followup',kind='protect'),

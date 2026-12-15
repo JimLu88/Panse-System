@@ -11,8 +11,8 @@ from pathlib import Path
 import archive_gap_check as gaps
 import customer_archive as archive
 import customer_archive_receive as receipt
+import customer_deepseek_review as review_ai
 import customer_followup_packet as packet
-import customer_local_review as local
 import customer_web_history as web
 
 STATE = Path("D:/AI/畔色ERP系统/客服待办/运行记录")
@@ -100,13 +100,13 @@ def publish_archive(a):
 
 def submit(day, folder, status):
     history = archive.read(folder / "history.json")
-    audit = folder / "local-review.json"
+    audit = folder / "deepseek-review.json"
     if not audit.exists():
         status("review")
         prior = packet.pending_index(history)
-        notes = local.lookup(history)
-        with local.engine() as ask:
-            output, checks = local.review(ask, history, prior, notes)
+        notes = review_ai.lookup(history)
+        with review_ai.engine() as ask:
+            output, checks = review_ai.review(ask, history, prior, notes)
         persist(
             audit,
             {
@@ -170,8 +170,8 @@ def run(day, status):
         packet.require(current, "erp_receipt_pending")
     facts = verify_daily(day, a, folder, current)
     status("received", **facts)
-    if (folder / "local-review.json").exists():
-        audit = archive.read(folder / "local-review.json")
+    if (folder / "deepseek-review.json").exists():
+        audit = archive.read(folder / "deepseek-review.json")
         issues = audit["checks"]["issues"]
         status("checked", unverified=issues)
         if issues:
@@ -211,6 +211,7 @@ def main():
                 "needs_review": "有事项需要核实，请按 unverified 中的名单序号核对原单。",
                 "complete": "昨天的聊天档案和日报已核对。",
                 "failed": "本次未完成，请核对失败阶段。不要将缺报当作零待办。",
+                "waiting_for_key": "聊天已归档，请到系统设置的客服待办填写 DeepSeek 密钥。",
                 "waiting_erp": "已交付文件，等待 ERP 接收。",
             }.get(stage, "正在处理")
             persist(dest, record)
@@ -226,6 +227,9 @@ def main():
                 and re.fullmatch("[a-z_]{3,55}", str(exc))
                 else type(exc).__name__
             )
+            if code == "deepseek_key_missing":
+                status("waiting_for_key", reason=code, erp_archive_verified=True)
+                return 4
             status("failed", reason=code, during=record["stage"])
             return 1
 

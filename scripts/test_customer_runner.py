@@ -81,7 +81,7 @@ from datetime import datetime, timedelta
 from tempfile import TemporaryDirectory
 
 import customer_daily as job
-import customer_local_review as ai
+import customer_deepseek_review as ai
 
 
 class Actions(unittest.TestCase):

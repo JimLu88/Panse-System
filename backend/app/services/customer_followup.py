@@ -1,7 +1,6 @@
 """Daily customer service inbox. Only redacted facts, never raw chats."""
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import re
@@ -15,7 +14,7 @@ from app.models.order import Order, OrderDetail
 from app.models.customer_history import ChatCustomer, ChatOrder
 from app.models.import_file import ImportedFile
 from app.services.order_line_delivery_service import line_is_fully_refunded
-from app.services import ai_provider, settings_service
+from app.services import customer_deepseek
 
 CN = timezone(timedelta(hours=8))
 ACTIONS = {
@@ -139,20 +138,20 @@ def route(db, events):
     if not events:
         return [], "无需分派"
     try:
-        provider = ai_provider.build_provider(settings_service.get_ai_config(db, "diagnose"))
+        key = customer_deepseek.configured_key(db)
         decisions = []
         for start in range(0, len(events), 50):
             entries = [[ACTIONS[e.action], e.evidence, [w for w in VOCAB if w in e.summary]]
                        for e in events[start:start+50]]
-            answer = provider.chat(
-                system="你做家具客服派单。根据每行事项与标签，按原序每项选一个负责组：客服、设计、物流、售后、跟单。"
-                       "只返回同长度的JSON字符串数组，不要解释。报价由客服，画图由设计，改规格由跟单，补件由售后。",
-                user=json.dumps(entries, ensure_ascii=False), max_tokens=1500)
-            batch = json.loads(answer.text.strip().strip(chr(96)).removeprefix("json").strip())
+            batch = customer_deepseek.complete(
+                key, '根据家具客服事项分组，依序返回 {"groups":["客服"]}。每项选客服、设计、物流、售后或跟单。'
+                '报价由客服，画图由设计，改规格由跟单，补件由售后。',
+                entries, limit=1500, timeout=20,
+            )["groups"]
             if not isinstance(batch, list) or len(batch) != len(entries) or any(x not in ROLES for x in batch):
                 raise ValueError("invalid routing")
             decisions.extend(batch)
-        return decisions, provider.model[:96]
+        return decisions, customer_deepseek.MODEL
     except Exception:
         return [defaults.get(e.action, "客服") for e in events], "规则分派（AI 未返回有效结果）"
 

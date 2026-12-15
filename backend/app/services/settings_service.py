@@ -26,6 +26,7 @@ from app.config import get_settings
 from app.models.settings import SystemSetting
 
 _SECRET_KEYS = {
+    "customer_deepseek_api_key",
     "ai_diagnose_api_key",
     "ai_ocr_api_key",
     "ai_custom_api_key",          # 定制报价AI云端key(火山ark等; 用户2026-07-12要求加密落库)

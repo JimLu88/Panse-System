@@ -8,11 +8,12 @@
 2. 脚本 customer_web_history.py 在每个日期查询一次，保留正常浏览器登录。遇验证在原页等本人最多 15 分钟，不自动刷新，不代点验证。人工验证完成后，若平台重置成空表，等 30 秒确认名单和消息均空才允许恢复一次原条件。再次出现验证或结果不明确就停止。名单未加载不算零客户。
 3. 逐屏核名单截图，逐人核选中昵称、说话人、每页增长、覆盖和最后一页，只保留目标自然日。逐人暂存到本机私有 .partial 目录。中途失败可在当天恢复，客户顺序或日期有冲突就停。图片和客户端专属内容只保留占位。
 4. 客服聊天私有目录为 D:/AI/智能客服/本地数据/客服待办预览。通过 customer_archive_receive.save 保存，customer_archive.publish 经 SSH 提交并查回逐条摘要。只给 ERP 发送脱敏的日报包，原始聊天只存本机和 ERP 私有档案。
-5. 本地 customer_local_review.py 仅在分析时启动本机 Qwen3-4B，回环端口使用临时认证，结束即关闭。模型只能给出行号、类别和状态，脚本核对原始证据、提取固定动作及产品词。ERP 原有分派只使用受控类别。已有日报按 ERP 摘要读取，不覆盖。当天成功后按 archive_gap_check.py 的限定清单最多补三个历史日期，仅归档。
+5. 管理员打开 /admin?tab=customer（右上角头像 → 系统设置 → 客服待办）填写 DeepSeek API 密钥，保存并测试。密钥加密保存在 ERP，仅显示尾号。测试只用固定示例，不发送客户资料。更换密钥时先保存再测试，测试失败请更换或清除。分析与分派只用该专用密钥，不使用其他业务的配置。未配置时聊天仍归档，当天不生成新待办。退出值 4 和 waiting_for_key 表示等待配置，同一天保存后可重跑 Windows 任务接着处理昨天的存档。已收日报不覆盖。
+6. 收件前，customer_deepseek_review.py 替换本次客户昵称、常见联系方式、地址、长号码和链接。按客户将处理过的对话及历史未结摘要通过既有 SSH 通道交给 ERP，群晖端通过 DeepSeek 官方接口调用 deepseek-v4-flash，按实际用量收费。自由文本去标识无法保证识别所有自然语言中的个人信息。截图与原始私有档案不上传给模型。脚本只接收并校验结构化判断，类别、原话序号、发言人、状态不合格时拒绝，模型不得执行操作。ERP 任务分组只传类别及固定词，失败保留原规则分组。正式日报成功后最多补三个限定历史日期，仅归档。
 
 ## 安装及状态
 
-使用 Python 3.11、Playwright 1.61、httpx 0.28、Pillow 12、Web-Agent 的本机依赖、Edge 及已有 SSH 环境。运行目录为 D:/AI/畔色ERP系统/客服待办/版本号，local-ai 目录存放 Qwen 官方 Qwen3-4B-Q4_K_M.gguf 及 b13331/llama-server.exe（llama.cpp Windows Vulkan 发布包）。加载前校验模型及服务程序的 SHA256。使用当前用户在已安装目录运行 pwsh -File scripts/install_customer_daily.ps1 -Runtime 当前版本绝对路径。计划任务以当前登录用户权限执行，进程互斥，无自动重试。需要暂停时禁用该计划任务，不要同时启用旧聊天定时任务。
+使用 Python 3.11、Playwright 1.61、Pillow 12、Web-Agent 的本机依赖、Edge 及已有 SSH 环境。运行目录为 D:/AI/畔色ERP系统/客服待办/版本号。使用当前用户在已安装目录运行 pwsh -File scripts/install_customer_daily.ps1 -Runtime 当前版本绝对路径。计划任务以当前登录用户权限执行，进程互斥，无自动重试。需要暂停时禁用该计划任务，不要同时启用旧聊天定时任务。
 
 查看 D:/AI/畔色ERP系统/客服待办/运行记录/latest.json，complete 表示昨天的归档及日报已核对，needs_review 表示仍有具体事项待查，failed 保留失败阶段。退出值 0 已核对，1 失败，2 待核，3 已有进程。verification_required 表示等待本人在当前窗口验证，verification_repeated 表示已停止。shipping_note_not_verified 表示未能用聊天中的明确订单号核实发货备注，须用名单序号查看自己有权限的历史原件，不能猜为备注空白。恢复时沿用当天已保存文件。若昨天无聊天须人工确认，程序不自动发布零客户日报。
 

@@ -28,9 +28,7 @@ def packet(*events, days=1):
 
 @pytest.fixture(autouse=True)
 def isolate(monkeypatch):
-    monkeypatch.setattr(s.settings_service, "get_ai_config", lambda *_: {})
-    monkeypatch.setattr(s.ai_provider, "build_provider", lambda cfg: None)
-
+    monkeypatch.setattr(s.customer_deepseek, "configured_key", lambda *_: "")
 
 @pytest.mark.parametrize("fields", [
     dict(evidence="unfinished"), dict(evidence="inquiry"), dict(evidence="answered"), dict(evidence="risk"),
@@ -75,12 +73,15 @@ def test_dynamic_match_and_no_writes(db_session):
 
 
 def test_only_labels_to_provider(db_session, monkeypatch):
-    def chat(**kw):
-        assert "测试" not in str(kw) and NO not in str(kw) and "明天" not in str(kw)
-        assert "图纸" in kw["user"]
-        return SimpleNamespace(text='["跟单"]')
-    monkeypatch.setattr(s.ai_provider,"build_provider", lambda cfg: SimpleNamespace(chat=chat,model="test"))
+    calls = []
+    def chat(key, system, entries, **kw):
+        calls.append(entries)
+        assert "测试" not in str(entries) and NO not in str(entries) and "明天" not in str(entries)
+        assert "图纸" in str(entries)
+        return {"groups":["跟单"]}
+    monkeypatch.setattr(s.customer_deepseek, "complete", chat)
     s.ingest(db_session, packet(event(order_no=NO)), "a")
+    assert len(calls) == 1 and "图纸" in str(calls[0]) and NO not in str(calls)
     assert s.board(db_session)["tasks"][0]["group"] == "跟单"
 
 

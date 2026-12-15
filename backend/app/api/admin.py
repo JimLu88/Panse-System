@@ -8,13 +8,14 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
 from app.services import settings_service
+from app.services import customer_deepseek as customer_ai
 from app.services.ai_provider import (
     SUPPORTED_PROVIDERS,
     AiUnavailable,
@@ -58,6 +59,52 @@ def business_relationship_changes(paths: str, depth: int = 6,
         return review_changes(paths.splitlines(), depth=depth)
     except ValueError as exc:
         raise HTTPException(422, '请使用项目内相对路径，每行一条，最多100条；展开层数1至12') from exc
+
+
+
+# Customer service has a separate, admin-only key. Never return it to the daily runner.
+
+
+
+@router.get("/customer-deepseek")
+def customer_deepseek_status(db: Session = Depends(get_db), _: object = Depends(require_role("admin"))):
+    return customer_ai.status(db)
+
+
+@router.put("/customer-deepseek")
+def customer_deepseek_save(api_key: str = Form(default=""), db: Session = Depends(get_db),
+                           _: object = Depends(require_role("admin"))):
+    # Multipart is recorded as size only by AuditMiddleware.
+    try:
+        customer_ai.save(db, api_key)
+    except customer_ai.ReviewError:
+        raise HTTPException(422, "请填写完整的 DeepSeek API 密钥") from None
+    return customer_ai.status(db)
+
+
+@router.delete("/customer-deepseek")
+def customer_deepseek_remove(db: Session = Depends(get_db), _: object = Depends(require_role("admin"))):
+    settings_service.set_value(db, customer_ai.SETTING, "")
+    db.commit()
+    return customer_ai.status(db)
+
+
+@router.post("/customer-deepseek/test")
+def customer_deepseek_test(db: Session = Depends(get_db), _: object = Depends(require_role("admin"))):
+    key = customer_ai.configured_key(db)
+    db.rollback()
+    try:
+        customer_ai.test_key(key)
+    except customer_ai.ReviewError as exc:
+        messages = {
+            "invalid_key": "密钥无效，请重新填写",
+            "deepseek_key_missing": "请先保存客服专用密钥",
+            "insufficient_balance": "DeepSeek 账户余额不足",
+            "access_denied": "当前密钥无权使用该模型",
+            "rate_limited": "DeepSeek 请求过于频繁，请稍后再试",
+        }
+        return {"ok": False, "message":messages.get(str(exc), "连接或返回内容异常，请稍后重试")}
+    return {"ok":True, "message":"DeepSeek 连接成功"}
 
 
 class IntegrationConfigOut(BaseModel):
