@@ -8,13 +8,75 @@ COLUMNS = {"流入":"inflow_cents", "流出":"outflow_cents", "流水净增":"mo
            "账面利润":"profit_cents", "现金与利润差额":"timing_difference_cents"}
 
 
+def statement_ledger(snapshot,ds):
+    """Match statement facts, never infer a closed payment from text or amount alone."""
+    from collections import Counter
+    from app.services.unified_finance_period_control import digest
+    from app.services.unified_finance_pricing import money_cents
+    originals=defaultdict(set)
+    for doc in (snapshot.get("account_control_evidence") or {}).get("documents",[]):
+        if doc.get("basis")!="transaction_statistics" or not doc.get("ok"):
+            continue
+        if doc.get("evidence_hash")!=digest({k:v for k,v in doc.items() if k!="evidence_hash"}):
+            raise ValueError("资金原件校验失败")
+        for r in doc["rows"]:
+            if r.get("transaction_no"):
+                originals[("account:"+doc["account"],r["transaction_no"])].add((
+                    r.get("timestamp"),r.get("original_amount_cents"),r.get("status"),
+                    r.get("direction"),r.get("fund_status"),r.get("refund_cents")))
+    phone=snapshot.get("cash_direction_evidence") or {}
+    for r in phone.get("closed_phone_rows",[]):
+        if phone["documents"].get(r["document_sha256"],{}).get("verified_original") is not True:
+            raise ValueError("缺少手机账单来源")
+        if r["交易状态"]!="交易关闭" or r["收/支"]!="不计收支" or r["收/付款方式"]:
+            raise ValueError("手机账单有资金变动可能")
+        stamp=r["交易时间"].replace(" ","T")+"+08:00"
+        if "legacy_match" in r:
+            # A retained import batch stored local time as UTC. No general time tolerance.
+            from datetime import datetime,timedelta
+            proof=r["legacy_match"]
+            matches=[i for i in snapshot["tables"]["alipay_flows"] if i.get("id")==proof["id"]]
+            if len(matches)!=1:
+                raise ValueError("旧导入流水来源缺失")
+            raw=matches[0]
+            saved=raw["transaction_time"]
+            if (digest([raw.get(k) for k in ("id","transaction_no","account","amount","counterparty",
+                                              "created_at","transaction_time")])!=proof["source_hash"]
+                    or raw.get("account")!=r["account"] or raw.get("transaction_no")!=r["交易订单号"]
+                    or datetime.fromisoformat(stamp)+timedelta(hours=8)!=datetime.fromisoformat(saved)
+                    or stamp[:10]!=saved[:10]):
+                raise ValueError("旧导入流水来源变化")
+            stamp=saved
+        originals[("account:"+r["account"],r["交易订单号"])].add((
+            stamp,money_cents(r["金额"]),r["交易状态"],r["收/支"],"",0))
+    counts=Counter((e["account_id"],e.get("transaction_no")) for e in ds["cash_events"])
+    times=_timestamps(snapshot,ds)
+    result=[]
+    for e in ds["cash_events"]:
+        key=e["account_id"],e.get("transaction_no")
+        candidates=originals.get(key,set())
+        status=flow=fund=""
+        if key[1] and len(candidates)==counts[key]==1 and times[e["id"]]:
+            stamp,amount,st,direction,fund_status,refund=next(iter(candidates))
+            if (amount==abs(e["amount_cents"]) and _time(stamp,e["date"])==times[e["id"]]
+                    and type(refund) is int and refund==0):
+                status,flow,fund=st or "",direction or "",fund_status or ""
+        excluded=(status=="交易关闭" and flow=="不计收支" and not fund or
+                  status=="已申请代付" and flow=="支出" and fund=="待支出")
+        result.append(dict(id=e["id"],account_id=e["account_id"],date=e["date"],month=e["date"][:7],
+            kind=e["kind"],statement_status=status,direction=flow,fund=fund,raw_cents=e["amount_cents"],
+            amount_cents=0 if excluded else e["amount_cents"],
+            treatment="无已发生收支，原记录保留" if excluded else "按原流水核对"))
+    return result
+
+
 def reconcile(datasets):
     """Independent comparator. Never claim the residual represents income."""
     events = defaultdict(list)
     checks = defaultdict(list)
     order_months = datasets.get("historical_months",datasets["months"])
     seen = set()
-    for e in datasets["cash_events"]:
+    for e in datasets.get("cash_ledger",datasets["cash_events"]):
         if e["id"] in seen or type(e["amount_cents"]) is not int:
             raise ValueError("重复流水或金额无效")
         seen.add(e["id"])
@@ -49,14 +111,89 @@ def reconcile(datasets):
     return rows
 
 
-def inputs(calc,result):
+BALANCE = "calculation_19"
+BAL_FIELDS = {"起点余额":"opening_cents","终点余额":"closing_cents","余额变动":"change_cents",
+              "期间流水净额":"net_cents","余额核对差额":"gap_cents"}
+
+
+def _time(value,day):
+    from datetime import datetime,timezone,timedelta
+    try:
+        if len(str(value))<19:
+            return None
+        stamp=datetime.fromisoformat(str(value))
+        if stamp.tzinfo is None:
+            return None
+        text=stamp.astimezone(timezone(timedelta(hours=8))).isoformat(timespec="seconds")[:19]
+        return text if text[:10]==day else None
+    except (TypeError,ValueError):
+        return None
+
+
+def _timestamps(snapshot, ds):
+    raw={"alipay:"+str(i["id"]):i.get("transaction_time") for i in
+         snapshot.get("tables",{}).get("alipay_flows",[]) if "id" in i}
+    return {e["id"]:_time(raw.get(e["id"]),e["date"]) for e in ds["cash_events"]}
+
+
+def _number(text):
+    return int(text.translate(str.maketrans("","","-T:")))
+
+
+def compare_balances(snapshot,ds):
+    """Use same-day automatic observation times only as a diagnostic. Never close a period."""
+    from itertools import pairwise
+    raw={"account_balances:"+str(i["id"]):i for i in
+         snapshot.get("tables",{}).get("account_balances",[]) if "id" in i}
+    groups=defaultdict(list)
+    times=_timestamps(snapshot,ds)
+    for anchor in snapshot["normalized"].get("balance_sources",[]):
+        source=raw.get(anchor["id"],{})
+        stamp=_time(source.get("updated_at"),anchor.get("as_of"))
+        if not stamp or type(anchor.get("balance_cents")) is not int:
+            continue
+        if not str(source.get("remark") or "").startswith(("支付宝API精确取数","OCR自动读数")):
+            continue
+        if stamp[:10]>str(snapshot.get("as_of","9999-12-31"))[:10]:
+            continue
+        groups[anchor["account_id"]].append((stamp,anchor))
+    rows=[]
+    for account,points in sorted(groups.items()):
+        events=[e for e in ds.get("cash_ledger",ds["cash_events"]) if e["account_id"]==account]
+        for (start,a),(end,b) in pairwise(sorted(points,key=lambda p:p[0])):
+            if end<=start:
+                continue
+            missing=any((not times[e["id"]] and e["date"] in (start[:10],end[:10])) or
+                        times[e["id"]] in (start,end) for e in events)
+            movements=[e["amount_cents"] for e in events if start<(times[e["id"]] or e["date"]+"T12:00:00")<=end]
+            net=sum(movements) if movements and not missing else None
+            change=b["balance_cents"]-a["balance_cents"]
+            gap=None if net is None else change-net
+            rows.append(dict(id=a["id"]+"~"+b["id"],account=account,month=end[:7],start=start,end=end,
+                opening_cents=a["balance_cents"],closing_cents=b["balance_cents"],change_cents=change,
+                net_cents=net,gap_cents=gap,treatment="边界时刻不清" if missing else "缺期间流水" if net is None
+                else "取数时点相符，仍需原件" if not gap else "差额待查，不计损益"))
+    return rows
+
+
+def inputs(calc,result,snapshot=None):
+
     ds=result["datasets"]
+    times=_timestamps(snapshot or {},ds)
+    intervals=[]
+    for item in ds.get("balance_checks",[]):
+        row=calc.base_row(item)
+        row.update({"账户":item["account"],"起点":item["start"],"终点":item["end"],"核对状态":item["treatment"],
+                    "起点时码":_number(item["start"]),"终点时码":_number(item["end"]),
+                    "期初分":item["opening_cents"],"期末分":item["closing_cents"],"可比":int(item["net_cents"] is not None)})
+        intervals.append(row)
     ledger=[]
-    for e in ds.get("cash_events",[]):
+    for e in ds.get("cash_ledger",ds.get("cash_events",[])):
         row=calc.base_row(dict(id=e["id"],month=e["date"][:7]))
         row.update({"内容/订单":e["id"], "日期":e["date"],"账户":e["account_id"],
                     "流水编号":e["id"],"收支类型":"内部划转" if e.get("kind")=="internal_transfer" else "其他流水",
-                    "原流水分":e["amount_cents"]})
+                    "原件状态":e.get("statement_status",""),"资金状态":e.get("fund",""),"收支方向":e.get("direction",""),
+                    "原流水分":e.get("raw_cents",e["amount_cents"]),"流水时码":_number(times[e["id"]] or e["date"]+"T12:00:00")})
         ledger.append(row)
     summary=[]
     for r in ds.get("cash_bridge",[]):
@@ -70,7 +207,7 @@ def inputs(calc,result):
             row=calc.base_row({"id":kind+":"+r["id"],"order_id":r["id"] if kind=="领用" else ""})
             row.update({"类别":kind,"库存组":r["id"] if kind=="余额" else "","有依据":int(r[col] is not None)})
             inventory.append(row)
-    return {LEDGER:ledger, BRIDGE:summary,"calculation_18":inventory}
+    return {BALANCE:intervals,LEDGER:ledger, BRIDGE:summary,"calculation_18":inventory}
 
 
 def install(calc):
@@ -86,10 +223,25 @@ def install(calc):
                  +inventory_sum("库存组","=")+','+inventory_sum("订单编号","!=")+')/100,"待核金额")')
     k=LEDGER
     signed=calc.formula(k,"有符号分",f'SUM({calc.ref(k,"原流水分")})')
+    st,flow,fund=[calc.ref(k,col) for col in ("原件状态","收支方向","资金状态")]
+    signed=calc.formula(k,"实动分",f'IF(OR(AND({st}="交易关闭",{flow}="不计收支",{fund}=""),AND({st}="已申请代付",{flow}="支出",{fund}="待支出")),0,{signed})')
     calc.formula(k,"收支金额",f'{signed}/100')
     for label,expr in (("流入",f'MAX(0,{signed})'),("流出",f'MAX(0,0-{signed})'),
                        ("内部划转净额",f'IF({calc.ref(k,"收支类型")}="内部划转",{signed},0)')):
         calc.formula(k,label+"分",expr)
+    t=BALANCE
+    def r(name):
+        return calc.ref(t,name)
+    stamp=calc.ref(k,"流水时码",True)
+    subtotal=calc.filtered(k,"实动分",t,[("批次","批次"),("账户","账户")],
+                         extra=[stamp+">"+r("起点时码"),stamp+"<="+r("终点时码")])
+    calc.formula(t,"起点余额",r("期初分")+"/100")
+    calc.formula(t,"终点余额",r("期末分")+"/100")
+    change=calc.formula(t,"变化分",r("期末分")+"-"+r("期初分"))
+    calc.formula(t,"余额变动",change+"/100")
+    net=calc.formula(t,"合计分",subtotal)
+    calc.formula(t,"期间流水净额",f'IF({r("可比")}=1,{net}/100,"待核金额")')
+    calc.formula(t,"余额核对差额",f'IF({r("可比")}=1,({change}-{net})/100,"待核金额")')
     key=BRIDGE
     def ref(name):
         return calc.ref(key,name)
@@ -116,7 +268,10 @@ def expected(calc,result):
     inventory={f"{calc.batch}:{kind}:{r['id']}":{"库存核算金额":r[col]}
                for dataset,kind,col in (("inventory_positions","余额","value_cents"),("inventory_order_costs","领用","cost_cents"))
                for r in ds.get(dataset,[])}
-    return {"calculation_18":inventory,LEDGER:{f"{calc.batch}:{e['id']}":{"收支金额":e["amount_cents"],"有符号分":e["amount_cents"]}
+    actual={e["id"]:e["amount_cents"] for e in ds.get("cash_ledger",[])}
+    return {BALANCE:{f"{calc.batch}:{r['id']}":{label:r[col] for label,col in BAL_FIELDS.items()}
+                     for r in ds.get("balance_checks",[])},
+            "calculation_18":inventory,LEDGER:{f"{calc.batch}:{e['id']}":{"收支金额":actual.get(e["id"],e["amount_cents"]),"有符号分":e["amount_cents"],"实动分":actual.get(e["id"],e["amount_cents"])}
                     for e in ds.get("cash_events",[])},
             BRIDGE:{f"{calc.batch}:{r['id']}":{**{label:r[col] for label,col in COLUMNS.items()},
                                                "流水笔数":r["record_count"]} for r in ds.get("cash_bridge",[])}}
@@ -124,6 +279,7 @@ def expected(calc,result):
 
 # Formula column -> archive field. Only explicitly paired, observed values may reach the UI.
 RETURNS = {
+    "balance_checks":(BALANCE,"",{v:k for k,v in BAL_FIELDS.items()}),
     "inventory_positions":("calculation_18","余额:",{"value_cents":"库存核算金额"}),
     "inventory_order_costs":("calculation_18","领用:",{"cost_cents":"库存核算金额"}),
     "price_calculations":("calculation_07","",{"amount_cents":"核算分"}),
@@ -131,6 +287,7 @@ RETURNS = {
     "cashflow":("calculation_06","",{"available_cents":"可用合计分","receivable_cents":"待收合计分",
         "outstanding_cents":"待付合计分","refund_due_cents":"待退合计分","net_future_cents":"净后续流水分",
         "remaining_cash_cents":"剩余流水分","forecast_cents":"剩余流水分"}),
+    "cash_ledger":(LEDGER,"",{"amount_cents":"实动分","raw_cents":"有符号分"}),
     "cash_events":(LEDGER,"",{"amount_cents":"有符号分"}),
     "cash_treatment":(LEDGER,"",{"amount_cents":"有符号分"}),
     "cash_bridge":(BRIDGE,"",{**{v:k for k,v in COLUMNS.items()},"record_count":"流水笔数"}),

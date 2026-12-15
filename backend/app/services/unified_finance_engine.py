@@ -1110,7 +1110,9 @@ def calculate(snapshot: dict) -> dict:
     if "account_control_evidence" in snapshot:
         _attach_account_controls(result, snapshot)
     if isinstance(snapshot.get("normalized"),dict) and "master_controls" in snapshot["normalized"]:
-        from app.services.unified_finance_bridge import reconcile
+        from app.services.unified_finance_bridge import reconcile, compare_balances, statement_ledger
+        result['datasets']['cash_ledger'] = statement_ledger(snapshot,result['datasets'])
+        result['datasets']['balance_checks'] = compare_balances(snapshot,result['datasets'])
         result["datasets"]["cash_bridge"] = reconcile(result["datasets"])
     if reviewed or inventory is not None or "account_control_evidence" in snapshot or purchase_rows or purchase_source_connected or "cash_bridge" in result["datasets"]:
         # Bind original facts, not the derived procurement/inventory coverage.

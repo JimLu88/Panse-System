@@ -25,8 +25,9 @@ from app.services.unified_finance_sharding import (
 from app.services.unified_finance_calculation_center import SUMMARY_DISPLAY
 
 HUMAN_VIEWS = {
+    'calculation_19': ({'起点','终点','账户','核对状态'}, {'起点余额','终点余额','余额变动','期间流水净额','余额核对差额'}),
     'calculation_18': ({'类别','库存组','订单编号'}, {'库存核算金额'}),
-    'calculation_16': ({'日期','账户','流水编号','收支类型','内容/订单'}, {'收支金额'}),
+    'calculation_16': ({'日期','账户','流水编号','收支类型','内容/订单','原件状态','资金状态','收支方向'}, {'收支金额'}),
     'calculation_17': ({'月份','核对状态'}, {'流水笔数','流入','流出','流水净增','内部划转净额','扣除划转后','账面利润','现金与利润差额'}),
     'calculation_03': ({'月份'}, set(SUMMARY_DISPLAY)),
     'calculation_04': ({'月份'}, set(SUMMARY_DISPLAY)),

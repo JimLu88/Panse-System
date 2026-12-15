@@ -97,3 +97,45 @@ def test_per_account_evidence_controls_no_zero():
     ds=data()
     ds['account_controls']=[dict(month='2026-03',account='A',verification_status='in_progress')]
     assert '待核' in b.reconcile(ds)[0]['treatment']
+
+
+@pytest.mark.parametrize("time,expected",[
+    ("2026-03-02T20:00:00+08:00",100),("2026-03-02T22:00:00+08:00",None),
+    ("2026-03-02T12:00:00+00:00",100),(None,None),("2026-03-02T20:30:00+08:00",None)])
+def test_account_cutoff(time,expected):
+    ds=data()
+    ds["cash_events"]=ds["cash_events"][:1]
+    ds["cash_events"][0]["id"]="alipay:7"
+    snap={"normalized":{"balance_sources":[
+        dict(id="account_balances:"+str(n),as_of=f"2026-03-0{n}",account_id="account:A",balance_cents=value)
+        for n,value in [(1,1200),(2,4300)]]},
+        "tables":{"account_balances":[dict(id=n,updated_at=f"2026-03-0{n}T20:30:00+08:00",remark="支付宝API精确取数") for n in (1,2)],
+                  "alipay_flows":[dict(id=7,transaction_time=time)]}}
+    assert b.compare_balances(snap,ds)[0]["gap_cents"]==expected
+    snap["tables"]["account_balances"][0]["remark"]="手工晚录入"
+    assert not b.compare_balances(snap,ds)
+
+
+@pytest.mark.parametrize('status,direction,fund,refund,delta,expected',[
+    ("交易关闭","不计收支","",0,0,0),("已申请代付","支出","待支出",0,0,0),
+    ("交易关闭","支出","已支出",100,0,-100),("交易关闭","不计收支","",1,0,-100),
+    ("已申请代付","支出","已支出",0,0,-100),("交易关闭","不计收支","",0,1,-100)])
+def test_non_cash_matches_exact_original(status,direction,fund,refund,delta,expected):
+    from app.services.unified_finance_period_control import digest
+    stamp="2026-08-02T10:00:00+08:00"
+    event=dict(id="alipay:1",transaction_no="n",amount_cents=-100,account_id="account:A",
+               date=stamp[:10],kind="unclassified")
+    ds=dict(cash_events=[event])
+    row=dict(transaction_no="n",original_amount_cents=100+delta,timestamp=stamp,status=status,
+             direction=direction,fund_status=fund,refund_cents=refund)
+    doc=dict(basis="transaction_statistics",account="A",ok=True,rows=[row])
+    doc["evidence_hash"]=digest(doc)
+    snapshot=dict(account_control_evidence=dict(documents=[doc,doc]),
+                  tables=dict(alipay_flows=[dict(id=1,transaction_time=stamp)]))
+    item=b.statement_ledger(snapshot,ds)[0]
+    assert item["amount_cents"]==expected and item["raw_cents"]==event["amount_cents"]==-100
+    ds["cash_events"].append(dict(event,id="alipay:2"))
+    assert b.statement_ledger(snapshot,ds)[0]["amount_cents"]==-100
+    doc["account"]="different"
+    with pytest.raises(ValueError,match="校验失败"):
+        b.statement_ledger(snapshot,ds)

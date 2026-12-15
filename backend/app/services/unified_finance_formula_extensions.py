@@ -37,6 +37,7 @@ KNOWN_FLAGS["calculation_15"] = {name:"齐全"+str(i) for i,name in enumerate(MO
 
 from app.services.unified_finance_schema import SPECIAL
 INPUT_FIELDS = {
+    "calculation_19": SPECIAL["calculation_19"],
     "calculation_18": SPECIAL["calculation_18"],
     "calculation_16": SPECIAL["calculation_16"],
     "calculation_17": SPECIAL["calculation_17"],
@@ -297,7 +298,7 @@ def build_extension_rows(calc, result, snapshot):
             existing.setdefault(value['记录编号'], {}).update(value)
         rows[key] = list(existing.values())
     from app.services.unified_finance_bridge import inputs
-    rows.update(inputs(calc,result))
+    rows.update(inputs(calc,result,snapshot))
     rows.update(cost_tables.build_rows(calc, result))
     return rows
 

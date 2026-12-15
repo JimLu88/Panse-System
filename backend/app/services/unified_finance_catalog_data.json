@@ -5308,7 +5308,7 @@
       "name": "收支流水逐笔核算",
       "catalog_group": "calculation",
       "base_key": "finance_calculation",
-      "dataset": "cash_events",
+      "dataset": "cash_ledger",
       "read_only": true,
       "allowed_note": false
     },
@@ -5318,6 +5318,15 @@
       "catalog_group": "calculation",
       "base_key": "finance_calculation",
       "dataset": "cash_bridge",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_19",
+      "name": "余额与流水时点核对",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "balance_checks",
       "read_only": true,
       "allowed_note": false
     },
@@ -5346,7 +5355,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 6,
-      "planned_total": 66
+      "planned_total": 67
     },
     {
       "base_key": "business_sources",

@@ -305,7 +305,12 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
   if (!table) return <Empty description="对应目录尚未加载。" />;
   if (result.isError) return <Alert type="error" showIcon message={resultError(result.error)} action={<Button onClick={() => result.refetch()}>重试</Button>} />;
   const data = result.data;
-  const columns: ColumnsType<FinanceRow> = table.table_key === 'calculation_17' ? [
+  const columns: ColumnsType<FinanceRow> = table.table_key === 'calculation_19' ? [
+    {title:'账户',dataIndex:'account',width:125,render:(v:string)=>v?.replace(/^account:/,'')},
+    ...Object.entries({start:'上次取数',end:'本次取数'}).map(([key,title])=>({title,dataIndex:key,width:170,render:(v:string)=>v?.replace('T',' ')})),
+    ...Object.entries({opening_cents:'起点余额',closing_cents:'终点余额',change_cents:'余额变动',net_cents:'期间流水净额',gap_cents:'余额核对差额'}).map(([key,title])=>({title,width:135,render:(_:unknown,row:FinanceRow)=>row[key]==null?'待核':formatFinanceCents(Number(row[key]))})),
+    {title:'核对状态',dataIndex:'treatment',width:210},
+  ] : table.table_key === 'calculation_17' ? [
     {title:'月份',dataIndex:'month',width:100},
     ...Object.entries({inflow_cents:'流入',outflow_cents:'流出',movement_cents:'流水净增',transfer_net_cents:'内部划转净额',external_candidate_cents:'扣除划转后',profit_cents:'账面利润',timing_difference_cents:'现金与利润差额'}).map(([key,title])=>({title,width:138,render:(_:unknown,row:FinanceRow)=>row[key]==null?'待核':formatFinanceCents(Number(row[key]))})),
     {title:'核对状态',dataIndex:'treatment',width:280},
@@ -714,7 +719,8 @@ export default function UnifiedFinancePage() {
       { key: 'periods', label: '月结记录', children: batchId ? <PeriodRecords batchId={batchId} version={version} active={visible && activeTab === 'periods'} cutoff={currentBatch?.cutoff || currentBatch?.as_of} onEditing={setPeriodEditing} /> : noBatch },
       { key: 'cash', label: '资产与剩余流水', children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         {cashTableKey==='calculation_17' && <Alert type="info" message="只统计有日期的已导入流水。扣除划转后的净额仍含跨月结算和非经营款，差额用于核对，不计入利润。" />}
-        <Select aria-label="选择资金结果" value={cashTableKey} onChange={setCashTableKey} options={[{ value: 'assets', label: '账户与资产来源' }, { value: 'cashflow', label: '预计支出与剩余流水' }, {value:'calculation_17',label:'现金与利润月核对'}]} style={{ width: 240 }} />
+        {cashTableKey==='calculation_19' && <Alert type="info" message="按同日自动取数记录的更新时间核对。仅供定位差额，仍需完整原账单确认余额。"/>}
+        <Select aria-label="选择资金结果" value={cashTableKey} onChange={setCashTableKey} options={[{ value: 'assets', label: '账户与资产来源' }, { value: 'cashflow', label: '预计支出与剩余流水' }, {value:'calculation_17',label:'现金与利润月核对'},{value:'calculation_19',label:'余额与流水时点核对'}]} style={{ width: 240 }} />
         <Text type="secondary">逐账户显示各自的来源日期；预计支出与实际账户余额分开核对。</Text>
         <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'cash'} table={tableFor(cashTableKey) || catalog.data?.support_tables.find(t=>t.table_key===cashTableKey)} accounts />
       </Space> : noBatch },
