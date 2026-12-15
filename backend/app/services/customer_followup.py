@@ -14,7 +14,8 @@ from app.models.order import Order, OrderDetail
 from app.models.customer_history import ChatCustomer, ChatOrder
 from app.models.import_file import ImportedFile
 from app.services.order_line_delivery_service import line_is_fully_refunded
-from app.services import customer_deepseek
+from app.services import customer_deepseek, import_storage, order_flags
+from app.services.order_line_delivery_service import audit_sent_line_content, is_master_summary_line
 
 CN = timezone(timedelta(hours=8))
 ACTIONS = {
@@ -264,9 +265,23 @@ def verified_peer(row):
     return None
 
 
+def verified_sheet_bytes(archive):
+    try:
+        data = import_storage.read(archive.stored_path)
+    except OSError:
+        return None
+    if sha256(data).hexdigest() != archive.file_hash:
+        return None
+    if data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
+        return data
+    return None
+
+
 def sheet_links(db, entries):
     """Require the exact shop, unambiguous labelled chat order, current child and sent archive."""
-    numbers = {o.order_no for row, o in entries if o and verified_peer(row)}
+    numbers = {o.order_no for row, o in entries if o and verified_peer(row)
+               and row.fact.get("order_no") == o.order_no and eligible_order(o)
+               and not order_flags.is_remote(o, today=today())}
     if not numbers:
         return {}
     owners = {}
@@ -279,10 +294,16 @@ def sheet_links(db, entries):
                 and owners.get(o.order_no) == {verified_peer(row)}}
     if not verified:
         return {}
-    lines = {str(line.sub_order_no): line for line in db.scalars(select(OrderDetail).where(
-        OrderDetail.order_no.in_(verified), OrderDetail.factory_delivery_state == "sent",
-        OrderDetail.factory_no.is_not(None))) if line.sub_order_no and line.factory_delivery_message_id
-        and line.line_status != "cancelled" and not line_is_fully_refunded(line, db)}
+    lines = {}
+    for line in db.scalars(select(OrderDetail).where(
+            OrderDetail.order_no.in_(verified), OrderDetail.factory_delivery_state == "sent",
+            OrderDetail.factory_no.is_not(None))):
+        if (not line.sub_order_no or not line.factory_delivery_message_id or not line.factory_no
+                or line.line_status == "cancelled" or is_master_summary_line(db, line)
+                or line_is_fully_refunded(line, db)):
+            continue
+        sub = str(line.sub_order_no)
+        lines[sub] = None if sub in lines else line
     if not lines:
         return {}
     files = db.scalars(select(ImportedFile).where(
@@ -292,10 +313,13 @@ def sheet_links(db, entries):
     result = {}
     for sub, file in latest.items():
         line, meta = lines[sub], file.row_summary
-        if (file.kind != "order_sheet_sent" or not file.file_hash or meta.get("delivery_superseded")
+        if (line is None or file.kind != "order_sheet_sent" or not file.file_hash or meta.get("delivery_superseded")
                 or meta.get("recall_verified") or meta.get("pushed") is not True or meta.get("line_delivery") is not True
                 or str(meta.get("order_no")) != line.order_no or str(meta.get("line_id")) != str(line.id)
                 or str(meta.get("factory_no_at_render")) != str(line.factory_no)):
+            continue
+        # Preserve legacy sent images with exact identity. Do not link a v2 image after SKU/qty changed.
+        if audit_sent_line_content([line], {sub: file})["mismatches"] or not verified_sheet_bytes(file):
             continue
         peer, = owners[line.order_no]
         result.setdefault((peer, line.order_no), []).append({"number":line.factory_no, "id":file.id})
@@ -317,7 +341,10 @@ def board(db, *, include_sheets=False, start=None, end=None):
         f = row.fact
         tasks.append(dict(key=row.key, revision=row.revision, state=row.state, employee=row.employee,
                           day=row.day, nickname=names.get(peer), peer=peer,
-                          sheets=sheets.get((peer, order.order_no), []) if order else [], at=f["at"], action=ACTIONS[f["action"]],
+                          sheets=sheets.get((peer, order.order_no), []) if order else [],
+                          sheet_check=bool(include_sheets and row.state == "open" and f["action"] in ("spec", "change")
+                                           and not (order and sheets.get((peer, order.order_no)))),
+                          at=f["at"], action=ACTIONS[f["action"]],
                           group=f["group"], summary=f["summary"], outcome=f.get("outcome"), due=f["due"],
                           order_no=order.order_no if order else None, order_status=order.status if order else None,
                           last_update=row.actions[-1]))

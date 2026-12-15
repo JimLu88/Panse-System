@@ -11,6 +11,10 @@ for (const perms of [[todo,history], [todo], [history]]) {
       calls.push(url);
       const params = new URL(route.request().url()).searchParams;
       const visible = (params.get('end') || '2026-12-14') >= '2026-12-14';
+      if (url === '/api/customer-followup/0/sheets/9') {
+        return route.fulfill({ contentType: 'image/png', body: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
+      }
       const result: Record<string, unknown> = {
         '/api/auth/login': { user, token: 'local-test' },
         '/api/auth/me': user,
@@ -54,10 +58,15 @@ for (const perms of [[todo,history], [todo], [history]]) {
     if (perms.includes(todo)) {
       await page.getByRole('tab',{name:/客服待办/}).click();
       await expect(page).toHaveURL(/customer-followup$/);
-      await expect(page.getByText('仅 ERP 内部提醒')).toBeVisible();
+      await expect(page.getByText('每日 12:00 · 制单图群提醒')).toBeVisible();
       await expect(page.getByText('完整昵称0')).toBeVisible();
       await expect(page.getByText(/787 单/)).toBeVisible();
       await expect(page.getByText(/后续记录|网页版后续对话/)).toHaveCount(0);
+      await page.getByRole('button',{name:/787 单/}).click();
+      await expect(page.getByAltText('实发制单图')).toBeVisible();
+      await expect.poll(()=>page.getByAltText('实发制单图').evaluate(e=>(e as HTMLImageElement).naturalWidth)).toBe(1);
+      await page.locator('.ant-modal-close').click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
       const pick = async (label:string,day:string) => {
         const input=page.getByPlaceholder(label);
         await input.click();

@@ -822,6 +822,7 @@ EDGES += [
 ]
 
 NODES += [
+    node('order.service_digest','客服待办群提醒','order','customer_followup_card / message_id','services/customer_followup_reminder.py','def remind','北京时间中午一张卡片，缺报标明未收，迟到更新原卡，发送未知不重复发。'),
     node('order.service_key','客服专用密钥','order','SystemSetting.customer_deepseek_api_key','services/settings_service.py','"customer_deepseek_api_key"','只加密保存客服专用密钥，不与其他业务共用。'),
     node('order.service_ai','客服待办分析','order','DeepSeek','services/customer_deepseek.py','def complete','只向官方服务提交去标识的文字，连接测试用固定样例。'),
     node('order.service_inbox','客服脱敏日报','order','FollowupDay / employee / digest','models/customer_followup.py','class FollowupDay','只接收已翻完的独立日清单，原始聊天独立入档，截图留在本机。'),
@@ -829,6 +830,10 @@ NODES += [
     node('order.service_board','客服待办页面','order','customer-followup','api/customer_followup.py','def dashboard','按聊天日或日期区间查日报，缺报区别于零待办，操作有版本校验，不触发群消息。'),
 ]
 EDGES += [
+    edge('automation.timer','order.service_digest','中午开始核对客服提醒','独立于客服采集和接收','每天一条，失败保留原发送记录','services/scheduler.py',"'customer_followup_reminder'"),
+    edge('order.service_followup','order.service_digest','汇总未办事项','只读已结束聊天日','不发聊天原文、昵称或手机号','services/customer_followup_reminder.py','def digest'),
+    edge('factory.archive','order.service_digest','关联已核实制单图号','同一订单和有效子单，校验原图摘要','只列编号，不重发制单图','services/customer_followup.py','def verified_sheet_bytes'),
+    edge('sync.route','order.service_digest','沿用制单图群','核实群名和订单群配置','不回退其他群','services/customer_followup_reminder.py','def remind',kind='protect'),
     edge('governance.auth','order.service_key','系统设置中的客服专用密钥','仅管理员','提交正文不入审计，状态只回尾号','api/admin.py','def customer_deepseek_save',kind='protect'),
     edge('order.service_key','order.service_ai','独立读取客服密钥','不借用其他配置','缺密钥不请求模型，不向采集机返回密钥','services/customer_deepseek.py','def configured_key'),
     edge('order.service_ai','order.service_inbox','审核前一天待办','客户文字先去标识，返回类别和证据行号','脚本校验并与精确订单备注核对；失败不发布空日报','cli/customer_deepseek.py','def main'),

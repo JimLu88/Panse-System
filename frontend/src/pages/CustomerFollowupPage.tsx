@@ -11,7 +11,7 @@ import { canAccessPerm } from '../auth/permissions';
 type Sheet = { id:number; number:number };
 type Item = {
   key: string; revision: number; state: 'open' | 'done' | 'dismissed' | 'waiting'; employee: string;
-  day: string; nickname?: string; peer?: string; sheets: Sheet[]; at: string; action: string; group: string; summary: string;
+  day: string; nickname?: string; peer?: string; sheets: Sheet[]; sheet_check?: boolean; at: string; action: string; group: string; summary: string;
   due: string | null; order_no: string | null; order_status?: string;
 };
 type Report = { employee: string; day: string; messages: number; conversations: number;
@@ -77,7 +77,7 @@ export default function CustomerFollowupPage() {
   const options = (values: string[]) => Array.from(new Set(values)).map(value => ({ label: value, value }));
   return <Space direction="vertical" size={14} style={{ width: '100%', maxWidth: 1180 }}>
     <Space wrap>
-      <Tag color="cyan">仅 ERP 内部提醒</Tag>
+      <Tag color="cyan">每日 12:00 · 制单图群提醒</Tag>
       <a href="https://myseller.taobao.com/home.htm/app-customer-service/toolpage/Message" target="_blank" rel="noreferrer">千牛历史查询</a>
       <Button loading={q.isFetching} onClick={() => q.refetch()}>刷新</Button>
     </Space>
@@ -114,6 +114,7 @@ export default function CustomerFollowupPage() {
             {item.due && <Tag color={state === 'open' && item.due <= data.today ? 'volcano' : 'default'}>跟进日 {item.due}</Tag>}
           </Space>
           <Text>{item.summary}</Text>
+          {item.sheet_check && <Tag color="orange">请核对订单与制单图</Tag>}
           {!!item.sheets?.length && <Space wrap><Text type="secondary">备注</Text>
             {item.sheets.map(sheet=><Button key={sheet.id} size="small" onClick={()=>setView({task:item.key,sheet})}>工厂 {sheet.number} 单 · 查看制单图</Button>)}</Space>}
           <Space wrap><Text type="secondary">{item.employee} · {item.day} {item.at}</Text>
@@ -124,6 +125,6 @@ export default function CustomerFollowupPage() {
           </Space>
         </Space>
       </Card>} />
-    {view && <SheetViewer {...view} close={()=>setView(undefined)} />}
+    {view && <SheetViewer key={view.sheet.id} {...view} close={()=>setView(undefined)} />}
   </Space>;
 }
