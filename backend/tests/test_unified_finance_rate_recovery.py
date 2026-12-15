@@ -125,3 +125,65 @@ def test_gateway_and_rate_limit_share_one_budget(monkeypatch):
         client.request('POST', READ_PATH, json={'record_ids': ['rec1']})
     assert error.value.code == 503
     assert len(calls) == 4 and waits == [1, 2, 4]
+
+
+@pytest.mark.parametrize("failure",["not_ready","timeout"])
+def test_listing_recovers_with_smaller_page_and_same_cursor(monkeypatch,failure):
+    import json
+    calls=[]
+    monkeypatch.setattr(module.time,"sleep",lambda _:None)
+    def handler(req):
+        args=dict(req.url.params)
+        calls.append(args)
+        if len(calls) in (2,3):
+            if failure=="timeout":
+                raise httpx.ReadTimeout("read timeout")
+            return httpx.Response(400,json={"code":1254607,"msg":"DataNotReady"})
+        return httpx.Response(200,json={"code":0,"data":{"has_more":len(calls)==1,"total":2,
+            "page_token":"stable","items":[{"record_id":str(len(calls)),"fields":{}}]}})
+    c,_=http_remote(monkeypatch,handler)
+    c.input_columns={"t":{"记录编号","批次","原流水分"}}
+    with c:
+        assert len(c.records("t"))==2
+    assert [x["page_size"] for x in calls]==["500","500","250","125"]
+    assert all(x.get("page_token")=="stable" for x in calls[1:])
+    assert all(set(json.loads(x["field_names"]))==c.input_columns["t"] for x in calls)
+
+
+def test_input_vs_current_formula_generation(monkeypatch):
+    import json
+    from app.services.unified_finance_formulas import FormulaCalculation
+    names={"批次","记录编号","原流水分"}
+    calls=[]
+    def handler(req):
+        columns=set(json.loads(req.url.params["field_names"]))
+        calls.append(columns)
+        return httpx.Response(200,json={"code":0,"data":{"total":1,"has_more":False,
+            "items":[{"record_id":"r1","fields":{k:1 for k in columns}}]}})
+    c,_=http_remote(monkeypatch,handler)
+    c.input_columns={"t":names}
+    c.read_concurrency=2
+    calc=object.__new__(FormulaCalculation)
+    calc.client=c
+    calc.topology=type("Topology",(),{"physical_keys":lambda self,k:[k]})()
+    calc._formula_names={"t":{"本期":"本期__g123"}}
+    with c:
+        result=list(c.read_many(["t"],lambda reader,key:reader.records(key)))
+        assert set(result[0][1][0]["fields"])==names
+        records=list(c.read_many(["t"],lambda reader,key:list(calc.records(key,reader))))
+        assert records[0][1][0]["fields"]["本期"]==1
+    assert calls==[names,names|{"本期__g123"}]
+
+
+def test_changed_count_during_smaller_page_fails(monkeypatch):
+    monkeypatch.setattr(module.time,"sleep",lambda _:None)
+    def handler(req):
+        if "page_token" not in req.url.params:
+            return httpx.Response(200,json={"code":0,"data":{"has_more":True,"total":2,"page_token":"cursor",
+                "items":[{"record_id":"r1","fields":{}}]}})
+        if req.url.params["page_size"]=="500":
+            return httpx.Response(400,json={"code":1254607})
+        return httpx.Response(200,json={"code":0,"data":{"total":1,"has_more":False,"items":[]}})
+    c,_=http_remote(monkeypatch,handler)
+    with c,pytest.raises(module.fc.FeishuError,match="invalid_pagination_total"):
+        c.records("t")

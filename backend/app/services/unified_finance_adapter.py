@@ -378,6 +378,17 @@ class UnifiedFinanceFeishuAdapter:
         if isinstance(client,RollingShadowFeishu):
             self.finalize_status({'batch_id':batch.id,'state':'syncing','cutoff':snapshot.get('as_of')},
                                  publish_binding=False)
+        if isinstance(client,RollingShadowFeishu):
+            client.input_columns={}
+            for logical in plan["inputs"]:
+                for physical in parts_for(client.state,logical):
+                    fields=calc.physical_fields[physical]
+                    names=frozenset(n for n,f in fields.items() if f["type"]!=20)
+                    owned=client.state.get("rolling",{}).get(physical,{})
+                    # Unknown or retired field ownership requires full records.
+                    if (len(names)<len(fields) and not owned.get("pending") and
+                            all(names.issuperset(r.get("names",())) for r in owned.get("rows",{}).values())):
+                        client.input_columns[physical]=names
         with closing(append_sets(client,plan['inputs'])) as writes:
             for _ in writes:
                 pass

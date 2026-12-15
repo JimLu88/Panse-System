@@ -101,6 +101,7 @@ class ShadowFeishu:
         self.state.setdefault('bases',{});self.state.setdefault('tables',{});self.state.setdefault('operations',{})
         self._http_client=None;self._closed=False
         self.read_concurrency=1
+        self.input_columns={}
 
     def request_headers(self):
         return fc._headers(self.db)
@@ -138,6 +139,8 @@ class ShadowFeishu:
         iterator=iter(keys)
         with ExitStack() as cleanup:
             readers=[cleanup.enter_context(Reader(None,dict(state),no_checkpoint)) for _ in range(workers)]
+            for reader in readers:
+                reader.input_columns=self.input_columns
             # The executor exits before the clients, including on an error or
             # early generator close. In-flight GETs cannot outlive this barrier.
             with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='finance-read') as pool:
@@ -181,11 +184,24 @@ class ShadowFeishu:
         # record lookup endpoint is replayable; batch_update/create stay unknown.
         read_only = method == 'GET' or (method == 'POST' and re.fullmatch(
             r'/bitable/v1/apps/[A-Za-z0-9_-]+/tables/[A-Za-z0-9_-]+/records/batch_get', path) is not None)
+        # Reduce the response size only for a record listing with a stable
+        # cursor and full duplicate/total checks. Never replay a write.
+        listing=(method=="GET" and re.fullmatch(
+            r"/bitable/v1/apps/[A-Za-z0-9_-]+/tables/[A-Za-z0-9_-]+/records",path)
+            and isinstance(kwargs.get("params"),dict)
+            and type(kwargs["params"].get("page_size")) is int)
+        def smaller_page():
+            if listing and kwargs["params"]["page_size"]>50:
+                kwargs["params"]={**kwargs["params"],"page_size":max(50,kwargs["params"]["page_size"]//2)}
         credentials_refreshed=False
         for attempt in range(4 if read_only else 1):
             try:
                 response=self._http_client.request(method,fc._BASE+path,headers=self.request_headers(),**kwargs)
             except httpx.TransportError as exc:
+                if listing and attempt<3:
+                    smaller_page()
+                    time.sleep(2**attempt)
+                    continue
                 if read_only and attempt==0:
                     continue
                 # A write may already have happened. Its caller owns exact-ID
@@ -210,10 +226,12 @@ class ShadowFeishu:
                 credentials_refreshed=True
                 continue
             # Feishu may acknowledge a write before its record index is ready.
-            # Retry only the identical read, with a shared four-attempt budget.
+            # Keep the same cursor and columns under the shared four-attempt budget.
             # A write error remains unknown to this layer and is never replayed.
             if read_only and data.get('code') in (fc.ERR_DATA_NOT_READY,1254290) and attempt<3:
-                time.sleep(2**attempt)
+                if data.get("code")==fc.ERR_DATA_NOT_READY:
+                    smaller_page()
+                time.sleep((4 if listing and data.get("code")==fc.ERR_DATA_NOT_READY else 1)*2**attempt)
                 continue
             if data.get('code')!=0:
                 raise fc.FeishuError(f"飞书 API 错误: {data.get('msg')} (code={data.get('code')})",code=data.get('code'))
@@ -436,12 +454,21 @@ class ShadowFeishu:
             result.extend(rows)
         return result
 
-    def records(self,key):
+    def records(self,key,*,columns=None):
+        # Input barriers read all controlled cells without fetching the formula
+        # history. Formula verification explicitly requests the current aliases.
+        from urllib.parse import urlencode
+        names=self.input_columns.get(key) if columns is None else columns
+        projection={}
+        if names and {"记录编号","批次"}<=set(names):
+            value=json.dumps(sorted(set(names)),ensure_ascii=False,separators=(",",":"))
+            if len(urlencode({"field_names":value}))<=6000:
+                projection={"field_names":value}
         # Stay on the same dedicated connection pool and timeout policy.
         result=[];token=None;seen_tokens=set();seen_records=set();expected_total=None
         for _ in range(1000):
             data=self.request('GET',self.table_path(key)+'/records',
-                params={'page_size':500,**({'page_token':token} if token else {})})
+                params={'page_size':500,**projection,**({'page_token':token} if token else {})})
             if not isinstance(data,dict) or type(data.get('has_more')) is not bool:
                 raise fc.FeishuError('invalid_pagination_metadata: explicit has_more required')
             if 'total' in data:

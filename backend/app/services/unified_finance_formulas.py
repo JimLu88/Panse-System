@@ -388,7 +388,14 @@ class FormulaCalculation:
             return
         aliases=self._formula_names.get(key,{})
         for physical in self.topology.physical_keys(key):
-            for record in reader.records(physical):
+            from app.services.unified_finance_feishu import ShadowFeishu
+            if (getattr(reader.records,"__func__",None) is ShadowFeishu.records and
+                    physical in reader.input_columns):
+                columns=reader.input_columns[physical].union(aliases.values())
+                records=reader.records(physical,columns=columns)
+            else:
+                records=reader.records(physical)
+            for record in records:
                 fields=dict(record['fields'])
                 for logical,actual in aliases.items():
                     fields.pop(logical,None)
