@@ -135,7 +135,7 @@ export default function CashFlowPage() {
   return (
     <div style={{ width: '100%' }}>
       <Row justify="space-between" align="middle" style={{ marginBottom: 16 }}>
-        <Title level={4} style={{ margin: 0 }}>剩余流水 · 可用资金</Title>
+        <Title level={4} style={{ margin: 0 }}>剩余流水 · 旧版预测</Title><a href="/unified-finance?view=cash">查看飞书现金与利润核对</a>
         <Space>
           <Button icon={<EditOutlined />} onClick={openEdit}>编辑手动项</Button>
           <Button icon={<ReloadOutlined />} onClick={() => qc.invalidateQueries({ queryKey: ['cash-flow'] })}>
@@ -151,7 +151,7 @@ export default function CashFlowPage() {
       <Card style={{ marginBottom: 16, background: 'linear-gradient(135deg,#0f2d4a,#15466e)', border: 'none' }}>
         <Row align="middle" gutter={24}>
           <Col flex="auto">
-            <Text style={{ color: 'rgba(255,255,255,0.75)', fontSize: 14 }}>当前剩余流水（实时测算）</Text>
+            <Text style={{ color: 'rgba(255,255,255,0.75)', fontSize: 14 }}>旧版资金预测（含在途订单及预估，不是账户余额）</Text>
             <div style={{
               color: totalNum >= 0 ? '#5cdb95' : '#ff7875',
               fontSize: 46, fontWeight: 700, lineHeight: 1.1, marginTop: 4,

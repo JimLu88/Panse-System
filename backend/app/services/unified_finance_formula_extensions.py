@@ -14,8 +14,8 @@ from app.services.unified_finance_schema import META
 KNOWN_FLAGS = {
     'calculation_09': {'核算成本分':'金额已知','成本调整分':'调整已知'},
     "calculation_07": {"核算分": "价格金额已知"},
-    "calculation_05": {"核对余额分": "余额已知", "当前可用核算分": "当前可用已知"},
-    "calculation_06": {"核算费用分": "费用已知", "核算实付分": "实付已知",
+    "calculation_05": {"核对余额分": "余额已知", "快照可用分":"可用已知", "当前可用核算分": "当前可用已知"},
+    "calculation_06": {"核算费用分": "费用已知","已入实账分":"入账明确","未覆盖预留分":"预留明确", "核算实付分": "实付已知",
                        "核算待付分": "待付已知", "核算待收分": "应收已知",
                        "核算待退分": "待退已知", "可用合计分": "可用合计已知",
                        "待收合计分": "待收合计已知", "待付合计分": "待付合计已知",
@@ -35,7 +35,11 @@ KNOWN_FLAGS.update(cost_tables.KNOWN_FLAGS)
 from app.services.unified_finance_parameters import MONTH, month_ranges
 KNOWN_FLAGS["calculation_15"] = {name:"齐全"+str(i) for i,name in enumerate(MONTH)}
 
+from app.services.unified_finance_schema import SPECIAL
 INPUT_FIELDS = {
+    "calculation_18": SPECIAL["calculation_18"],
+    "calculation_16": SPECIAL["calculation_16"],
+    "calculation_17": SPECIAL["calculation_17"],
     "calculation_15": [field(n,2) for n in ("起月","止月",*KNOWN_FLAGS["calculation_15"].values())],
     "calculation_14": [field("入账日"),field("业务日"),field("扣款分",2),field("返还分",2)],
     "foundation_14": [field("预算编号"), field("事件类型"), field("事件金额分", 2)],
@@ -44,7 +48,7 @@ INPUT_FIELDS = {
     "calculation_05": [field("截至日期"), field("账户性质")] + [field(name, 2) for name in
         ("余额分", "可用分", "余额已知", "可用已知", "同日真实现金", "当前可用已知")],
     "calculation_06": [field("类型")] + [field(name, 2) for name in
-        ("预付已扣", "费用已知", "实付已知", "待付已知", "应收已知", "待退已知",
+        ("入账明确","预留明确","预付已扣", "费用已知", "实付已知", "待付已知", "应收已知", "待退已知",
          "可用合计已知", "待收合计已知", "待付合计已知", "待退合计已知", "后续合计已知", "现金预测已知")],
     "calculation_08": [field("预算编号"), field("预算已知", 2)],
 }
@@ -98,6 +102,7 @@ def install_extensions(calc):
     key = "calculation_05"
     # A bare field reference is a one-element array in Feishu. SUM makes the
     # formula an actual scalar integer instead of relying on client coercion.
+    calc.formula(key, "快照可用分", f'SUM({calc.ref(key, "可用分")})')
     calc.formula(key, "核对余额分", f'SUM({calc.ref(key, "余额分")})')
     calc.formula(key, "当前可用核算分", f'IF({calc.ref(key, "同日真实现金")}=1,{calc.ref(key, "可用分")},0)')
 
@@ -137,6 +142,8 @@ def install_extensions(calc):
     matches = [("批次", "批次"), ("组件编号", "组件编号")]
     cost = calc.formula(key, "核算费用分", f'IF({kind}="应付",'
                         + calc.filtered("calculation_01", "核算分", key, matches) + ',0)')
+    for label,field_name in (("已入实账分","实际分"),("未覆盖预留分","保守预留分")):
+        calc.formula(key,label,f'IF({kind}="应付",'+calc.filtered("calculation_01",field_name,key,matches)+',0)')
     paid = calc.formula(key, "核算实付分", f'IF({kind}="应付",IF({r("预付已扣")}=1,{cost},'
                         + calc.filtered("foundation_12", "付款分", key, matches) + '),0)')
     calc.formula(key, "核算待付分", f'MAX(0,{cost}-{paid})')
@@ -161,6 +168,8 @@ def install_extensions(calc):
     refund_due = summary("待退合计分", "核算待退分", "应收")
     future = calc.formula(key, "净后续流水分", f"{due_in}-{due_out}-{refund_due}")
     calc.formula(key, "剩余流水分", f"{cash}+{future}")
+    from app.services.unified_finance_bridge import install
+    install(calc)
     center.install_formulas(calc)
     cost_tables.install_formulas(calc)
     from app.services.unified_finance_return_disposal import install_return_disposal_formulas
@@ -235,6 +244,7 @@ def build_extension_rows(calc, result, snapshot):
         row = {**_base(calc, "obligation:" + component["id"], component_id=component["id"],
                        month=component.get("month"), order_id=component.get("order_id"), category=component.get("category")),
                **{flag: 1 for flag in flags}, "类型": "应付", "预付已扣": int(bool(component.get("prepaid_budget")))}
+        row.update(入账明确=_known(component.get("actual_cents")),预留明确=_known(component.get("reserve_cents")))
         row.update(费用已知=_known(component.get("cost_cents")), 实付已知=_known(component.get("paid_cents")),
                    待付已知=_known(component.get("outstanding_cents")))
         rows["calculation_06"].append(row)
@@ -286,6 +296,8 @@ def build_extension_rows(calc, result, snapshot):
         for value in values:
             existing.setdefault(value['记录编号'], {}).update(value)
         rows[key] = list(existing.values())
+    from app.services.unified_finance_bridge import inputs
+    rows.update(inputs(calc,result))
     rows.update(cost_tables.build_rows(calc, result))
     return rows
 
@@ -303,10 +315,10 @@ def expected_extension_values(calc, result):
         else:
             available = 0
         expected["calculation_05"][f"{calc.batch}:{account['id']}"] = {
-            "核对余额分": account["balance_cents"], "当前可用核算分": available}
+            "核对余额分": account["balance_cents"],"快照可用分":account.get("available_cents"), "当前可用核算分": available}
     for component in result["datasets"].get("components", []):
         expected["calculation_06"][f"{calc.batch}:obligation:{component['id']}"] = {
-            "核算费用分": component["cost_cents"], "核算实付分": component["paid_cents"],
+            "核算费用分": component["cost_cents"],"已入实账分":component.get("actual_cents"),"未覆盖预留分":component.get("reserve_cents"), "核算实付分": component["paid_cents"],
             "核算待付分": component["outstanding_cents"], "核算待收分": 0, "核算待退分": 0}
     for rec in result["datasets"].get("receivables", []):
         expected["calculation_06"][f"{calc.batch}:receivable:{rec['id']}"] = {
@@ -342,6 +354,8 @@ def expected_extension_values(calc, result):
     for row in expected["calculation_14"].values():
         row.update({name:row[name+"分"] for name in ("待清算","商家实扣","未归单返款")})
     expected.update(purchase_formulas.expected_values(calc))
+    from app.services.unified_finance_bridge import expected as bridge_expected
+    expected.update(bridge_expected(calc,result))
     expected.update(cost_tables.expected_values(calc, result))
     from app.services.unified_finance_return_disposal import expected_return_disposal_values
     for key, values in expected_return_disposal_values(calc).items():

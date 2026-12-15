@@ -67,7 +67,7 @@ def item_expression(tid, fields, items, item_fields):
 
 
 def unit_for(name):
-    if name in cost.RULES or name == INCOME[0]:
+    if name in cost.RULES or name in (INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
         return FLAG
     if name.endswith("（元）"):
         return MONEY
@@ -149,6 +149,10 @@ def parse(rows, items, spec):
     result.update(cost.parse([r for r in projected if r["规则"] not in cost.FEE_FIELDS], items, spec["manifest"]))
     result.update(income.parse_policy({INCOME[0]: "计入" if live[INCOME[0]] else "暂不计入",
                                        INCOME[1]: day(INCOME[1]), INCOME[2]: day(INCOME[2])}))
+    if "小红书暂停实收时按成本暂计" in live:
+        result["fin_xhs_cost_parity"] = str(live["小红书暂停实收时按成本暂计"])
+    if "错挂安装费按完工月预留" in live:
+        result["fin_install_service_period"] = str(live["错挂安装费按完工月预留"])
     window = dict(start_date=day(WINDOW[0]), end_date=day(WINDOW[1]), estimate_rate=ratio(WINDOW[2]))
     if window["start_date"] > window["end_date"] or Decimal(window["estimate_rate"]) + Decimal(result["fin_platform_handling_rate"]) > 1:
         raise ValueError("临时消费券日期或费率错误")
@@ -270,6 +274,9 @@ def readback_amounts(observed, result, prefix):
         if len(ranges)!=len(observed["calculation_15"]):
             raise ValueError("区间重复或缺少")
         packed['ranges']=ranges
+    if "cash_bridge" in datasets:
+        from app.services.unified_finance_bridge import readback
+        packed.update(readback(observed,datasets,prefix))
     return packed
 
 
@@ -290,12 +297,17 @@ def persist_amounts(db, batch, amounts):
 def returned_rows(db,batch,dataset):
     from app.services import unified_finance_store as store
     signature = (batch.verification or {}).get("feishu_amounts_hash")
-    if not signature or dataset not in ("months","orders","ranges","coupon_clearing"):
+    from app.services.unified_finance_bridge import RETURNS
+    if not signature or dataset not in ("months","orders","ranges","coupon_clearing",*RETURNS):
         return None
     receipt = store.control(db, f"feishu_amounts:{batch.id}")
     if (receipt is None or store.digest(receipt.payload)!=signature or
             receipt.payload["result_hash"]!=batch.result_hash or receipt.payload["batch_id"]!=batch.id):
         raise ValueError("飞书回传凭证不一致")
+    if dataset in RETURNS:
+        if batch.source_manifest.get("feishu_cash_contract")==1 and dataset in batch.source_manifest["counts"]:
+            return receipt.payload["datasets"][dataset]
+        return None
     if dataset in ("ranges","coupon_clearing"):
         return receipt.payload["datasets"].get(dataset)
     return receipt.payload["datasets"][dataset]

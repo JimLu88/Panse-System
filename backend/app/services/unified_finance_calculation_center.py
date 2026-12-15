@@ -133,7 +133,9 @@ KNOWN_FLAGS = {'calculation_10': {
 }}
 DISPLAY_COLUMNS = {'原预估':'原预估分','实际费用':'实际费用分','替换预估':'替换预估分',
     '应扣费用':'应扣费用分','待核销':'待核销分','风险上限':'风险上限分'}
-FIELD_SCALES = {'calculation_10':{name:100 for name in DISPLAY_COLUMNS},'foundation_25':{'待核金额':100}}
+FIELD_SCALES = {'calculation_18':{'库存核算金额':100},'calculation_16':{'收支金额':100},
+    'calculation_17':{name:100 for name in ('流入','流出','流水净增','内部划转净额','扣除划转后','账面利润','现金与利润差额')},
+    'calculation_10':{name:100 for name in DISPLAY_COLUMNS},'foundation_25':{'待核金额':100}}
 # Only these current-generation yuan formulas belong in human summary views.
 SUMMARY_DISPLAY = {
     '净销售额': '收入分', '成本合计': '成本分', '净利润': '利润分',

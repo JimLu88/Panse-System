@@ -38,6 +38,10 @@ def _checked_amounts(db, batch, dataset="months"):
             UnifiedFinanceControl.key.startswith("feishu_amounts:", autoescape=True)).limit(1)) is not None
     try:
         values = returned_rows(db, batch, dataset)
+        if batch.source_manifest.get("feishu_cash_contract")==1:
+            from app.services.unified_finance_bridge import RETURNS
+            if dataset in RETURNS and dataset in batch.source_manifest["counts"] and values is None:
+                raise ValueError("awaiting_feishu_cash")
         if required and values is None:
             if dataset in ("months", "orders") or returned_rows(db, batch, "months") is None:
                 raise ValueError("awaiting_readback")
@@ -176,6 +180,11 @@ def results(batch_id:int,table_key:str,from_month:str|None=Query(None,pattern=r'
                 from app.services.unified_finance_parameters import MONTH, SUMMARY
                 required_columns = (set(MONTH.values()) if monthly else set(SUMMARY.values()) if dataset=='orders'
                                     else {'merchant_cents','coupon_clearing_cents','platform_credit_cents'})
+                from app.services.unified_finance_bridge import RETURNS
+                if dataset in RETURNS:
+                    required_columns=set(RETURNS[dataset][2])
+                    if dataset=="purchase_cost_allocations":
+                        required_columns.update(row.keys() & {"allocated_cents","replaced_estimate_cents","bill_total_cents"})
                 if not isinstance(remote,dict) or set(remote)!=required_columns:
                     raise HTTPException(409,'本批飞书回传金额列不完整')
             if not isinstance(remote,dict) or not remote or any(

@@ -768,6 +768,15 @@ class _Calculation:
             order["rent_cents"] = self.total(row["cost_cents"] for row in own_components
                                              if row["category"] == "rent" or
                                              (row.get("fixed_source_id") and "房租" in str(row["category"])))
+            # Management-only. Receivables above retain the actual gross and refunds.
+            if (order["id"] in deferred and
+                    self.normalized["order_rule_parameters"].get("小红书暂停实收时按成本暂计") == 1):
+                amount = order["cost_cents"] if costs else None
+                order.update(cost_parity=True, gross_cents=amount, revenue_cents=amount,
+                             provisional_income_cents=amount)
+                if amount is None:
+                    self.error("parity_cost_unknown", order["id"], "成本不全，暂计收入待核",
+                               month=order["month"], incomplete=True)
             order["profit_cents"] = (None if order["cost_cents"] is None or order["revenue_cents"] is None
                                       else self.total((order["revenue_cents"], -order["cost_cents"])))
         # The report period never defines the age of unsettled cash balances.
@@ -815,7 +824,7 @@ class _Calculation:
         revenue_unknown_months, cost_unknown_months = set(), set()
         for error in self.errors:
             prefix = error["source_id"].split(":", 1)[0]
-            if (error["code"] in {"invalid_order", "invalid_refund", "refund_exceeds_revenue", "missing_order_receipt", "unmatched_cash_order", "invalid_normalized"}
+            if (error["code"] in {"parity_cost_unknown", "invalid_order", "invalid_refund", "refund_exceeds_revenue", "missing_order_receipt", "unmatched_cash_order", "invalid_normalized"}
                     or (error["code"] in structural_codes and prefix in {"orders", "refunds"})):
                 revenue_unknown_months.update(affected_months(error))
             if (error["code"] in {"invalid_fixed_expense", "invalid_budget", "invalid_gap_reserve", "invalid_normalized"}
@@ -1100,7 +1109,10 @@ def calculate(snapshot: dict) -> dict:
             "legacy_writes": False})
     if "account_control_evidence" in snapshot:
         _attach_account_controls(result, snapshot)
-    if reviewed or inventory is not None or "account_control_evidence" in snapshot or purchase_rows or purchase_source_connected:
+    if isinstance(snapshot.get("normalized"),dict) and "master_controls" in snapshot["normalized"]:
+        from app.services.unified_finance_bridge import reconcile
+        result["datasets"]["cash_bridge"] = reconcile(result["datasets"])
+    if reviewed or inventory is not None or "account_control_evidence" in snapshot or purchase_rows or purchase_source_connected or "cash_bridge" in result["datasets"]:
         # Bind original facts, not the derived procurement/inventory coverage.
         result["input_hash"] = digest(snapshot)
         result["can_publish"] = not any(row.get("blocking", True) for row in result["datasets"]["exceptions"])

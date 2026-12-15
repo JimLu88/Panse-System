@@ -144,17 +144,17 @@ function IncomeParameters({ batchId }: { batchId: string }) {
     </Card>}
     <Card title="小红书收入计入利润">
       <Descriptions column={2} items={[
-        {key:'on',label:'本批口径',children:<Tag color={rules.小红书收入计入利润?'green':'orange'}>{rules.小红书收入计入利润?'计入':'暂不计入'}</Tag>},
+        {key:'on',label:'本批口径',children:<Tag color={rules.小红书收入计入利润?'green':'orange'}>{rules.小红书收入计入利润?'计入实收':rules.小红书暂停实收时按成本暂计?'按成本暂计':'暂不计入'}</Tag>},
         {key:'dates',label:'按下单日',children:day(rules.小红书生效日)+' 至 '+day(rules.小红书截止日)},
         {key:'held',label:'暂缓计入的已知实收',children:formatFinanceCents(total)},
         {key:'missing',label:'暂缓订单中实收待补',children:held.filter(o=>o.gross_cents==null).length+' 笔'},
       ]} />
-      <Text>暂缓范围内，销售和对应退款同时移出经营收入。订单成本继续扣，收款记录保留。历史批次按当时参数展示。</Text>
+      <Text>{rules.小红书暂停实收时按成本暂计 && !rules.小红书收入计入利润 ? '有效期内按每单最终成本暂计等额收入，利润为零。原收款、退款和应收单独核对，不新增现金。':'暂停实收期间销售和退款均不计入，成本保留。'} 历史批次按当时参数展示。</Text>
     </Card>
     <Table rowKey="id" size="small" dataSource={orders} columns={[
       {title:'小红书订单',dataIndex:'id'}, {title:'下单日',dataIndex:'order_date'},
       {title:'实收',render:(_,o)=>o.gross_cents==null?'待补':formatFinanceCents(o.gross_cents)},
-      {title:'收入处理',render:(_,o)=>o.income_deferred?'暂缓':'计入'},
+      {title:'收入处理',render:(_,o)=>o.income_deferred?(rules.小红书暂停实收时按成本暂计?'按成本暂计':'暂缓'):'计入'},
     ]}/>
     <Collapse items={[{key:'all',label:'全部计价参数',children:<Descriptions column={2}
       items={Object.entries(rules).map(([k,v])=>({key:k,label:k,children:k.endsWith('分')?formatFinanceCents(v):String(v)}))}/>}]} />
@@ -305,7 +305,11 @@ function DetailResults({ batchId, table, version, active, accounts = false, cate
   if (!table) return <Empty description="对应目录尚未加载。" />;
   if (result.isError) return <Alert type="error" showIcon message={resultError(result.error)} action={<Button onClick={() => result.refetch()}>重试</Button>} />;
   const data = result.data;
-  const columns: ColumnsType<FinanceRow> = table.table_key === 'foundation_24' ? [
+  const columns: ColumnsType<FinanceRow> = table.table_key === 'calculation_17' ? [
+    {title:'月份',dataIndex:'month',width:100},
+    ...Object.entries({inflow_cents:'流入',outflow_cents:'流出',movement_cents:'流水净增',transfer_net_cents:'内部划转净额',external_candidate_cents:'扣除划转后',profit_cents:'账面利润',timing_difference_cents:'现金与利润差额'}).map(([key,title])=>({title,width:138,render:(_:unknown,row:FinanceRow)=>row[key]==null?'待核':formatFinanceCents(Number(row[key]))})),
+    {title:'核对状态',dataIndex:'treatment',width:280},
+  ] : table.table_key === 'foundation_24' ? [
     { title: '分类', width: 140, render: (_, row) => onCategorySelect
       ? <Button type="link" onClick={() => onCategorySelect(String(row.category))}>{display(row.name)}</Button> : display(row.name) },
     { title: '怎样计算', dataIndex: 'treatment' },
@@ -503,7 +507,7 @@ export default function UnifiedFinancePage() {
     try { return restoreFinanceNoteDrafts(sessionStorage.getItem(draftStorageKey)); } catch { return {}; }
   });
   const initialDraft = Object.values(initialDrafts)[0];
-  const [activeTab, setActiveTab] = useState(initialDraft ? initialDraft.table_key === 'expenses' ? 'expenses' : 'catalog' : 'monthly');
+  const [activeTab, setActiveTab] = useState(new URLSearchParams(window.location.search).get('view')==='cash'?'cash':initialDraft ? initialDraft.table_key === 'expenses' ? 'expenses' : 'catalog' : 'monthly');
   const [classificationCategory, setClassificationCategory] = useState<string>();
   const [classificationView, setClassificationView] = useState('monthly');
   const [coverageTable, setCoverageTable] = useState('coverage_parts');
@@ -525,7 +529,7 @@ export default function UnifiedFinancePage() {
   const [yearSelection, setYearSelection] = useState<{ batchId: string; year: number }>();
   const [monthFilter, setMonthFilter] = useState<{ batchId: string; year?: number; from: string; to: string }>();
   const [amountSelection, setAmountSelection] = useState<FinanceDrilldownScope>();
-  const [cashTableKey, setCashTableKey] = useState('assets');
+  const [cashTableKey, setCashTableKey] = useState(new URLSearchParams(window.location.search).get('view')==='cash'?'calculation_17':'assets');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [catalogClass, setCatalogClass] = useState<string>();
   const [inspectTable, setInspectTable] = useState<string | undefined>(initialDraft && initialDraft.table_key !== 'expenses' ? initialDraft.table_key : undefined);
@@ -709,9 +713,10 @@ export default function UnifiedFinancePage() {
       { key: 'parameters', label: '财务参数', children: batchId && activeTab==='parameters' ? <IncomeParameters batchId={batchId} /> : noBatch },
       { key: 'periods', label: '月结记录', children: batchId ? <PeriodRecords batchId={batchId} version={version} active={visible && activeTab === 'periods'} cutoff={currentBatch?.cutoff || currentBatch?.as_of} onEditing={setPeriodEditing} /> : noBatch },
       { key: 'cash', label: '资产与剩余流水', children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
-        <Select aria-label="选择资金结果" value={cashTableKey} onChange={setCashTableKey} options={[{ value: 'assets', label: '账户与资产来源' }, { value: 'cashflow', label: '预计支出与剩余流水' }]} style={{ width: 240 }} />
+        {cashTableKey==='calculation_17' && <Alert type="info" message="只统计有日期的已导入流水。扣除划转后的净额仍含跨月结算和非经营款，差额用于核对，不计入利润。" />}
+        <Select aria-label="选择资金结果" value={cashTableKey} onChange={setCashTableKey} options={[{ value: 'assets', label: '账户与资产来源' }, { value: 'cashflow', label: '预计支出与剩余流水' }, {value:'calculation_17',label:'现金与利润月核对'}]} style={{ width: 240 }} />
         <Text type="secondary">逐账户显示各自的来源日期；预计支出与实际账户余额分开核对。</Text>
-        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'cash'} table={tableFor(cashTableKey)} accounts />
+        <DetailResults batchId={batchId} version={version} active={visible && activeTab === 'cash'} table={tableFor(cashTableKey) || catalog.data?.support_tables.find(t=>t.table_key===cashTableKey)} accounts />
       </Space> : noBatch },
       { key: 'expenses', label: '逐笔费用', children: batchId ? <Space direction="vertical" className="uf-full-width" size="middle">
         <Text type="secondary">只填“你的备注”；处理结果由系统更新，备注不会直接改金额或凭证。</Text>

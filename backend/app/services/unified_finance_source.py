@@ -328,8 +328,11 @@ class _Normalizer:
                          key=issue['source'], month=(issue['day'] or '')[:7] or None,
                          reserve=issue['amount'], blocking=True,
                          action='核对原单、改拍或补发凭证。保留原始金额和已有预留，不另加费用。')
+        self.install_review_by_order = defaultdict(list)
         for row in self.tables.get('wanshifu_orders', []):
             review = installation_reviews[str(row['id'])]
+            if row.get('matched_order_no'):
+                self.install_review_by_order[str(row['matched_order_no'])].append((row,review))
             if row.get('matched_order_no') and review['state'] == 'pending_review':
                 self.gap('installation_order_match_review',
                     '安装费用归属待核：' + '；'.join(review['reasons']),
@@ -631,6 +634,20 @@ class _Normalizer:
                     value = self.amount(o, field, oid)
                     if value is not None and value > 0:
                         cid = f"inactive-cost:{oid}:{category}"
+                        sources = self.install_review_by_order.get(oid, [])
+                        if category=="install" and self.rule_params["错挂安装费按完工月预留"] and len(sources)==1:
+                            service, review = sources[0]
+                            day = iso_day(service.get("finished_time"))
+                            if (review["state"]=="pending_review" and day and day<iso_day(o["order_date"])
+                                    and self.amount(service,"net_amount",oid)==value and service.get("wsf_order_no")
+                                    and sum(r.get("wsf_order_no")==service["wsf_order_no"] for r in self.tables["wanshifu_orders"])==1):
+                                self.component(None,day[:7],"安装归属待核",value,reserve=value,key=cid,
+                                    source_basis={"source_id":f"wanshifu_orders:{service['id']}",
+                                        "original_order_id":oid,"original_category":category,"finished":day,
+                                        "original_month":month,"attribution_pending":True})
+                                self.gap("installation_attribution_pending","安装早于已取消订单，按完工月保留一次，真实订单待核",
+                                         key=cid,component=cid,reserve=value,month=day[:7],blocking=True)
+                                continue
                         self.component(None, month, "取消订单待核费用", value, reserve=value, key=cid,
                             source_basis={"source_id": f"orders:{o.get('id')}:{field}",
                                           "original_order_id": oid, "original_category": category})
@@ -1658,7 +1675,7 @@ class _Normalizer:
         eff_gross = gross if gross is not None else formula['unit_amount_cents']
         eff_ref = int(refund or 0)
         if eff_gross > 0 and eff_ref >= eff_gross:
-            self._register_return_disposal(
+            net_body, _, _ = self._register_return_disposal(
                 o, oid, month, eff_gross, eff_ref,
                 default_status="待处置压库中",
                 wood_cents=eff_total,
@@ -1668,6 +1685,21 @@ class _Normalizer:
                 source_state="定制备注开始制作全退待核",
                 treatment="通用定制单备注开始制作且全额退款：同步进入退货实物处置台账，核实未产或重售可在台账冲回",
             )
+            rec=self.n["return_disposals"][-1]
+            if not rec["has_wood_bill"]:
+                rec["basis_estimate_cents"]=eff_total
+                rec["wood_actual_cents"]=None
+                rec["treatment"]="全额退款，生产状态和工厂实付待核。按参数比例预留，核实未产、回收或另售后冲回。"
+                self.gap("custom_return_production_pending","全额退款，商品本体仅预留、未证实工厂付款",
+                         key=oid,month=month,reserve=net_body,blocking=True,
+                         action="核对是否生产、入库或重售。按处置记录冲回，不重复计费。")
+                # Keep the existing component identity and never recast a reserve as paid.
+                if net_body!=eff_total:
+                    part=self.components_by_id[f"order:{oid}:unallocated_product_cost"]
+                    part.update(estimate_cents=net_body,conservative_cents=net_body)
+                    part["source_basis"].pop("estimate_formula_id",None)
+                    part["source_basis"]["return_ledger"]=oid
+                    eff_total=net_body
         if eff_total > amount or eff_ref > 0:
             self._record_order_rule(o, oid, eff_gross, eff_ref,
                 "常规五分项", {"五分项预估齐全": 0, "原整单预估分": eff_total},
@@ -2834,7 +2866,7 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
     del tables
     raw["settings"] = [_jsonable(r) for r in raw.get("settings", []) if r.get("key") in SETTING_KEYS and not r.get("is_secret")]
     if income_settings is not None:
-        optional = {parameters.KEY, cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS}
+        optional = {"fin_xhs_cost_parity","fin_install_service_period", parameters.KEY, cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS}
         if set(income_settings)-{*income_policy.KEYS, income_policy.DATE_KEY, *optional} or not set(income_policy.KEYS)<=set(income_settings):
             raise ValueError("渠道配置字段不完整")
         raw["settings"] = [r for r in raw["settings"] if r["key"] not in income_settings]

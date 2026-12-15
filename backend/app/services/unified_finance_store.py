@@ -91,6 +91,8 @@ def stage(db: Session, snapshot: dict, result: dict) -> UnifiedFinanceBatch:
                 'complete':result.get('totals',{}).get('profit_cents') is not None}
     if 'master_controls' in snapshot.get('normalized',{}):
         manifest['requires_feishu_amounts'] = True
+        if 'cash_bridge' in result.get('datasets',{}):
+            manifest['feishu_cash_contract'] = 1
     batch = UnifiedFinanceBatch(fingerprint=fingerprint, status='draft', cutoff=str(snapshot['as_of']),
         source_version=str(snapshot.get('source_version','unknown'))[:128], formula_version=identity['formula'],
         note_revision=note_revision, source_manifest=copy.deepcopy(manifest),

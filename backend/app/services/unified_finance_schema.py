@@ -6,6 +6,9 @@ def numeric(*names):
     return [field(n,2,formatter='0') for n in names]
 
 SPECIAL={
+    'calculation_16':META+[field('日期'),field('账户'),field('流水编号'),field('收支类型')]+numeric('原流水分'),
+    'calculation_18':META+[field('库存组'),field('类别')]+numeric('有依据'),
+    'calculation_17':META+[field('核对状态')]+numeric('利润可核','有流水依据'),
     'calculation_15':META,
     'calculation_14':META,
     'calculation_13':META,

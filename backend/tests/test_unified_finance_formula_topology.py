@@ -121,7 +121,11 @@ def test_full_original_builders_compile_with_split_self_joins_and_version_fields
     client,calc=full(parts)
     assert calc.formulas
     assert all('__UF_EXPR_' not in expression for expression in calc.formulas.values())
-    assert all(name.endswith(calc.topology.generation) for name in calc.formulas)
+    from app.services.unified_finance_feishu import digest
+    parity="g"+digest(["parity-v1",calc.topology.generation])[:12]
+    assert all(name.endswith((calc.topology.generation,parity)) for name in calc.formulas)
+    assert calc.actual_formula_name("calculation_02","原收入分").endswith(parity)
+    assert calc.actual_formula_name("calculation_02","成本分").endswith(calc.topology.generation)
     price=calc.formulas['calculation_07__p02:'+calc.topology.field_name('核算分')]
     for key in parts['calculation_07']:
         assert client.state['tables'][key]['table_id'] in price

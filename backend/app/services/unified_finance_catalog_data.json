@@ -5302,6 +5302,33 @@
       "dataset": "orders",
       "read_only": true,
       "allowed_note": false
+    },
+    {
+      "table_key": "calculation_16",
+      "name": "收支流水逐笔核算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cash_events",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_17",
+      "name": "现金与利润月核对",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "cash_bridge",
+      "read_only": true,
+      "allowed_note": false
+    },
+    {
+      "table_key": "calculation_18",
+      "name": "库存余额与订单领用核算",
+      "catalog_group": "calculation",
+      "base_key": "finance_calculation",
+      "dataset": "inventory_positions",
+      "read_only": true,
+      "allowed_note": false
     }
   ],
   "base_limits": [
@@ -5319,7 +5346,7 @@
       "target_limit": 80,
       "hard_limit": 100,
       "reserved_capacity": 6,
-      "planned_total": 63
+      "planned_total": 66
     },
     {
       "base_key": "business_sources",

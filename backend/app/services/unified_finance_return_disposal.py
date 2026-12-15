@@ -259,7 +259,7 @@ def apply_return_disposal_override(
         return False, 0, "未在退货实物处置台账中找到对应订单。"
 
     all_oids = {str(o.get("id")) for o in normalized.get("orders", [])}
-    body_cost = int(rec.get("wood_actual_cents") or 0) + int(rec.get("parts_incurred_cents") or 0)
+    body_cost = int(rec.get("basis_estimate_cents",rec.get("wood_actual_cents")) or 0) + int(rec.get("parts_incurred_cents") or 0)
     parsed = parse_disposal_note(
         note_text,
         default_status=str(rec.get("default_status") or "待处置压库中"),
@@ -323,7 +323,7 @@ def apply_return_disposal_override(
         if c["id"] not in old_comp_ids
     ]
 
-    wood_raw = int(rec.get("wood_actual_cents") or 0)
+    wood_raw = int(rec.get("basis_estimate_cents",rec.get("wood_actual_cents")) or 0)
     parts_raw = int(rec.get("parts_incurred_cents") or 0)
     new_wood = min(wood_raw, net_body)
     new_parts = max(0, net_body - new_wood) if parts_raw > 0 else 0
@@ -340,6 +340,9 @@ def apply_return_disposal_override(
                          "final": True, "evidence": ev_base}],
             "source_basis": ev_base,
         })
+        if "basis_estimate_cents" in rec:
+            normalized["components"][-1]["actuals"]=[]
+            normalized["components"][-1]["conservative_cents"]=new_wood
     if new_parts > 0:
         cid = f"order:{order_id}:parts"
         normalized["components"].append({
@@ -437,6 +440,9 @@ def apply_return_disposal_override(
             new_mode = "免商品本体"
         ops["五分项预估齐全"] = 1
         ops["原整单预估分"] = 0
+        if "basis_estimate_cents" in rec and new_wood>0:
+            ops.update({"实账木作分":-1,"有木作实账":0,"五分项预估齐全":0,"原整单预估分":new_total})
+            new_mode="常规五分项"
         rule_info["operands"] = ops
         rule_info["system_mode"] = new_mode
         if not rule_info.get("feishu_manual_mode"):
@@ -513,7 +519,7 @@ def build_return_disposal_rows(calc, result: dict[str, Any], snapshot: dict[str,
     for item in items:
         oid = str(item["id"])
         rec_id = f"{calc.batch}:{DISPOSAL_DATASET}:{oid}"
-        wood_c = int(item.get("wood_actual_cents") or 0)
+        wood_c = int(item.get("basis_estimate_cents",item.get("wood_actual_cents")) or 0)
         parts_c = int(item.get("parts_incurred_cents") or 0)
         srv_c = int(item.get("service_incurred_cents") or 0)
         rec_c = int(item.get("recovery_cents") or 0)
@@ -529,7 +535,7 @@ def build_return_disposal_rows(calc, result: dict[str, Any], snapshot: dict[str,
             "月份": str(item.get("month") or ""),
             "订单编号": oid,
             "组件编号": f"return:{oid}",
-            "分类": "已产退货实物处置",
+            "分类": "生产待核，仅预留" if "basis_estimate_cents" in item else "已产退货实物处置",
             "参数集": "default",
             "商品与规格": str(item.get("product_label") or "")[:120],
             "工厂单号": str(item.get("factory_nos") or ""),

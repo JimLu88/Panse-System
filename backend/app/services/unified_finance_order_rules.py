@@ -61,7 +61,7 @@ PARAM_NUMERIC_FIELDS = (
     "床含铺板截止日整数",
     "床含铺板实账门槛分",
     "退货待处置计损百分数",
-    "小红书收入计入利润", "小红书生效日", "小红书截止日",
+    "小红书收入计入利润", "小红书生效日", "小红书截止日", "小红书暂停实收时按成本暂计","错挂安装费按完工月预留",
     "插座销售计数单位分", "插座无数量上限分", "插座每件实收上限分", "退货入库复核门槛分",
 )
 
@@ -223,6 +223,8 @@ def load_rule_parameters(settings: dict[str, Any] | None = None) -> dict[str, in
         raise ValueError("小红书收入起止日倒置")
     return {
         "小红书收入计入利润": flag_int("fin_xhs_income_enabled", 1),
+        "错挂安装费按完工月预留": flag_int("fin_install_service_period", 0),
+        "小红书暂停实收时按成本暂计": flag_int("fin_xhs_cost_parity", 0),
         "小红书生效日": start, "小红书截止日": end,
         "本批榉木运费原总额分": 0, "本批榉木运费我方合计分": 0,
         **{name: readers[kind](key, default) for name,(key,kind,default) in PRICE_FIELDS.items()},

@@ -16,6 +16,7 @@ SUMMARY_BASIS_FIELDS={
     '实账依据已知':'confirmed_cents','预留依据已知':'estimated_cents','房租依据已知':'rent_cents',
 }
 MAIN_KNOWN_FLAGS={
+    "foundation_04":{"按成本暂计分":"暂计金额已知","经营收入分":"经营金额已知"},
     'calculation_01':{'预估分':'预估已知','实际分':'实际依据已知','核算分':'金额已知','保守预留分':'金额已知'},
     **{key:{'原收入分':'原收入依据已知','退款分':'退款依据已知','收入分':'收入已知',
              '订单成本分':'订单成本依据已知','期间费用分':'期间费用依据已知','成本分':'成本已知',
@@ -120,7 +121,7 @@ class FormulaCalculation:
                     self.ensure_input_field(key,spec)
             extras = ['实际依据已知','逐项核定','核定总额分','另项已含分'] if key=='calculation_01' else list(SUMMARY_BASIS_FIELDS) if key in ('calculation_02','calculation_03','calculation_04') else []
             if key=="foundation_04":
-                extras += ["小红书标识","下单日整数","实收已知"]
+                extras += ["经营金额已知","暂计金额已知","小红书标识","下单日整数","实收已知"]
             if key=="foundation_06":
                 extras += ["收入暂缓"]
             for name in extras:
@@ -137,6 +138,12 @@ class FormulaCalculation:
         if self.topology:
             self.prepare_fields(key)
             actual_name=self.topology.field_name(name)
+            # Fork only the affected dependency chain. Rebuilding all 92 order
+            # columns would exceed the physical field budget on an existing Base.
+            if ((key=="foundation_04" and name=="经营收入分") or
+                    (key in ("calculation_02","calculation_03","calculation_04","calculation_15")
+                     and name in {"异常核查提示","规则核算商品分","原收入分","收入分","利润分","最保守利润分","常规核算利润分","净销售额","净利润","收入","利润"})):
+                actual_name=name+"__g"+digest(["parity-v1",self.topology.generation])[:12]
             compiled={}
             def table_id(referenced):
                 value=self.client.state['tables'][referenced]
@@ -240,7 +247,11 @@ class FormulaCalculation:
         day = self.ref(fact,"下单日整数")
         block = self.formula(fact,"暂缓标识",
             f'IF(AND({self.ref(fact,"小红书标识")}=1,{p("小红书收入计入利润")}=0,{day}>={p("小红书生效日")},{day}<={p("小红书截止日")}),1,0)')
-        self.formula(fact,"经营收入分", f'IF({block}=1,0,{self.ref(fact,"原收入分")})')
+        own = [("批次","批次"),("订单编号","订单编号")]
+        parity = self.formula(fact,"按成本暂计分",
+            f'IF(AND({block}=1,{p("小红书暂停实收时按成本暂计")}=1),'
+            + self.filtered("calculation_01","核算分",fact,own) + ',0)')
+        self.formula(fact,"经营收入分", f'IF({block}=1,{parity},{self.ref(fact,"原收入分")})')
         self.formula("foundation_06","经营退款分",f'IF({self.ref("foundation_06","收入暂缓")}=1,0,{self.ref("foundation_06","退款分")})')
         # All summary pages ultimately derive from these same monthly rows.
         for dest in ['calculation_02','calculation_03','calculation_04']:
@@ -287,11 +298,15 @@ class FormulaCalculation:
 
     def write_inputs(self,result,*,write=True):
         inputs=result['formula_inputs'];receipt={};orders=[];refunds=[];actuals=[];allocations=[];spans=[]
+        booked={r["id"]:r for r in result["datasets"]["orders"]}
         withheld = set()
         for item in inputs.get('orders',[]):
             if item.get("income_deferred"):
                 withheld.add(item["id"])
             row=self.base_row({**item,'order_id':item['id']});row['原收入分']=item['gross_cents']
+            selected=booked.get(item["id"],{})
+            row.update({"经营金额已知":int(selected.get("gross_cents") is not None),
+                        "暂计金额已知":int(selected.get("provisional_income_cents",0) is not None)})
             row.update({"小红书标识":int(item.get("platform")=="小红书"),"实收已知":int(item.get("gross_cents") is not None),
                         "下单日整数":int(str(item.get("order_date") or "")[:10].replace("-","") or 0)})
             orders.append(row)
@@ -361,6 +376,8 @@ class FormulaCalculation:
             values.update({label:values[column] for label,column in SUMMARY_DISPLAY.items()})
         expected['calculation_03']=expected['calculation_04']
         expected['calculation_02']={self.batch+':'+r['id']:{name:r[key] for name,key in mapping.items() if key not in ('order_cost_cents','period_cost_cents')} for r in result['datasets']['orders']}
+        expected["foundation_04"]={self.batch+':'+r['id']:{"按成本暂计分":r.get("provisional_income_cents",0),
+            "经营收入分":r.get("gross_cents")} for r in result['datasets']['orders']}
         return expected
 
     def records(self,key,reader=None):
