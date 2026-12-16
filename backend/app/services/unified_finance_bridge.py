@@ -70,6 +70,35 @@ def statement_ledger(snapshot,ds):
     return result
 
 
+def match_unposted(snapshot):
+    """Exclude only unique, authenticated non-movements from payment candidates.
+
+    Work on the private calculation copy. A conflicting paid allocation must
+    stop the calculation instead of silently hiding a cost or a payment.
+    """
+    norm = snapshot.get("normalized", {})
+    if not isinstance(norm, dict) or "master_controls" not in norm:
+        return set()
+    ledger = statement_ledger(snapshot, {"cash_events": norm.get("cash_events", [])})
+    blocked = {r["id"] for r in ledger if r["raw_cents"] and not r["amount_cents"]}
+    if not blocked:
+        return blocked
+    candidates = norm.get("period_expense_candidates", [])
+    used = {r.get("cash_event_id") for r in norm.get("payments", [])}
+    used.update(ref for r in norm.get("payments", []) for ref in r.get("refund_cash_event_ids", []))
+    used.update(ref for r in norm.get("budgets", []) for ref in r.get("fund_cash_event_ids", []))
+    used.update(r.get("cash_event_id") for r in candidates if r.get("deduplication_confirmed"))
+    used.update((r.get("source_basis") or {}).get("payment_cash_id") for r in norm.get("components", []))
+    if used & blocked:
+        raise ValueError("原件无收支却已关联付款，停止核销")
+    if "period_expense_candidates" in norm:
+        norm["period_expense_candidates"] = [r for r in candidates if r.get("cash_event_id") not in blocked]
+    if "gaps" in norm:
+        stale = {"expense_allocation_required:" + ref for ref in blocked}
+        norm["gaps"] = [r for r in norm["gaps"] if r.get("id") not in stale]
+    return blocked
+
+
 def reconcile(datasets):
     """Independent comparator. Never claim the residual represents income."""
     events = defaultdict(list)
@@ -188,12 +217,16 @@ def inputs(calc,result,snapshot=None):
                     "期初分":item["opening_cents"],"期末分":item["closing_cents"],"可比":int(item["net_cents"] is not None)})
         intervals.append(row)
     ledger=[]
+    basis={r["id"]:r.get("direction_basis") or {} for r in ds.get("cash_events",[])}
     for e in ds.get("cash_ledger",ds.get("cash_events",[])):
+        proof=basis.get(e["id"],{})
+        source="余额差" if "opening_cents" in proof else "还款" if proof.get("source_category")=="credit_repayment" else "原账单"
         row=calc.base_row(dict(id=e["id"],month=e["date"][:7]))
         row.update({"内容/订单":e["id"], "日期":e["date"],"账户":e["account_id"],
                     "流水编号":e["id"],"收支类型":"内部划转" if e.get("kind")=="internal_transfer" else "其他流水",
                     "原件状态":e.get("statement_status",""),"资金状态":e.get("fund",""),"收支方向":e.get("direction",""),
-                    "原流水分":e.get("raw_cents",e["amount_cents"]),"流水时码":_number(times[e["id"]] or e["date"]+"T12:00:00")})
+                    "原件依据":source,"前笔余额分":proof.get("opening_cents",0),"本笔余额分":proof.get("closing_cents",0),
+                    "原流水分":proof.get("original_amount_cents",e.get("raw_cents",e["amount_cents"])),"流水时码":_number(times[e["id"]] or e["date"]+"T12:00:00")})
         ledger.append(row)
     summary=[]
     for r in ds.get("cash_bridge",[]):
@@ -222,7 +255,8 @@ def install(calc):
     calc.formula(t,"库存核算金额", f'IF({calc.ref(t,"有依据")}=1,IF({calc.ref(t,"类别")}="余额",'
                  +inventory_sum("库存组","=")+','+inventory_sum("订单编号","!=")+')/100,"待核金额")')
     k=LEDGER
-    signed=calc.formula(k,"有符号分",f'SUM({calc.ref(k,"原流水分")})')
+    basis,prior,current,raw=[calc.ref(k,col) for col in ("原件依据","前笔余额分","本笔余额分","原流水分")]
+    signed=calc.formula(k,"有符号分",f'IF({basis}="余额差",{current}-{prior},IF({basis}="还款",0-ABS({raw}),{raw}))')
     st,flow,fund=[calc.ref(k,col) for col in ("原件状态","收支方向","资金状态")]
     signed=calc.formula(k,"实动分",f'IF(OR(AND({st}="交易关闭",{flow}="不计收支",{fund}=""),AND({st}="已申请代付",{flow}="支出",{fund}="待支出")),0,{signed})')
     calc.formula(k,"收支金额",f'{signed}/100')
@@ -289,7 +323,7 @@ RETURNS = {
         "remaining_cash_cents":"剩余流水分","forecast_cents":"剩余流水分"}),
     "cash_ledger":(LEDGER,"",{"amount_cents":"实动分","raw_cents":"有符号分"}),
     "cash_events":(LEDGER,"",{"amount_cents":"有符号分"}),
-    "cash_treatment":(LEDGER,"",{"amount_cents":"有符号分"}),
+    "cash_treatment":(LEDGER,"",{"amount_cents":"实动分"}),
     "cash_bridge":(BRIDGE,"",{**{v:k for k,v in COLUMNS.items()},"record_count":"流水笔数"}),
     "obligations":("calculation_06","obligation:",{"cost_cents":"核算费用分","paid_cents":"核算实付分",
         "outstanding_cents":"核算待付分"}),

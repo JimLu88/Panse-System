@@ -123,7 +123,16 @@ def test_full_original_builders_compile_with_split_self_joins_and_version_fields
     assert all('__UF_EXPR_' not in expression for expression in calc.formulas.values())
     from app.services.unified_finance_feishu import digest
     parity="g"+digest(["parity-v1",calc.topology.generation])[:12]
-    assert all(name.endswith((calc.topology.generation,parity)) for name in calc.formulas)
+    balance="g"+digest(["statement-balance-v1",calc.topology.generation])[:12]
+    for name in calc.formulas:
+        if name.split(":")[0] in ("calculation_16","calculation_17","calculation_19"):
+            assert name.endswith(balance)
+        else:
+            assert name.endswith((calc.topology.generation,parity))
+    signed=calc.formulas["calculation_16:"+calc.actual_formula_name("calculation_16","有符号分")]
+    assert "余额差" in signed and "还款" in signed and "ABS(" in signed
+    for col in ("前笔余额分","本笔余额分","原流水分"):
+        assert client._fields["calculation_16"][col]["field_id"] in signed
     assert calc.actual_formula_name("calculation_02","原收入分").endswith(parity)
     assert calc.actual_formula_name("calculation_02","成本分").endswith(calc.topology.generation)
     price=calc.formulas['calculation_07__p02:'+calc.topology.field_name('核算分')]

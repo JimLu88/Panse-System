@@ -233,7 +233,7 @@ def exact_settlement_mirrors(tables, consumed_sources):
     return links
 
 
-def outflow_audit(normalized, result, *, settlement_links=None):
+def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
     """Partition every outgoing cent; pending is visible, never reported settled.
 
     Repeated evidence for one allocation isn't another use. Distinct competing
@@ -275,12 +275,24 @@ def outflow_audit(normalized, result, *, settlement_links=None):
         if number and not movement.get('transfer_id'):
             opposite[number,movement.get('date'),movement['amount_cents']].append(movement)
     for event in normalized.get('cash_events', []):
+        if event["id"] in unposted:
+            rows.append({**deepcopy(event), "category":"未发生收支", "direction":"不计收支",
+                "amount_cents":0, "outflow_cents":0, "allocated_cents":0, "pending_cents":0,
+                "excess_cents":0, "cleared_cents":0, "needs_review":False,
+                "rule_version":VERSION, "issues":[], "evidence_ids":[event["id"]],
+                "treatment":"账单原件未发生收支，保留原流水，不作已付或待核支出"})
+            continue
         paired = event.get("kind")=="internal_transfer" and event.get("transfer_id")
         if event.get("kind")=="internal_transfer" and not paired and event["amount_cents"] >= 0:
             rows.append({**deepcopy(event), "category":"内部往来待配对",
                 "direction":"收入" if event["amount_cents"] >= 0 else "支出",
                 "rule_version":VERSION,"treatment":"本金保留在流水，不计营业收支；尚无唯一对端",
                 "needs_review":True,"evidence_ids":[],"issues":[]})
+            continue
+        if event["amount_cents"] > 0 and (event.get("direction_basis") or {}).get("opening_cents") is not None and not paired:
+            rows.append({**deepcopy(event), "category":"入账性质待核", "direction":"收入",
+                "rule_version":VERSION, "treatment":"原账余额增加，未确认是否内部转账或退款，暂不计销售",
+                "needs_review":True, "evidence_ids":[event["id"]], "issues":[]})
             continue
         if event['amount_cents'] >= 0:
             rule = rule_for('refund_in' if event['id'] in legacy_refunds else event.get('source_category'))
@@ -330,6 +342,8 @@ def outflow_audit(normalized, result, *, settlement_links=None):
         excess = max(0, accounted + noncost - amount)
         if excess:
             problems.append('同笔支出被重复覆盖或超额分配')
+        if event.get("manual_salary_reference"):
+            problems.append("仅手工确认工资已付，跨月关联的流水身份待核")
         if rule.get('unsupported'):
             problems.append('分类规则未登记')
         if pending:
@@ -359,6 +373,8 @@ def outflow_audit(normalized, result, *, settlement_links=None):
                              (reserve_label, reserved), ('已关联订单结算', settled), ('已关联预算本金', budget),
                              ('非费用本金', noncost), ('尚待核对', pending), ('重复覆盖', excess)]:
             if value: parts.append(f'{label} {value / 100:.2f}元')
+        if event.get("manual_salary_reference"):
+            parts.append("工资手工平账，关联流水待核；不得重复扣款")
         if allocation_pending:
             parts.append('付款性质已确认，逐单核销待完成')
         if identity in unverified_budgets:

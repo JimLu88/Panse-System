@@ -144,6 +144,8 @@ class FormulaCalculation:
                     (key in ("calculation_02","calculation_03","calculation_04","calculation_15")
                      and name in {"异常核查提示","规则核算商品分","原收入分","收入分","利润分","最保守利润分","常规核算利润分","净销售额","净利润","收入","利润"})):
                 actual_name=name+"__g"+digest(["parity-v1",self.topology.generation])[:12]
+            if key in ("calculation_16", "calculation_17", "calculation_19"):
+                actual_name=name+"__g"+digest(["statement-balance-v1",self.topology.generation])[:12]
             compiled={}
             def table_id(referenced):
                 value=self.client.state['tables'][referenced]

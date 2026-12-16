@@ -228,10 +228,10 @@ class ShadowFeishu:
             # Feishu may acknowledge a write before its record index is ready.
             # Keep the same cursor and columns under the shared four-attempt budget.
             # A write error remains unknown to this layer and is never replayed.
-            if read_only and data.get('code') in (fc.ERR_DATA_NOT_READY,1254290) and attempt<3:
-                if data.get("code")==fc.ERR_DATA_NOT_READY:
+            if read_only and data.get('code') in (fc.ERR_DATA_NOT_READY,1254290,1254291) and attempt<3:
+                if data.get("code") in (fc.ERR_DATA_NOT_READY,1254291):
                     smaller_page()
-                time.sleep((4 if listing and data.get("code")==fc.ERR_DATA_NOT_READY else 1)*2**attempt)
+                time.sleep((4 if listing and data.get("code") in (fc.ERR_DATA_NOT_READY,1254291) else 1)*2**attempt)
                 continue
             if data.get('code')!=0:
                 raise fc.FeishuError(f"飞书 API 错误: {data.get('msg')} (code={data.get('code')})",code=data.get('code'))

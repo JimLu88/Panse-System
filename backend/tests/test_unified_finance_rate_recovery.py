@@ -41,12 +41,13 @@ def test_read_rate_retry_budget_is_finite(monkeypatch, method, path):
 
 @pytest.mark.parametrize('path', [READ_PATH.replace('batch_get', 'batch_update'),
     READ_PATH.replace('batch_get', 'batch_create'), READ_PATH + '/other', READ_PATH + '?write=1'])
-def test_other_posts_never_retry_rate_error(monkeypatch, path):
+@pytest.mark.parametrize('code',[1254290,1254291])
+def test_other_posts_never_retry_rate_error(monkeypatch, path, code):
     calls = []
     monkeypatch.setattr(module.time, 'sleep', lambda _: pytest.fail('must not retry write'))
     def handler(request):
         calls.append(request)
-        return httpx.Response(200, json={'code': 1254290, 'msg': 'TooManyRequest'})
+        return httpx.Response(200, json={'code': code, 'msg': 'busy'})
     client, _ = http_remote(monkeypatch, handler)
     with client, pytest.raises(module.fc.FeishuError):
         client.request('POST', path)
@@ -127,7 +128,7 @@ def test_gateway_and_rate_limit_share_one_budget(monkeypatch):
     assert len(calls) == 4 and waits == [1, 2, 4]
 
 
-@pytest.mark.parametrize("failure",["not_ready","timeout"])
+@pytest.mark.parametrize("failure",["not_ready","timeout","write_conflict_read"])
 def test_listing_recovers_with_smaller_page_and_same_cursor(monkeypatch,failure):
     import json
     calls=[]
@@ -138,7 +139,7 @@ def test_listing_recovers_with_smaller_page_and_same_cursor(monkeypatch,failure)
         if len(calls) in (2,3):
             if failure=="timeout":
                 raise httpx.ReadTimeout("read timeout")
-            return httpx.Response(400,json={"code":1254607,"msg":"DataNotReady"})
+            return httpx.Response(400,json={"code":1254291 if failure=="write_conflict_read" else 1254607,"msg":"busy"})
         return httpx.Response(200,json={"code":0,"data":{"has_more":len(calls)==1,"total":2,
             "page_token":"stable","items":[{"record_id":str(len(calls)),"fields":{}}]}})
     c,_=http_remote(monkeypatch,handler)

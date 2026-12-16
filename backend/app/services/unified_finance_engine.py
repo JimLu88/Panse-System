@@ -996,6 +996,7 @@ class _Calculation:
             from app.services.unified_finance_classification import outflow_audit, settlement_cash_links
             audit_result = {'datasets': datasets}
             audit, checks = outflow_audit(self.normalized, audit_result,
+                unposted=getattr(self, "unposted", ()),
                 settlement_links=settlement_cash_links(self.snapshot, audit_result))
             datasets['cash_treatment'] = audit
             import re
@@ -1066,7 +1067,11 @@ def calculate(snapshot: dict) -> dict:
         purchase_rows = list(purchase_rows) + monthly_bill_rows
     from app.services.unified_finance_cost_policy import apply as apply_cost_controls
     reviewed = apply_cost_controls(calculation_snapshot)
-    result = _Calculation(calculation_snapshot).run()
+    from app.services.unified_finance_bridge import match_unposted
+    unposted = match_unposted(calculation_snapshot)
+    calculation = _Calculation(calculation_snapshot)
+    calculation.unposted = unposted
+    result = calculation.run()
     if reviewed:
         by_pair = defaultdict(list)
         for span in result["formula_rows"]:

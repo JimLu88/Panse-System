@@ -55,3 +55,91 @@ def repayment_corrections(tables, evidence):
             'transaction_no': original['交易订单号'],
             'reason': '手机原账单：账户余额还信用卡，资金流出；偿还本金不重复计经营费用'}
     return corrections, gaps
+
+
+def migration_facts(tables, evidence, date_evidence):
+    """Verify original balance cells and migration anchors, never edit imported rows."""
+    from app.services.unified_finance_source import _digest
+    facts = (evidence or {}).get("migration_statement")
+    incoming, dates, mirrors = {}, {}, {}
+    if facts is None:
+        return incoming, dates, mirrors
+    if (facts.get("digest") != _digest({k:v for k,v in facts.items() if k != "digest"})
+            or not re.fullmatch("[0-9a-f]{64}", facts.get("sha256", ""))):
+        raise ValueError("migration_statement_digest")
+    dates_doc = date_evidence or {}
+    docs = {d["document_id"] for d in dates_doc.get("source_documents", [])
+            if d.get("sha256")==facts["sha256"] and d.get("account")=="爱群号"}
+    if not docs or dates_doc.get("rows_sha256") != _digest(dates_doc["rows"]):
+        raise ValueError("migration_statement_source")
+    origins = {r["flow_id"]:r for r in dates_doc["rows"] if r["source"]["document_id"] in docs}
+    flows = {r["id"]:r for r in tables.get("alipay_flows", [])}
+    if len(flows)!=len(tables.get("alipay_flows", [])):
+        raise ValueError("migration_source_duplicate")
+    by_reference = {}
+    for movement in flows.values():
+        if movement.get("transaction_no"):
+            by_reference.setdefault(movement["transaction_no"], []).append(movement)
+    for key, pos, previous_time, opening in facts["incoming"]:
+        flow, original = flows.get(key,{}), origins.get(key,{})
+        src = original.get("source",{})
+        closing = money_cents(flow.get("balance"))
+        amt = money_cents(flow.get("amount"))
+        if (key in incoming or type(opening) is not int or _invalid_source_row(flow, original, src, pos)
+                or closing is None or closing != money_cents(src["original_balance"])
+                or not amt or amt >= 0 or closing-opening != -amt
+                or original["expected_amount_cents"] != amt
+                or len(previous_time)<19 or datetime.fromisoformat(previous_time)>=datetime.fromisoformat(src["original_transaction_time"])):
+            raise ValueError("migration_incoming_stale")
+        counterpart = by_reference.get(flow.get("related_order_no"), [])
+        peer = counterpart[0] if len(counterpart)==1 else {}
+        # A supplier category conflicts with an apparent internal payment.
+        # Require a shared reference AND an independently classified transfer.
+        paired = (flow.get("transaction_type")=="转账" and not flow.get("platform_order_no")
+                  and peer.get("account") and peer["account"]!=flow["account"]
+                  and peer.get("reconciliation_type")=="internal_transfer"
+                  and not peer.get("platform_order_no") and money_cents(peer.get("amount"))==amt
+                  and (peer.get("transaction_time") or "")[:10]==src["original_transaction_time"][:10])
+        incoming[key] = dict(original_amount_cents=amt, amount_cents=closing-opening,
+            peer_id=peer["id"] if paired else None,
+            opening_cents=opening, closing_cents=closing, document_sha256=facts["sha256"],
+            source_category="refund" if flow["reconciliation_type"]=="refund" else "internal_transfer" if paired else "pending_review",
+            row=pos, previous_row=pos+1, previous_time=previous_time,
+            reason="原表相邻两行的交易后余额增加，按收入方向核对资金，不增加销售")
+    signed = facts["signed"]
+    if not signed or any(a[0]+1!=b[0] or a[4]-a[3]!=b[4] or a[1]<b[1] for a,b in zip(signed,signed[1:])):
+        raise ValueError("migration_balance_chain")
+    by_row = {r[0]:r for r in signed}
+    by_key = {}
+    for r in flows.values():
+        if r.get("account")=="企业号" and r.get("balance") is not None:
+            identity = ("".join(str(r.get("transaction_no") or "").split()),
+                        money_cents(r.get("amount")), money_cents(r["balance"]))
+            by_key.setdefault(identity,[]).append(r["id"])
+    for pos, key, stamp, imported, retained in facts["migrated"]:
+        _, day, number, amount, balance = by_row[pos]
+        flow=flows.get(key,{})
+        if (not number or key in dates or key in mirrors or len(retained)>1 or key in retained
+                or sorted(by_key.get((number, amount, balance),[]))!=sorted([key,*retained])
+                or flow.get("created_at")!=imported or flow.get("transaction_time")!=stamp
+                or stamp[11:19]!="08:00:00" or datetime.fromisoformat(day).date().isoformat()!=day):
+            raise ValueError("migration_corporate_stale")
+        if retained:
+            other=flows[retained[0]]
+            if ("退款" not in str(other.get("transaction_type")) or "退款" not in str(flow.get("transaction_type"))
+                    or other.get("created_at","")<=imported or not other.get("transaction_time")):
+                raise ValueError("migration_mirror_conflict")
+            mirrors[key]=retained[0]
+        else:
+            dates[key]=dict(row=pos, original_erp_transaction_time=stamp, transaction_time=day,
+                document_sha256=facts["sha256"], scope="statement_day_only")
+    return incoming, dates, mirrors
+
+
+def _invalid_source_row(flow, original, src, pos):
+    return (flow.get("account")!="爱群号" or flow.get("transaction_time") or src.get("row")!=pos
+            or flow.get("transaction_no")!=src.get("original_transaction_no")
+            or flow.get("transaction_type")!=src.get("original_transaction_type")
+            or flow.get("reconciliation_type") not in ("customer_payment","refund")
+            or flow.get("transaction_type") not in ("转账","在线支付")
+            or not original)

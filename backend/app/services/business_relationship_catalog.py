@@ -599,7 +599,7 @@ NODES += [
     node('finance.unified_custom_estimate','缺成本定制整单预估','finance','通用定制SKU/原实付/既有85%规则','services/unified_finance_custom_estimate.py','def missing_custom_formula','仅补缺少整项及材料估值的通用家具定制；保留原字段，整单含打包物流安装，不乘件数，不因退款清零已制作费用。'),
     node('finance.unified_engine','统一费用与损益计算','finance','订单/月份/应收应付/预算/真实现金','services/unified_finance_engine.py','def calculate','同范围实账替换、付款只核销。子单退款核对主单结算并保留实际退款日；消费券代垫不算客户欠款，平台返款不作销售。'),
     node('finance.unified_formula','飞书主财务公式','finance','组件/订单/月份/期间汇总','services/unified_finance_formulas.py','class FormulaCalculation','分值和可读元金额逐字段回读，金额未知显示待核；跨月逐月加总房租；未知收入与成本分别标识。'),
-    node('finance.unified_cash_bridge','飞书现金和利润核对','finance','收支/划转/暂计收入/差额','services/unified_finance_bridge.py','def reconcile','逐笔只取有日期流水，缺原件不认核平。跨月差额不是营业利润，按成本暂计不新增现金。'),
+    node('finance.unified_cash_bridge','飞书现金和利润核对','finance','收支/划转/暂计收入/差额','services/unified_finance_bridge.py','def reconcile','飞书按相邻原件余额核方向，未付代付及无收支关闭不进待核支出。跨月差额不计利润。'),
     node('finance.unified_formula_extra','资金与预算公式','finance','现金/净到账/退款/预算/待付','services/unified_finance_formula_extensions.py','','实收、商家扣费与平台代垫分开；消费券清算和月度区间表逐项回读，未知不作为零。'),
     node('finance.unified_model','独立财务数据库','governance','ShadowFinanceBase / batch / rows / notes','models/unified_finance.py','class ShadowFinanceBase','独立metadata，不进入旧账迁移或旧Base。'),
     node('finance.unified_db','唯一持久影子库','governance','storage/unified-finance-shadow/shadow.sqlite','services/unified_finance_database.py','def get_shadow_db','API、备注和定时计算共用同一SQLite；拒绝含其他业务表的文件。'),
@@ -641,6 +641,7 @@ NODES += [
     node('finance.unified_checkpoint','分表耐久检查点','sync','逐表所有权/pending/原子清单','services/unified_finance_checkpoint.py','','写前意图必须落盘；崩溃后先按原记录回读，不重复创建。'),
 ]
 EDGES += [
+    edge('finance.unified_source','finance.unified_cash_bridge','迁移原账余额与日期','同号同额同余额绑定原表，冲突停用','企业号按原表日，退款镜像仅计一次。个人号按连续余额复核方向，不凭相似备注核销。','services/unified_finance_cash_direction.py','def migration_facts'),
     edge('finance.unified_engine','finance.unified_cash_bridge','核对每月收支与账面利润','原流水与订单分开','按完工期留存错挂安装费。暂计收入仅影响经营报表，不写收款。','services/unified_finance_engine.py','def calculate'),
     edge('finance.unified_cash_bridge','finance.unified_formula_extra','飞书计算后回传','核对批次、行标识、金额和空值','收支、库存、暂计、应收付逐项比对，凭证失效不展示。','services/unified_finance_bridge.py','def readback'),
     edge('finance.unified_engine','finance.unified_calculation_center','唯一费用组件投影分类月表','逐项原预估与实账已验证','不另外生成一套费用，待核付款独立列示','services/unified_finance_engine.py','def finish'),

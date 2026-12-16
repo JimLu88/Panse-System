@@ -345,6 +345,12 @@ class _Normalizer:
         self.date_evidence = copy.deepcopy(date_evidence)
         self.cash_date_overrides = {}
         self._prepare_date_evidence()
+        from app.services.unified_finance_cash_direction import migration_facts
+        credits, self.statement_dates, self.statement_mirrors = migration_facts(
+            self.tables, source.get("cash_direction_evidence"), self.date_evidence)
+        if any(k not in self.cash_date_overrides or str(k) in self.cash_direction_overrides for k in credits):
+            raise ValueError("migration_credit_conflict")
+        self.cash_direction_overrides.update({str(k):v for k,v in credits.items()})
         self.product_lineage_evidence=copy.deepcopy(product_lineage_evidence)
         self.price_lineage=prepare_price_lineage(self.source,self.product_lineage_evidence)
         self.price_lineage_gaps=set()
@@ -458,6 +464,8 @@ class _Normalizer:
                 "scope": "date_only_existing_signed_amount_preserved"}
 
     def cash_timestamp(self, row):
+        if row.get("id") in self.statement_dates:
+            return self.statement_dates[row["id"]]["transaction_time"]
         return (row.get("transaction_time") if iso_day(row.get("transaction_time")) else
                 self.cash_date_overrides.get(row.get("id"), {}).get("transaction_time"))
 
@@ -1938,9 +1946,10 @@ class _Normalizer:
                 'source_id':f"shop_deposits:{row.get('id')}", 'shop_name':row.get('shop_name')})
         seen = set()
         mirrors, paired_ids = self.transfer_mirrors()
+        mirrors.update(self.statement_mirrors)
         for row in self.tables.get("alipay_flows", []):
             if row.get("id") in mirrors:
-                self.n["manual_decisions"].append({"decision":"same_transfer_two_exports",
+                self.n["manual_decisions"].append({"decision":"original_statement_refund_mirror" if row["id"] in self.statement_mirrors else "same_transfer_two_exports",
                     "excluded_source_id":f"alipay_flows:{row['id']}",
                     "retained_source_id":f"alipay_flows:{mirrors[row['id']]}", "legacy_write":False})
                 continue
@@ -1971,6 +1980,8 @@ class _Normalizer:
                 "account_id": f"account:{account}", "date": day,
                 "amount_cents": amount, "kind": kind, "source_category": recon or None,
                 "source_id": f"alipay_flows:{row.get('id')}", "related_order_id": row.get("related_order_no")}
+            if row.get("id") in self.statement_dates:
+                event["date_basis"] = copy.deepcopy(self.statement_dates[row["id"]])
             if row.get("id") in self.cash_date_overrides:
                 event["date_basis"] = copy.deepcopy(self.cash_date_overrides[row["id"]])
             if correction:
@@ -2021,6 +2032,20 @@ class _Normalizer:
                         paired["kind"] = "internal_transfer"
                         paired["transfer_id"] = identity
                         paired["pairing_basis"] = "exact_transaction_opposite_amount_distinct_owned_accounts"
+
+        for event in self.n["cash_events"]:
+            peer_id = (event.get("direction_basis") or {}).get("peer_id")
+            if not peer_id:
+                continue
+            peer=self.cash_by_id.get(f"alipay:{peer_id}")
+            if (not peer or peer.get("transfer_id") or event.get("transfer_id")
+                    or peer["amount_cents"]!=-event["amount_cents"] or peer["account_id"]==event["account_id"]
+                    or event.get("related_order_id")!=peer.get("transaction_no")):
+                raise ValueError("migration_transfer_conflict")
+            for side in (event,peer):
+                side["transfer_id"]="transfer:"+_digest([event["id"],peer["id"]])[:20]
+                side["kind"]="internal_transfer"
+                side["pairing_basis"]="balance_credit_exact_peer_reference"
 
     def exact_payment(self, number, amount, *, account=None):
         if not number or amount is None or amount <= 0:
@@ -2263,6 +2288,11 @@ class _Normalizer:
                         and iso_day(s.get("active_from")) and iso_day(s["active_from"])[:7] <= month
                         and (not iso_day(s.get("active_to")) or iso_day(s["active_to"])[:7] >= month)]
                     if len(staff) == 1 and event:
+                        if event.get("source_category")=="customer_payment" and event["date"][:7]!=month:
+                            event["manual_salary_reference"]=key
+                            self.gap("manual_salary_reference_review","工资已手工确认，跨月关联的客户款标签流水仍需查证",
+                                key=event["id"],month=month,blocking=True,
+                                action="工资原已付保留。关联流水与工资性质不符，核对原始付款单，不能重复计费")
                         self.allocate_payment(event, f"fixed:salary:{staff[0]['id']}:{month}", amount, key)
                         self.claimed_expense_flows.add(event["id"])
                     else:

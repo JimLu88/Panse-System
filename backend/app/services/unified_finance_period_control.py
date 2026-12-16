@@ -627,6 +627,12 @@ proofs based on import counters or account_balances' legacy default zeros.
     direction_recovered={}
     from app.services.unified_finance_cash_direction import repayment_corrections
     corrections, _ = repayment_corrections(tables, source.get('cash_direction_evidence'))
+    from app.services.unified_finance_cash_direction import migration_facts
+    credits, dates, mirrors = migration_facts(tables,source.get("cash_direction_evidence"),source.get("date_evidence"))
+    corrections.update({str(k):v for k,v in credits.items()})
+    for excluded, retained in mirrors.items():
+        if ("alipay_flows:"+str(excluded) in canonical_by_id or "alipay_flows:"+str(retained) not in canonical_by_id):
+            raise ValueError("migration_mirror_not_retained")
     for row in cash:
         event=canonical_by_id.get('alipay_flows:'+str(row.get('id')))
         if not event:continue
@@ -649,7 +655,7 @@ proofs based on import counters or account_balances' legacy default zeros.
                     or not re.fullmatch(r'[0-9a-f]{64}',str(basis.get('document_sha256') or ''))
                     or basis.get('original_transaction_no')!=row.get('transaction_no')
                     or basis.get('original_transaction_type')!=row.get('transaction_type')
-                    or basis.get('expected_amount_cents')!=event.get('amount_cents')
+                    or basis.get('expected_amount_cents')!=(correction['original_amount_cents'] if correction else event.get('amount_cents'))
                     or _stamp(stamp).date().isoformat()!=event.get('date')
                     or _stamp(basis.get('original_transaction_time'))!=_stamp(stamp)):
                     problem('normalized_cash_date_lacks_exact_original_time');continue
@@ -658,6 +664,10 @@ proofs based on import counters or account_balances' legacy default zeros.
                 row['transaction_time']=stamp
                 recovered.setdefault(account,[]).append({'source_id':event['source_id'],
                     'original_erp_transaction_time':None,'date_basis':copy.deepcopy(basis)})
+            elif row.get("id") in dates and event.get("date_basis")==dates[row["id"]] and event.get("date")==dates[row["id"]]["transaction_time"]:
+                recovered.setdefault(account,[]).append({"source_id":event["source_id"],
+                    "original_erp_transaction_time":row["transaction_time"],"date_basis":copy.deepcopy(event["date_basis"])})
+                row["transaction_time"]=event["date"]
             elif _stamp(row['transaction_time']).date().isoformat()!=event.get('date'):
                 problem('raw_normalized_cash_date_conflict')
         except (ValueError,TypeError):problem('raw_normalized_cash_unverified')
@@ -694,8 +704,9 @@ proofs based on import counters or account_balances' legacy default zeros.
                  for r in original if r.get('id') is not None and not r.get('transaction_time')}
         verified,_ = transfer_pairs(original, str(as_of)[:10],
             lambda r:r.get('transaction_time') or dates.get(r.get('id')), corrections, dates, lambda *a,**kw:None)
+        verified.update(mirrors)
         decisions = {(x.get('excluded_source_id'),x.get('retained_source_id'))
-            for x in source['normalized'].get('manual_decisions',[]) if x.get('decision')=='same_transfer_two_exports'}
+            for x in source['normalized'].get('manual_decisions',[]) if x.get('decision') in ('same_transfer_two_exports','original_statement_refund_mirror')}
         filtered=[]
         for r in cash:
             i=r.get('id'); peer=verified.get(i)
