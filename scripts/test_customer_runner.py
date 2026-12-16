@@ -53,6 +53,16 @@ class WebSafety(unittest.TestCase):
             self.assertEqual(web.conversation(pg, f, "甲", "2026-12-14"), [record])
         f.locator.return_value.get_by_text.assert_not_called()
 
+    def test_login_waits_on_same_page(self):
+        pg = MagicMock()
+        pg.url = "https://loginmyseller.taobao.com/login"
+        pg.wait_for_timeout.side_effect = lambda *_: setattr(pg, "url", web.URL)
+        web.wait_for_form(pg, MagicMock())
+        pg.goto.assert_not_called()
+        pg.reload.assert_not_called()
+        self.assertEqual([x.args[0] for x in pg.customer_status.call_args_list],
+                         ["login_required", "login_returned"])
+
     def test_no_repeat_query(self):
         pg = MagicMock()
         pg.url = web.URL
@@ -136,6 +146,60 @@ class Actions(unittest.TestCase):
         sunday = now + timedelta(days=1, seconds=1)
         self.assertEqual(web.shift(str(job.packet.last_shift_day(sunday))), "鹭鸶")
         self.assertEqual(ai.due(day, "明早给图"), "2026-12-13")
+
+    def test_policy_not_repair_or_reship(self):
+        rows = [[1,"本店","如果有丢失件可以给您安排补发"],
+                [2,"本店","价格晚点帮您问问供应商"]]
+        data = {"对话": rows, "旧事项": []}
+        guesses = [dict(line=1, action=a, old=0, state="pending") for a in ("replacement","aftercare")]
+        result = ai.evidence_candidates(data, guesses)
+        self.assertEqual([(e["action"],e["line"]) for e in result], [("quote",2)])
+
+    def test_quoted_then_drawing(self):
+        data = {"对话": [[1,"本店","定制款到手3250元"], [2,"客户","含定制费了吧"],
+                        [3,"客户","可以帮出个图吗"], [4,"本店","好的稍晚哈"]],
+                "旧事项": [[1,"quote","补报价"]]}
+        result = ai.evidence_candidates(data, [])
+        self.assertEqual([(e["action"],e["state"]) for e in result],
+                         [("quote","completed"),("drawing","pending")])
+        self.assertIsNone(ai.verify(lambda *args: {"result":"常规或无关"}, data, result[0]))
+        self.assertEqual(ai.verify(lambda *args: {"result":"已完成"}, data, result[0]),"completed")
+
+    def test_check_invisible_image(self):
+        data = {"对话": [[1,"客户","帮我发张尺寸图"],[2,"本店","[图片]"]], "旧事项":[]}
+        row = dict(line=1,action="drawing",old=0,state="pending")
+        self.assertEqual(ai.verify(None, data, row), "review_image")
+        data["对话"].append([3,"本店","我再发给您"])
+        self.assertEqual(ai.verify(lambda *a: {"result":"明确未办"},data,row),"pending")
+
+    def test_follow_up_evidence_beats_generic_judgement(self):
+        for text,who,action,answer,after,expected in [
+            ("麻烦明天改下价格","客户","quote","等客户",["请在客户端查看原始聊天记录，网页版无法展示","您好"],"pending"),
+            ("麻烦明天改下价格","客户","quote","等客户",["改不了"],None),
+            ("明天确认适配后提货","本店","delivery","等客户",[],"pending"),
+            ("发货前和我约一下时间","客户","notify","已完成",["同意"],"pending"),
+            ("帮您问下清洁办法","本店","reply","明确未办",["清洁可以用干布"],None),
+            ("验收没问题给您退款","本店","refund","明确未办",[],"conditional"),
+        ]:
+            data={"对话":[[1,who,text]]+[[i,"本店",t] for i,t in enumerate(after,2)],"旧事项":[]}
+            e=dict(action=action,line=1,old=0,state="pending")
+            self.assertEqual(ai.verify(lambda *a: {"result":answer},data,e),expected)
+
+    def test_promise_and_conditions(self):
+        for who,text,act in [
+            ("本店","明天帮您跟师傅确认","reply"),
+            ("客户","麻烦明天再改下价格","quote"),
+            ("客户","三段高度标一下","drawing"),
+            ("本店","我申请帮您寄清洁布","replacement"),
+            ("客户","发货前和我约一下时间","notify"),
+            ("本店","明天帮您看下适配没问题让物流提货","delivery"),
+            ("本店","新的出来单号，我给您通知哈","replacement"),
+        ]:
+            data = {"对话":[[1,who,text]],"旧事项":[]}
+            e, = ai.evidence_candidates(data, [])
+            self.assertEqual(e["action"], act)
+            decision = ai.verify(lambda *a: {"result":"明确未办"},data,e)
+            self.assertEqual(decision,"conditional" if "单号" in text else "pending")
 
     def test_notification(self):
         e = {"line": 1, "action": "notify", "old": 0}

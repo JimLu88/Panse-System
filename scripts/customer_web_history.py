@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlparse
 
 from customer_followup_packet import last_shift_day
 from customer_archive import MAIN, SH, shift
@@ -94,13 +95,35 @@ def identity(pg, url=URL):
     need("畔色木作" in text and MAIN in text, "shop_or_login_mismatch")
 
 
+def wait_for_form(pg, frame):
+    """Leave the original window open for the operator. Never click a login or refresh."""
+    status = getattr(pg, "customer_status", print)
+    waiting = False
+    until = time.monotonic() + 45
+    while True:
+        if urlparse(pg.url).hostname in {"loginmyseller.taobao.com", "login.taobao.com"}:
+            if not waiting:
+                waiting = True
+                status("login_required")
+                until = time.monotonic() + 900
+        elif frame.get_by_placeholder("起始日期").count():
+            if waiting:
+                status("login_returned")
+            return
+        elif gated(pg):
+            guard(pg)
+            until = time.monotonic() + 45
+        need(time.monotonic() < until, "login_required" if waiting else "form_unavailable")
+        pg.wait_for_timeout(1500)
+
+
 def query(pg, day):
     staff = shift(day)
     need(date.fromisoformat(day) <= last_shift_day(), "closed_days_only")
     need(pg.url == "about:blank", "one_query_per_page")
     pg.goto(URL, wait_until="domcontentloaded", timeout=45000)
     f = pg.frame_locator(FRAME)
-    f.get_by_placeholder("起始日期").wait_for(timeout=30000)
+    wait_for_form(pg, f)
     identity(pg)
     submit(pg, f, day, staff)
     guard(pg)

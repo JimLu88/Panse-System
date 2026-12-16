@@ -207,6 +207,7 @@ def main():
                 updated=datetime.now(SH).isoformat(timespec="seconds"),
             )
             record["提示"] = {
+                "login_required": "请在专用 Edge 登录淘宝，登录后保留原页面。",
                 "verification_required": "请在历史查询页手动验证，保留页面即可。",
                 "needs_review": "有事项需要核实，请按 unverified 中的名单序号核对原单。",
                 "complete": "当班聊天档案和日报已核对。",
