@@ -42,6 +42,75 @@ def allocation_operands(amount, quantities):
         'allocated_cents': parts[key][0] + int(ranking.index(key) < tail)} for key in parts}
 
 
+def _rock_slips(snapshot, rows, eligible, cash, components):
+    """Use only paid, order-specific lines of a balanced slip. Never consume its remainder."""
+    from datetime import date
+    from decimal import Decimal
+    from app.services.verified_parts_cost import recorded_rock_allowance
+    t, n = snapshot['tables'], snapshot['normalized']
+    lines = t['part_purchases']
+    slips = [p for p in lines if p.get('purchase_type') == '岩板纸单逐单已付']
+    for p in slips:
+        oid, number = p.get('related_order_no'), p.get('alipay_flow_no')
+        cid = f'order:{oid}:parts'
+        comp = components.get(cid)
+        if not oid or not isinstance(number, str) or not comp or not p.get('purchase_no') or not p.get('material_code'):
+            continue
+        # A recorded link, including a deliberately released one, supersedes this old path.
+        siblings = [r for r in lines if r.get('alipay_flow_no') == number]
+        pids = {r['id'] for r in siblings}
+        if (not p.get('supplier') or not number.strip()
+                or sum(r.get('related_order_no') == oid for r in slips) != 1
+                or any(r.get('purchase_id') in pids for r in t.get('purchase_cost_links', []))
+                or any(r.get('related_purchase_no') in {x.get('purchase_no') for x in siblings}
+                       for r in t.get('part_returns', []))):
+            continue
+        try:
+            order, = [r for r in t['orders'] if r.get('order_no') == oid]
+            flow, = [r for r in t['alipay_flows'] if r.get('transaction_no') == number]
+            sku = order.get('sku_code')
+            product, = [r for r in t.get('pricing_sku', []) if r.get('sku_code') == sku]
+            prices, = [r for r in t.get('pricing_sku_costs', []) if r.get('sku_code') == sku]
+            eid = 'alipay:' + str(flow['id'])
+            event = cash[eid]
+            candidate, = [r for r in n.get('period_expense_candidates', []) if r.get('cash_event_id') == eid]
+            amount, base = _amount(p['amount']), _amount(order['est_parts'])
+            qty = Decimal(str(p['qty']))
+            value = recorded_rock_allowance(str(order.get('remark') or ''), date.fromisoformat(iso_day(order['ship_date'])),
+                                           qty, Decimal(base) / 100)
+            if (not sku or not isinstance(order.get('remark'), str) or order.get('status') != 'signed' or _amount(order['refund_amount'])
+                    or not 0 < qty == Decimal(str(order['qty'])) or not 0 < amount == _amount(value)
+                    or iso_day(order['ship_date']) > snapshot['as_of']
+                    or _amount(product.get('external_parts_cost')) <= 0 or _amount(prices.get('rock_slab')) <= 0
+                    or not iso_day(p['purchase_date']) <= iso_day(p['payment_date']) == event['date'] <= snapshot['as_of']
+                    or len(siblings) != len(pids) or len({r['purchase_no'] for r in siblings}) != len(pids)
+                    or any(r.get('payment_status') != 'paid' or r.get('supplier') != p.get('supplier')
+                           or r.get('payment_date') != p.get('payment_date') or not r.get('purchase_no')
+                           or _amount(r['amount']) <= 0 for r in siblings)
+                    or sum(_amount(r['amount']) for r in siblings) != -event['amount_cents']
+                    or candidate.get('amount_cents') != -event['amount_cents'] or candidate.get('category') != '配件'
+                    or candidate.get('deduplication_confirmed') or event.get('kind') == 'internal_transfer'
+                    or any(eid in b.get('fund_cash_event_ids', []) for b in n.get('budgets', []))
+                    or any(r.get('cash_event_id') == eid for r in n.get('payments', []))
+                    or comp.get('actuals') or comp.get('quantity') != 1 or comp.get('estimate_cents') != base
+                    or comp.get('conservative_cents') not in (None, base) or eligible.get(cid)
+                    or any(r.get('order_id') == order['id'] for r in t.get('purchase_cost_links', []))):
+                continue
+            key = f"rock-slip:{p['id']}:{oid}"
+            allocation = allocation_operands(amount, {key: qty})[key]
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            continue
+        row = dict(allocation, id='purchase-allocation:' + key, link_key=key, purchase_id=p['id'],
+                   purchase_no=p['purchase_no'], order_id=oid, month=comp['month'], category='parts',
+                   quantity=str(qty), purchase_quantity=str(qty), subcomponent='rock_slab',
+                   component_id=cid, original_estimate_cents=base, replaced_estimate_cents=amount,
+                   source_basis=dict(component='rock_slab', purchase_id=p['id'], flow_id=flow['id'],
+                                     basis='recorded_order_component_decision', sku_code=sku),
+                   cash_event_id=eid, status='pending_review', reason=None)
+        rows.append(row)
+        eligible[cid].append(row)
+
+
 def apply_purchase_evidence(snapshot):
     """Mutate only the caller's copied normalized facts; return a visible audit."""
     n = snapshot.get('normalized'); tables = snapshot.get('tables', {})
@@ -49,7 +118,8 @@ def apply_purchase_evidence(snapshot):
         return []
     evidence = snapshot.get('purchase_cost_evidence') or []
     links = {r['key']: r for r in tables.get('purchase_cost_links', []) if r.get('active') is True}
-    if not links and not evidence:
+    has_slips = any(p.get('purchase_type') == '岩板纸单逐单已付' for p in tables.get('part_purchases', []))
+    if not links and not evidence and not has_slips:
         return []
     purchases = {r['id']: r for r in tables.get('part_purchases', [])}
     orders = {r['id']: r for r in tables.get('orders', [])}
@@ -153,6 +223,8 @@ def apply_purchase_evidence(snapshot):
             eligible[cid].append(row)
         except (ValueError, KeyError, TypeError, ZeroDivisionError) as exc:
             row['reason'] = str(exc)
+    if has_slips:
+        _rock_slips(snapshot, rows, eligible, cash, components)
     # Validate complete groups before changing a single cost or cash allocation.
     for cid, group in eligible.items():
         component = components[cid]

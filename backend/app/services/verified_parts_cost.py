@@ -9,6 +9,25 @@ from app.models.order import PartPurchase
 from app.models.pricing import PricingSku
 
 
+def recorded_rock_allowance(remark, ship_date, quantity, base):
+    """Read the existing dated seller decision, never infer from the current price."""
+    note = re.search(
+        r'(\d{4}-\d{2}-\d{2})起发货：每张砂白色岩板(\d+(?:\.\d+)?)元、'
+        r'3M胶(\d+(?:\.\d+)?)元、静音棉(\d+(?:\.\d+)?)元。',
+        remark or '')
+    note_matches = False
+    if note and ship_date:
+        try:
+            effective = date.fromisoformat(note.group(1))
+            component_prices = [Decimal(note.group(i)) for i in (2,3,4)]
+            note_matches = (ship_date >= effective
+                            and all(v >= 0 for v in component_prices)
+                            and sum(component_prices) * quantity == base)
+        except ValueError:
+            pass
+    return component_prices[0] * quantity if note_matches else None
+
+
 def verified_rock_cost(db, order):
     """Existing reviewed rock-slip ledger: one order, paid, with payment evidence.
 
@@ -40,22 +59,9 @@ def verified_rock_cost(db, order):
     # Historical orders can carry an explicitly approved component price that
     # differs from today's pricing table. Require all three amounts, effective
     # shipment date and the stored estimate to agree; never use buyer messages.
-    note = re.search(
-        r'(\d{4}-\d{2}-\d{2})起发货：每张砂白色岩板(\d+(?:\.\d+)?)元、'
-        r'3M胶(\d+(?:\.\d+)?)元、静音棉(\d+(?:\.\d+)?)元。',
-        order.remark or '')
-    note_matches = False
-    if note and order.ship_date:
-        try:
-            effective = date.fromisoformat(note.group(1))
-            component_prices = [Decimal(note.group(i)) for i in (2,3,4)]
-            note_matches = (order.ship_date >= effective
-                            and all(v >= 0 for v in component_prices)
-                            and sum(component_prices) * quantity == base)
-        except ValueError:
-            pass
-    if note_matches:
-        allowance = component_prices[0] * quantity
+    recorded = recorded_rock_allowance(order.remark, order.ship_date, quantity, base)
+    if recorded is not None:
+        allowance = recorded
         basis = 'recorded_order_component_decision'
     elif base != (Decimal(str(sku.external_parts_cost)) * quantity).quantize(Decimal('.01')):
         return None

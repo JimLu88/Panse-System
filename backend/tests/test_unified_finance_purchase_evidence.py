@@ -215,3 +215,52 @@ def test_real_source_capture_replay_and_unlink_trigger(db_session, tmp_path, mon
     finally:
         for name,callback in triggers._LISTENERS:
             if event.contains(Session,name,callback):event.remove(Session,name,callback)
+
+def rock_receipt():
+    return source(orders=[order(est_parts='232.80',sku_code='S',ship_date='2026-06-10',
+            remark='2026-04-21起发货：每张砂白色岩板220元、3M胶9.30元、静音棉3.50元。')],
+        pricing_sku=[dict(sku_code='S',external_parts_cost='240')],
+        pricing_sku_costs=[dict(sku_code='S',rock_slab='220')],
+        alipay_flows=[flow(amount='-1320',reconciliation_type='boguan_payment')],
+        part_purchases=[dict(id=i,purchase_no=f'P{i}',material_code='M',supplier='S',qty='1',
+                    related_order_no='O1' if i==1 else None,amount='220' if i==1 else '1100',
+                    purchase_type='岩板纸单逐单已付' if i==1 else '岩板纸单待分配',alipay_flow_no='TX1',
+                    payment_status='paid',purchase_date='2026-06-11',payment_date='2026-07-02') for i in (1,2)])
+
+
+def test_paid_rock_slip_only_replaces_its_own_allowance():
+    raw=rock_receipt()
+    before=deepcopy(raw)
+    result=calculate(build_snapshot(source=raw))
+    c,=parts(result)
+    assert (c['paid_cents'],c['outstanding_cents'],c['cost_cents'])==(22000,1280,23280)
+    p,=result['datasets']['pending_clearings']
+    assert p['pending_cents']==110000 and p['profit_added_cents']==0
+    row,=result['datasets']['purchase_cost_allocations']
+    assert row['allocated_cents']==row['replaced_estimate_cents']==22000 and row['status']=='applied'
+    assert raw==before
+
+
+@pytest.mark.parametrize('invalid', ['return','refund','unknown','partial','cancel','duplicate','other_flow',
+    'stale','unpaid','detached','sku','price','quantity','date','note','supplier','missing_remark'])
+def test_reject_ambiguous_historical_slip(invalid):
+    raw=rock_receipt()
+    t=raw['tables'];o=t['orders'][0];p,q=t['part_purchases']
+    if invalid=='return':t['part_returns']=[dict(id=1,related_purchase_no='P1')]
+    if invalid=='refund':o['refund_amount']='1'
+    if invalid=='unknown':o['refund_amount']=None
+    if invalid=='partial':q['amount']='1000'
+    if invalid=='cancel':o['status']='cancelled'
+    if invalid=='duplicate':t['part_purchases'].append(dict(p,id=3))
+    if invalid=='other_flow':t['alipay_flows'].append(dict(t['alipay_flows'][0],id=2))
+    if invalid=='stale':o['ship_date']='2026-03-01'
+    if invalid=='unpaid':p['payment_status']='pending'
+    if invalid=='detached':t['purchase_cost_links']=[dict(key='k',purchase_id=1,active=False)]
+    if invalid=='sku':o['sku_code']='unmatched'
+    if invalid=='price':p['amount']='200';q['amount']='1120'
+    if invalid=='quantity':o['qty']=2
+    if invalid=='date':p['payment_date']='2026-07-01'
+    if invalid=='note':o['remark']=o['remark'].replace('9.30','9.00')
+    if invalid=='supplier':q['supplier']='other'
+    if invalid=='missing_remark':o['remark']=''
+    assert not calculate(build_snapshot(source=raw))['datasets'].get('purchase_cost_allocations')
