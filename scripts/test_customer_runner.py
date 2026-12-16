@@ -367,6 +367,43 @@ class BackgroundOnly(unittest.TestCase):
             f.get_by_role.return_value.click.assert_called_once()
 
 
+class PrivatePreview(unittest.TestCase):
+    def test_unclear_item_stays_local(self):
+        with TemporaryDirectory() as tmp, patch.object(job,"STATE",Path(tmp)), \
+             patch.object(job.packet,"publish") as publish, \
+             patch.object(job.preview,"project",return_value=dict(title="草稿",lines="<一条>")):
+            d="2026-12-15"
+            self.assertFalse(job.stage_report(d, Path(tmp), MagicMock(),
+                dict(inspected=2,messages=4), [[2,"shipping_note_not_verified"]]))
+            publish.assert_not_called()
+            page=job.preview_path(d).read_text("utf8")
+            self.assertIn("发货前通知",page)
+            self.assertIn("&lt;一条&gt;",page)
+            self.assertIn("未发群",page)
+
+    def test_requested_complete_preview_preserves_erp_receipt(self):
+        with TemporaryDirectory() as tmp, patch.object(job,"STATE",Path(tmp)), \
+             patch.object(job.packet,"publish") as publish, \
+             patch.object(job.preview,"project",return_value=dict(title="待办",lines="一条")):
+            d="2026-12-16"
+            path=job.preview_path(d)
+            path.parent.mkdir()
+            path.with_suffix(".requested").touch()
+            self.assertTrue(job.stage_report(d,Path(tmp),MagicMock(),
+                dict(inspected=1,messages=2,events=[]),[]))
+            self.assertIn("2026-12-17 10:00",path.read_text("utf8"))
+            self.assertEqual(publish.call_count,2)
+            self.assertEqual(publish.call_args.args[1],job.packet.INBOX)
+
+    def test_empty_roster_does_not_make_zero_card(self):
+        with TemporaryDirectory() as tmp, patch.object(job,"STATE",Path(tmp)):
+            d="2026-12-16"
+            path=job.preview_path(d)
+            job.preview.save(path,d,note="名单仍为空")
+            self.assertNotIn("暂无待处理事项",path.read_text("utf8"))
+            self.assertIn("尚未生成",path.read_text("utf8"))
+
+
 class Confirmation(unittest.TestCase):
     def test_reset_after_user_verification_restores_once(self):
         pg = MagicMock()

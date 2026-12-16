@@ -11,6 +11,7 @@ from pathlib import Path
 import archive_gap_check as gaps
 import customer_archive as archive
 import customer_archive_receive as receipt
+import customer_card_preview as preview
 import customer_deepseek_review as review_ai
 import customer_followup_packet as packet
 import customer_web_history as web
@@ -98,6 +99,26 @@ def publish_archive(a):
     packet.require(result["verified"] == len(a.rows), "incomplete_archive")
 
 
+def preview_path(day):
+    return STATE / "客服预览" / (date.fromisoformat(day).isoformat() + ".html")
+
+
+def stage_report(day, folder, status, envelope, issues):
+    path = preview_path(day)
+    if path.with_suffix(".requested").is_file() or issues:
+        status("preview", unverified=issues)
+        preview.save(path, day, card=preview.project(envelope), issues=issues,
+                     coverage=(envelope["inspected"], envelope["messages"]))
+    if issues:
+        # The ERP inbox is immutable. Keep the chat archive and draft for review.
+        status("needs_review", unverified=issues)
+        return False
+    packet.publish(envelope, folder / "redacted")
+    status("submit", events=len(envelope["events"]), unverified=[])
+    packet.publish(envelope, packet.INBOX)
+    return True
+
+
 def submit(day, folder, status):
     history = archive.read(folder / "history.json")
     audit = folder / "deepseek-review.json"
@@ -123,11 +144,7 @@ def submit(day, folder, status):
     envelope = packet.encode(
         archive.read(folder / "inventory.json"), review["outcome"], history
     )
-    packet.publish(envelope, folder / "redacted")
-    status(
-        "submit", events=len(envelope["events"]), unverified=review["checks"]["issues"]
-    )
-    packet.publish(envelope, packet.INBOX)
+    return stage_report(day, folder, status, envelope, review["checks"]["issues"])
 
 
 def recover_gaps(folder, status):
@@ -160,7 +177,8 @@ def run(day, status):
         publish_archive(a)
         status("archived", customers=len(a.names), messages=len(a.rows))
         if not (packet.INBOX / (key(day) + ".json")).exists():
-            submit(day, folder, status)
+            if not submit(day, folder, status):
+                return 2
         status("waiting_erp")
         for _ in range(40):
             current = received(day)
@@ -241,6 +259,11 @@ def main():
             }.get(stage, "正在处理")
             persist(dest, record)
             persist(STATE / "latest.json", record)
+            path = preview_path(day)
+            if (path.with_suffix(".requested").is_file() and record.get("source_day", day) == day
+                    and stage in {"login_required", "verification_required", "roster_pending",
+                                  "roster_missing", "waiting_for_key", "failed"}):
+                preview.save(path, day, note=record["提示"])
 
         try:
             status("started")
