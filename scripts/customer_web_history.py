@@ -23,7 +23,7 @@ def need(ok, code):
 
 
 @contextmanager
-def browser():
+def browser(*, interactive=False):
     sys.path.insert(0, str(AGENT))
     from app.vault import store
 
@@ -35,7 +35,7 @@ def browser():
         context = p.chromium.launch_persistent_context(
             str(profile),
             channel="msedge",
-            headless=False,
+            headless=not interactive,
             viewport={"width": 1440, "height": 950},
             accept_downloads=False,
             locale="zh-CN",
@@ -53,6 +53,7 @@ def browser():
             pg = context.pages[0] if context.pages else context.new_page()
             need(pg.url == "about:blank" and len(context.pages) == 1, "unexpected_tab")
             pg.set_default_timeout(15000)
+            pg.customer_background = not interactive
             yield pg
         finally:
             context.close()
@@ -75,6 +76,7 @@ def guard(pg):
     need(len(pg.context.pages) == 1, "unexpected_tab")
     if not gated(pg):
         return
+    need(getattr(pg, "customer_background", False) is not True, "verification_required")
     need(not getattr(pg, "customer_verification", False), "verification_repeated")
     pg.customer_verification = True
     getattr(pg, "customer_status", print)("verification_required")
@@ -102,6 +104,7 @@ def wait_for_form(pg, frame):
     until = time.monotonic() + 45
     while True:
         if urlparse(pg.url).hostname in {"loginmyseller.taobao.com", "login.taobao.com"}:
+            need(getattr(pg, "customer_background", False) is not True, "login_required")
             if not waiting:
                 waiting = True
                 status("login_required")
@@ -172,9 +175,19 @@ def submit(pg, f, day, staff):
         if gated(pg):
             guard(pg)
             return
-        need(time.monotonic() < until, "empty_or_incomplete_query")
+        if time.monotonic() >= until:
+            check_filters(f, day)
+            identity(pg)
+            if f.get_by_text("没有搜索到查询的聊天消息", exact=True).is_visible():
+                raise ValueError("roster_pending")
+            raise ValueError("empty_or_incomplete_query")
         pg.wait_for_timeout(800)
-    pg.wait_for_timeout(4000)
+    # Wait only for the original selection. Never click the first customer twice.
+    until = time.monotonic() + 12
+    while left.locator(".results-list-active").count() != 1:
+        guard(pg)
+        need(time.monotonic() < until, "selection_not_ready")
+        pg.wait_for_timeout(350)
 
 
 def check_filters(f, day):
@@ -344,6 +357,7 @@ def capture(pg, day, checkpoint=None):
         need(people == names(f.locator(".message-list-left")), "roster_changed")
         slot = checkpoint / f"conversation-{i}.json" if checkpoint is not None else None
         if slot and slot.exists():
+            guard(pg)
             saved = json.loads(slot.read_bytes())
             need(
                 saved["name"] == name

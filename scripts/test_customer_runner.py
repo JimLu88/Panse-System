@@ -306,6 +306,67 @@ class Actions(unittest.TestCase):
                 job.recover_gaps(folder, MagicMock())
 
 
+class BackgroundOnly(unittest.TestCase):
+    def test_background_does_not_wait_or_reopen_on_challenge(self):
+        pg = MagicMock(customer_background=True)
+        pg.context.pages = [pg]
+        with patch.object(web, "gated", return_value=True), self.assertRaisesRegex(
+            ValueError, "^verification_required$"
+        ):
+            web.guard(pg)
+        pg.wait_for_timeout.assert_not_called()
+        pg.reload.assert_not_called()
+        pg.goto.assert_not_called()
+
+    def test_background_login_stops(self):
+        pg = MagicMock(customer_background=True, url="https://login.taobao.com/login")
+        with self.assertRaisesRegex(ValueError, "^login_required$"):
+            web.wait_for_form(pg, MagicMock())
+        pg.wait_for_timeout.assert_not_called()
+        pg.goto.assert_not_called()
+
+    def test_scheduler_opens_no_visible_browser(self):
+        vault = MagicMock()
+        vault.store.load_session.return_value = {"cookies": [], "origins": []}
+        with patch.dict(sys.modules, {"app.vault": vault}), patch.object(
+            web, "sync_playwright"
+        ) as playwright:
+            start = playwright.return_value.__enter__.return_value.chromium.launch_persistent_context
+            ctx = start.return_value
+            ctx.pages = [MagicMock(url="about:blank")]
+            ctx.cookies.return_value = []
+            with web.browser() as pg:
+                self.assertIs(pg.customer_background, True)
+                self.assertIs(start.call_args.kwargs["headless"], True)
+                self.assertTrue(start.call_args.args[0].endswith("历史查询专用Edge"))
+            ctx.close.assert_called_once()
+
+    def test_morning_only_retries_explicit_empty_once(self):
+        day = "2026-12-12"
+        prior = dict(stage="roster_pending", day=day, source_day=day, staff=web.MAIN, attempt=1)
+        now = datetime(2026, 12, 13, 8, 30, tzinfo=web.SH)
+        self.assertEqual(job.scheduled_attempt(None, day, now), 1)
+        self.assertEqual(job.scheduled_attempt(prior, day, now), 2)
+        self.assertEqual(job.scheduled_attempt(prior, day, now-timedelta(minutes=1)), 0)
+        for overrides in (dict(attempt=2), dict(staff="鹭鸶"), dict(source_day="2026-12-11"),
+                          dict(stage="complete"), dict(stage="failed"), dict(stage="login_required"),
+                          dict(stage="verification_required"), dict(stage="roster_missing")):
+            self.assertEqual(job.scheduled_attempt(dict(prior, **overrides), day, now), 0)
+
+    def test_timeout_is_not_an_explicit_empty_list(self):
+        for empty, code in [(True, "roster_pending"), (False, "empty_or_incomplete_query")]:
+            f, pg = MagicMock(), MagicMock()
+            f.locator.return_value.count.return_value = 4
+            f.locator.return_value.locator.return_value.count.return_value = 0
+            f.get_by_text.return_value.is_visible.return_value = empty
+            with patch.object(web, "check_filters"), patch.object(web, "identity"), \
+                 patch.object(web, "gated", return_value=False), \
+                 patch.object(web.time, "monotonic", side_effect=[0, 41]), \
+                 self.assertRaisesRegex(ValueError, code):
+                web.submit(pg, f, "2026-12-12", web.MAIN)
+            f.get_by_role.return_value.click.assert_called_once()
+
+
 class Confirmation(unittest.TestCase):
     def test_reset_after_user_verification_restores_once(self):
         pg = MagicMock()

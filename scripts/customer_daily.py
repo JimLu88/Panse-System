@@ -72,7 +72,7 @@ def collect_day(day, status):
     folder = receipt.root / key(day)
     if not (folder / "history.json").exists():
         status("query", source_day=day)
-        with web.browser() as pg:
+        with web.browser(interactive=False) as pg:
             pg.customer_status = status
             data = web.capture(pg, day, receipt.root / ".partial" / key(day))
             receipt.save(data)
@@ -182,23 +182,45 @@ def run(day, status):
     return 0
 
 
+def scheduled_attempt(previous, day, now):
+    """Only retry an explicit empty roster once. No second request after a challenge."""
+    if not previous:
+        return 1
+    if (previous.get("stage") == "roster_pending"
+            and previous.get("day") == previous.get("source_day") == day
+            and previous.get("staff") == archive.shift(day)
+            and previous.get("attempt") == 1
+            and now.date() > date.fromisoformat(day)
+            and (now.hour, now.minute) >= (8, 30)):
+        return 2
+    return 0
+
+
 def main():
     import msvcrt
 
     STATE.mkdir(parents=True, exist_ok=True)
-    day = str(packet.last_shift_day())
+    now = datetime.now(SH)
+    day = str(packet.last_shift_day(now))
     with (STATE / "runner.lock").open("a+b") as lock:
         lock.seek(0)
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             return 3
+        dest = STATE / (day + ".json")
+        attempt = 1
+        if "--scheduled" in sys.argv:
+            attempt = scheduled_attempt(archive.read(dest) if dest.exists() else None, day, now)
+            if not attempt:
+                return 0
         record = {
+            "mode": "background",
+            "attempt": attempt,
             "day": day,
             "staff": archive.shift(day),
             "version": Path(__file__).resolve().parents[1].name,
         }
-        dest = STATE / (day + ".json")
 
         def status(stage, **values):
             record.update(
@@ -207,8 +229,10 @@ def main():
                 updated=datetime.now(SH).isoformat(timespec="seconds"),
             )
             record["提示"] = {
-                "login_required": "请在专用 Edge 登录淘宝，登录后保留原页面。",
-                "verification_required": "请在历史查询页手动验证，保留页面即可。",
+                "login_required": "淘宝要求登录，后台已停，未打开桌面窗口。",
+                "verification_required": "淘宝要求人工验证，后台已停，不自动重试。",
+                "roster_pending": "淘宝尚未返回名单，次日 08:30 补查一次。",
+                "roster_missing": "名单仍为空，未生成日报。",
                 "needs_review": "有事项需要核实，请按 unverified 中的名单序号核对原单。",
                 "complete": "当班聊天档案和日报已核对。",
                 "failed": "本次未完成，请核对失败阶段。不要将缺报当作零待办。",
@@ -231,6 +255,14 @@ def main():
             if code == "deepseek_key_missing":
                 status("waiting_for_key", reason=code, erp_archive_verified=True)
                 return 4
+            if code in ("login_required", "verification_required"):
+                status(code, reason=code, during=record["stage"])
+                return 5
+            if code == "roster_pending" and record.get("source_day") == day:
+                status("roster_pending" if attempt == 1 and
+                       (now.date() == date.fromisoformat(day) or (now.hour, now.minute) < (8, 30))
+                       else "roster_missing", reason=code)
+                return 6
             status("failed", reason=code, during=record["stage"])
             return 1
 

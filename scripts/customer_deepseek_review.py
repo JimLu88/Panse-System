@@ -109,7 +109,8 @@ def engine():
         "sudo -n /usr/local/bin/docker exec -i panse-system-api-1 python -B -u -m app.cli.customer_deepseek"
     ]
     proc = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         require(read_answer(proc).get("ready") is True, "deepseek_connection_failed")

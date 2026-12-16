@@ -319,7 +319,8 @@ COMMIT;"""
 
 
 def run_sql(lines):
-    result=subprocess.run(SSH+[PSQL],input=('\n'.join(lines)+'\n').encode(),capture_output=True,timeout=240)
+    result=subprocess.run(SSH+[PSQL],input=('\n'.join(lines)+'\n').encode(),capture_output=True,timeout=240,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         error=result.stderr.decode('utf8','replace')
         raise RuntimeError('archive rejected: '+next((s for s in ('source mismatch','lock timeout','statement timeout',
