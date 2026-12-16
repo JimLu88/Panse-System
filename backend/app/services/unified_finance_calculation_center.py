@@ -153,12 +153,15 @@ FIELD_SCALES['calculation_11'] = {name:100 for name in ('原票金额','整票�
 from app.services.unified_finance_cost_tables import FIELD_SCALES as COST_FIELD_SCALES
 FIELD_SCALES.update(COST_FIELD_SCALES)
 KNOWN_FLAGS['calculation_10'].update({name:KNOWN_FLAGS['calculation_10'][source] for name,source in DISPLAY_COLUMNS.items()})
-KNOWN_FLAGS['foundation_25']={'待核金额':'金额已知'}
+KNOWN_FLAGS['foundation_25']={'待核金额':'金额已知','复核余款分':'金额已知'}
 KNOWN_FLAGS['calculation_02']={'规则核算商品分':'商品金额齐全'}
 
 def install_inputs(calc):
     for key in ('foundation_25','calculation_10'):
         calc.prepare_fields(key)
+    for key in ('foundation_25','foundation_12'):
+        calc.ensure_input_field(key,field('原流水关联'))
+    calc.ensure_input_field('foundation_12',field('账单核销分',2,formatter='0'))
     for name in ('分类组',):
         calc.ensure_input_field('calculation_01',field(name))
 
@@ -170,25 +173,58 @@ def install_formulas(calc):
     for name,source in (('原预估分','预估分'),('实际费用分','实际分'),
                         ('替换预估分','已替换预估分'),('应扣费用分','核算分')):
         calc.formula(key,name,calc.filtered('calculation_01',source,key,matches))
-    pending=calc.formula(key,'待核销分',calc.filtered('foundation_25','待核金额分',key,matches))
+    dest='foundation_25'
+    join=[('批次','批次'),('原流水关联','原流水关联')]
+    cash=calc.filtered('calculation_16','流出分',dest,[('批次','批次'),('流水编号','原流水关联')])
+    used=calc.filtered('foundation_12','付款分',dest,join)
+    settled=calc.filtered('foundation_12','账单核销分',dest,join)
+    # An unsupported negative remainder must fail comparison, never clamp it to zero.
+    calc.formula(dest,'复核余款分',f'IF({calc.ref(dest,"原流水关联")}="",'
+                 f'{calc.ref(dest,"待核金额分")},{cash}-{used}-{settled})')
+    pending=calc.formula(key,'待核销分',calc.filtered('foundation_25','复核余款分',key,matches))
     calc.formula(key,'风险上限分',f'{calc.ref(key,"应扣费用分")}+{pending}')
     for name, source in DISPLAY_COLUMNS.items():
         flag=KNOWN_FLAGS[key][name]
         calc.formula(key,name,f'IF({calc.ref(key,flag)}=1,{calc.ref(key,source)}/100,"待核金额")')
-    calc.formula('foundation_25','待核金额',f'IF({calc.ref("foundation_25","金额已知")}=1,{calc.ref("foundation_25","待核金额分")}/100,"待核金额")')
+    calc.formula('foundation_25','待核金额',f'IF({calc.ref("foundation_25","金额已知")}=1,{calc.ref("foundation_25","复核余款分")}/100,"待核金额")')
 
 def _display_category(value):
     return {'product_formula_adjustment':'整单补差','non_product_charge':'非商品款项'}.get(value,value)
 
 
-def build_rows(calc,result):
+def build_rows(calc,result,snapshot=None):
     def base(row):
         return calc.base_row(row)
     spans=[{'记录编号':f'{calc.batch}:{s["id"]}','分类组':_display_category(category(s['category']))} for s in result['formula_rows']]
-    pending=[]
-    for row in result['datasets'].get('pending_clearings',[]):
+    pending=[]; clearing=[]
+    inputs=result.get('formula_inputs',{})
+    events={r['id']:r for r in inputs.get('cash_events',[])}
+    payments={r['id']:r.get('cash_event_id') for r in inputs.get('payments',[])}
+    waiting=result['datasets'].get('pending_clearings',[])
+    refs={r['cash_event_id'] for r in waiting if r.get('paid_evidence')}
+    if len(refs)!=sum(bool(r.get('paid_evidence')) for r in waiting):
+        raise ValueError('同笔实际付款存在多份待核余款')
+    for line in inputs.get('allocations',[]):
+        eid=payments.get(line.get('payment_id'))
+        if eid in refs:
+            clearing.append({'记录编号':calc.batch+':'+line['id'],'原流水关联':eid})
+    seen=set()
+    for line in (snapshot or {}).get('normalized',{}).get('period_expense_candidates',[]):
+        eid=line.get('cash_event_id')
+        if eid not in refs or line.get('treatment')!='existing_accrual_settlement_not_new_expense':
+            continue
+        for proof in line['evidence']:
+            ident=proof['source_id']
+            if not ident or ident in seen or type(proof['amount_cents']) is not int or proof['amount_cents']<=0:
+                raise ValueError('账单核销原件不唯一或金额无效')
+            seen.add(ident)
+            clearing.append({**base({'id':'clearing-proof:'+ident,'month':line['month']}),
+                '内容/订单':ident,'原流水关联':eid,'账单核销分':proof['amount_cents'],'付款分':0})
+    for row in waiting:
+        eid=row.get('cash_event_id') if row.get('paid_evidence') else None
+        original=-events[eid]['amount_cents'] if eid else row.get('amount_cents')
         pending.append({**base(row),'内容/订单':row['name'],'分类组':_display_category(row['category']),
-            '待核金额分':row['pending_cents'] if type(row['pending_cents']) is int else 0,
+            '原流水关联':eid or '', '待核金额分':original if type(original) is int else 0,
             '金额已知':int(type(row['pending_cents']) is int),'原流水号':row.get('transaction_no') or '',
             '处理结果':row['treatment'],'付款月份':row['month']})
     summary=[]
@@ -197,7 +233,7 @@ def build_rows(calc,result):
     for row in result['datasets'].get('category_months',[]):
         summary.append({**base(row),'分类组':_display_category(row['category']),'计算方式':row['formula'],
             **{name:int(type(row.get(source)) is int) for name,source in fields.items()}})
-    return {'calculation_01':spans,'foundation_25':pending,'calculation_10':summary}
+    return {'calculation_01':spans,'foundation_25':pending,'calculation_10':summary,'foundation_12':clearing}
 
 def expected_values(calc,result):
     mapping={'原预估分':'estimate_cents','实际费用分':'actual_cents','替换预估分':'replaced_estimate_cents',
@@ -205,7 +241,7 @@ def expected_values(calc,result):
     mapping.update({name:mapping[source] for name,source in DISPLAY_COLUMNS.items()})
     return {'calculation_10':{f'{calc.batch}:{r["id"]}':{name:r[source] for name,source in mapping.items()}
             for r in result['datasets'].get('category_months',[])},
-            'foundation_25':{f'{calc.batch}:{r["id"]}':{'待核金额':r['pending_cents']}
+            'foundation_25':{f'{calc.batch}:{r["id"]}':{'待核金额':r['pending_cents'],'复核余款分':r['pending_cents']}
             for r in result['datasets'].get('pending_clearings',[])}}
 
 def formula_register(calc):

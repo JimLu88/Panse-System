@@ -279,7 +279,7 @@ def build_extension_rows(calc, result, snapshot):
     from app.services.unified_finance_inventory import build_inventory_rows
     for key, inventory_rows in build_inventory_rows(calc, result, snapshot).items():
         rows.setdefault(key, []).extend(inventory_rows)
-    for key, values in center.build_rows(calc, result).items():
+    for key, values in center.build_rows(calc, result, snapshot).items():
         # Merge additions before the adapter's immutable write, not a second row.
         existing = {r['记录编号']:r for r in rows.get(key, [])}
         for value in values:

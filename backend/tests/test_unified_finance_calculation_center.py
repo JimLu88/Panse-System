@@ -162,3 +162,34 @@ def test_ambiguous_freight_does_not_replace_estimate(bad):
     elif bad=='future':f['transaction_time']='2027-01-01'
     elif bad=='retracted':o['remark']+='这条确认错误待核。'
     assert confirmed_service_payment(tables,o,'logistics',3000,'2026-12-04') is None
+
+
+def test_pending_sheet_subtracts_paid_share_from_real_cash_in_feishu():
+    from tests.test_unified_finance_purchase_evidence import rock_receipt
+    snap=build_snapshot(source=rock_receipt())
+    result=calculate(snap)
+    calc=calculation()
+    rows=build_rows(calc,result,snap)
+    row,=rows['foundation_25']
+    assert row['待核金额分']==132000 and row['原流水关联']=='alipay:1'
+    assert rows['foundation_12'][0]['原流水关联']==row['原流水关联']
+    expr=calc.formulas['foundation_25:复核余款分']
+    assert 'calculation_16' in expr and 'foundation_12' in expr and 'MAX(' not in expr
+    assert expected_values(calc,result)['foundation_25'][row['记录编号']]['复核余款分']==110000
+    assert calc.fields['foundation_25']['复核余款分']['field_id'] in calc.formulas['calculation_10:待核销分']
+
+
+def test_factory_proof_rows_preserve_original_amounts_and_reject_duplicates():
+    snap=build_snapshot(source=source(orders=[order()],alipay_flows=[flow()]))
+    result=calculate(snap)
+    row,=result['datasets']['pending_clearings']
+    proof={'amount_cents':4000,'source_id':'factory_settlement_payments:1'}
+    line={'cash_event_id':row['cash_event_id'],'month':row['month'],'evidence':[proof],
+          'treatment':'existing_accrual_settlement_not_new_expense'}
+    snap['normalized']['period_expense_candidates'].append(line)
+    calc=calculation()
+    entry,=build_rows(calc,result,snap)['foundation_12']
+    assert entry['账单核销分']==4000 and entry['付款分']==0 and entry['原流水关联']==row['cash_event_id']
+    line['evidence'].append(proof)
+    with pytest.raises(ValueError,match='账单核销原件'):
+        build_rows(calc,result,snap)
