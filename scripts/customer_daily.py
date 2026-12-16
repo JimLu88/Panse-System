@@ -1,10 +1,10 @@
-"""Local daily job. Beijing yesterday only. No order changes, reception or Feishu."""
+"""Local daily job. Latest closed Beijing shift. No order changes, reception or Feishu."""
 
 import json
 import re
 import sys
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from hashlib import md5, sha256
 from pathlib import Path
 
@@ -186,7 +186,7 @@ def main():
     import msvcrt
 
     STATE.mkdir(parents=True, exist_ok=True)
-    day = str(datetime.now(SH).date() - timedelta(days=1))
+    day = str(packet.last_shift_day())
     with (STATE / "runner.lock").open("a+b") as lock:
         lock.seek(0)
         try:
@@ -209,7 +209,7 @@ def main():
             record["提示"] = {
                 "verification_required": "请在历史查询页手动验证，保留页面即可。",
                 "needs_review": "有事项需要核实，请按 unverified 中的名单序号核对原单。",
-                "complete": "昨天的聊天档案和日报已核对。",
+                "complete": "当班聊天档案和日报已核对。",
                 "failed": "本次未完成，请核对失败阶段。不要将缺报当作零待办。",
                 "waiting_for_key": "聊天已归档，请到系统设置的客服待办填写 DeepSeek 密钥。",
                 "waiting_erp": "已交付文件，等待 ERP 接收。",

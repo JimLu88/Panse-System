@@ -16,8 +16,8 @@ NO = "1234567890123456789"
 PEER = "a" * 64
 
 
-def noon():
-    return datetime.combine(s.today(), time(12), tzinfo=s.CN)
+def morning():
+    return datetime.combine(s.today(), time(10), tzinfo=s.CN)
 
 
 def add(db, *, correct=True, action="quote", number=None, progress="pending", day=None):
@@ -65,28 +65,31 @@ def calls(db_session, monkeypatch):
 
 def test_missing_late_report_done_and_dedup(db_session, calls):
     db = db_session
-    result = r.remind(db, now=noon())
+    assert r.remind(db, now=morning()-timedelta(seconds=1))["state"] == "quiet"
+    assert not calls["post"]
+    result = r.remind(db, now=morning())
     assert not result["report_ready"] and result["state"] == "verified"
     post, = calls["post"]
     assert post["receive_id"] == "oc_factory" and post["uuid"]
     assert "未收到" in post["content"] and "暂无待处理" not in post["content"]
-    assert r.remind(db, now=noon())["state"] == "unchanged"
+    assert r.remind(db, now=morning())["state"] == "unchanged"
     add(db)
-    assert r.remind(db, now=noon())["state"] == "updated"
+    assert r.remind(db, now=morning())["state"] == "updated"
     assert "补报价" in calls["patch"][0]["content"] and "已逾期" in calls["patch"][0]["content"]
     row = next(s.visible_rows(db))[0]
     s.record(row, "done", "test")
     db.commit()
-    assert r.remind(db, now=noon())["open"] == 0
+    assert r.remind(db, now=morning())["open"] == 0
     assert "暂无待处理" in calls["patch"][1]["content"]
+    assert r.remind(db, now=morning().replace(hour=12))["state"] == "unchanged"
     assert len(calls["post"]) == 1 and len(calls["patch"]) == 2
-    assert r.remind(db, now=noon() + timedelta(days=1))["state"] == "verified"
+    assert r.remind(db, now=morning() + timedelta(days=1))["state"] == "verified"
     assert len(calls["post"]) == 2 and calls["post"][1]["uuid"] != post["uuid"]
 
 
-@pytest.mark.parametrize("hour", [0, 11, 21, 23])
+@pytest.mark.parametrize("hour", [0, 9, 21, 23])
 def test_quiet(db_session, calls, hour):
-    assert r.remind(db_session,now=noon().replace(hour=hour))["state"] == "quiet"
+    assert r.remind(db_session,now=morning().replace(hour=hour))["state"] == "quiet"
     assert not calls["post"] and not calls["gets"]
 
 
@@ -100,17 +103,17 @@ def test_no_wrong_group(db_session,calls,monkeypatch,case):
         settings_service.set_value(db_session,"feishu_alert_chat_id","oc_factory")
     else:
         settings_service.set_value(db_session,"feishu_push_chat_id","")
-    r.remind(db_session, now=noon())
+    r.remind(db_session, now=morning())
     assert not calls["post"]
 
 
 @pytest.mark.parametrize("case", ["fail","no_id","deleted"])
 def test_unverified_never_resend(db_session,calls,case):
     calls[case] = True
-    assert r.remind(db_session, now=noon())["_run_status"] == "fail"
+    assert r.remind(db_session, now=morning())["_run_status"] == "fail"
     db_session.close()
     calls[case] = False
-    outcome = r.remind(db_session, now=noon())
+    outcome = r.remind(db_session, now=morning())
     if case == "deleted":
         assert outcome["state"] == "verified"
     else:
@@ -152,7 +155,7 @@ def test_custom_order_digest(db_session,calls,monkeypatch,case):
         db.add(ImportedFile(kind="order_sheet_void",stored_path="void",row_summary=meta))
     add(db, action="spec", number=NO)
     valid = case in ("valid","partial")
-    assert r.remind(db,now=noon())["linked"] == int(valid)
+    assert r.remind(db,now=morning())["linked"] == int(valid)
     content = calls["post"][0]["content"]
     assert ("畔色787单" in content) == valid
     assert ("未匹配有效制单图" in content) != valid
@@ -171,17 +174,17 @@ def test_reminder_scheduler_in_shanghai(monkeypatch):
     cfg = scheduler._REGISTRY["customer_followup_reminder"]
     assert cfg["fn"] is r.remind and cfg["enabled"]
     trigger = CronTrigger(**cfg["cron"])
-    assert trigger.get_next_fire_time(None, noon().replace(hour=1)) == noon()
-    assert trigger.get_next_fire_time(None, noon().replace(hour=21)) == noon() + timedelta(days=1)
+    assert trigger.get_next_fire_time(None, morning().replace(hour=1)) == morning()
+    assert trigger.get_next_fire_time(None, morning().replace(hour=21)) == morning() + timedelta(days=1)
 
 
 def test_alert_previous_day_manual_close_and_note(db_session,calls):
     add(db_session,day=s.today()-timedelta(days=2))
-    assert r.remind(db_session,now=noon())["open"] == 1
+    assert r.remind(db_session,now=morning())["open"] == 1
     assert '补报价' in calls['post'][0]['content'] and '未收到' in calls['post'][0]['content']
     row = next(s.visible_rows(db_session))[0]
     s.record(row,'dismissed','operator')
     db_session.commit()
-    assert r.remind(db_session,now=noon())['open'] == 0
+    assert r.remind(db_session,now=morning())['open'] == 0
     assert len(calls['post'])==1
     assert '补报价' not in calls['patch'][0]['content']

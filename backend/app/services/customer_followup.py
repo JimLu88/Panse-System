@@ -32,6 +32,12 @@ GUESS = re.compile(
 )
 
 
+def last_shift_day(now=None):
+    """Lock the latest finished shift at 23:30 Shanghai time, even for a midnight catch-up."""
+    local = now.astimezone(CN) if now is not None else datetime.now(CN)
+    return (local - timedelta(hours=23, minutes=30)).date()
+
+
 def today():
     return datetime.now(CN).date()
 
@@ -85,7 +91,7 @@ class Packet(Strict):
     def check(self):
         if (self.inspected != self.conversations or self.images + self.hidden > self.messages
                 or len({e.peer for e in self.events}) > self.inspected
-                or (self.events and not self.messages) or self.day >= today()):
+                or (self.events and not self.messages) or self.day > last_shift_day()):
             raise ValueError("incomplete_or_invalid_inventory")
         return self
 
@@ -217,8 +223,12 @@ def scan_inbox(db):
         if not db.scalar(text("SELECT pg_try_advisory_xact_lock(431991266, 165)")):
             return {"busy": True}
     errors, imported = [], 0
-    for offset in range(7, 0, -1):
-        day = today() - timedelta(days=offset)
+    now = datetime.now(CN)
+    through = last_shift_day(now)
+    for offset in range(7, -1, -1):
+        day = now.date() - timedelta(days=offset)
+        if day > through:
+            continue
         for file in sorted(folder.glob(f"{day}-*.json"))[:30]:
             try:
                 if file.is_symlink() or not file.is_file() or file.stat().st_size > 1000000:
@@ -243,7 +253,7 @@ def scan_inbox(db):
 
 
 def visible_rows(db, *, open_only=False, start=None, end=None):
-    clause = Followup.day < today()
+    clause = Followup.day <= last_shift_day()
     if open_only:
         clause = clause & (Followup.state == "open")
     if start and end:
@@ -327,7 +337,9 @@ def sheet_links(db, entries):
 
 
 def board(db, *, include_sheets=False, start=None, end=None):
-    query = select(FollowupDay).where(FollowupDay.day < today()).order_by(FollowupDay.day.desc())
+    now = datetime.now(CN)
+    through = last_shift_day(now)
+    query = select(FollowupDay).where(FollowupDay.day <= through).order_by(FollowupDay.day.desc())
     if start and end:
         query = query.where(FollowupDay.day.between(start, end))
     reports = db.scalars(query).all()
@@ -348,5 +360,5 @@ def board(db, *, include_sheets=False, start=None, end=None):
                           group=f["group"], summary=f["summary"], outcome=f.get("outcome"), due=f["due"],
                           order_no=order.order_no if order else None, order_status=order.status if order else None,
                           last_update=row.actions[-1]))
-    return {"today": today(), "yesterday": today()-timedelta(days=1),
+    return {"today": now.date(), "yesterday": now.date()-timedelta(days=1), "through": through,
             "reports": [dict(day=r.day, model=r.model, **r.coverage) for r in reports], "tasks": tasks}

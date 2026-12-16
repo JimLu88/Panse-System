@@ -2432,7 +2432,7 @@ def _register_default_jobs() -> None:
     from app.services.customer_followup import scan_inbox
     from app.services.customer_followup_reminder import remind
     register_job('customer_followup_reminder', '客服待办 · 制单图群每日汇总', remind,
-                 cron={'hour': '12-20', 'minute': '*/10', 'timezone': 'Asia/Shanghai'})
+                 cron={'hour': '10-20', 'minute': '*/10', 'timezone': 'Asia/Shanghai'})
     register_job('customer_followup_daily', '客服待办 · 接收脱敏日报', scan_inbox, interval_minutes=10)
     from app.services.unified_finance_triggers import daily_job as finance_shadow_job
     from app.services.unified_finance_runtime import poll_feishu_notes_job

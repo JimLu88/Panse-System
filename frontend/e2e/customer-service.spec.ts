@@ -58,7 +58,7 @@ for (const perms of [[todo,history], [todo], [history]]) {
     if (perms.includes(todo)) {
       await page.getByRole('tab',{name:/客服待办/}).click();
       await expect(page).toHaveURL(/customer-followup$/);
-      await expect(page.getByText('每日 12:00 · 制单图群提醒')).toBeVisible();
+      await expect(page.getByText('23:30 整理 · 次日 10:00 制单图群提醒')).toBeVisible();
       await expect(page.getByText('完整昵称0')).toBeVisible();
       await expect(page.getByText(/787 单/)).toBeVisible();
       await expect(page.getByText(/后续记录|网页版后续对话/)).toHaveCount(0);

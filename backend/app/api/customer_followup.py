@@ -25,8 +25,8 @@ def dashboard(db: Session = Depends(get_db), user=Depends(get_current_user),
               start: date | None = None, end: date | None = None):
     if start or end:
         start, end = start or end, end or start
-        if start > end or end >= service.today():
-            raise HTTPException(422, "请选择截至昨天的有效日期范围")
+        if start > end or end > service.last_shift_day():
+            raise HTTPException(422, "请选择已结束的客服班次，今天的记录从 23:30 起可查")
     return service.board(db, start=start, end=end, include_sheets=is_user_allowed(user.role, user.page_perms, "/api/orders"))
 
 

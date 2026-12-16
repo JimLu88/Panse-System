@@ -16,7 +16,7 @@ type Item = {
 };
 type Report = { employee: string; day: string; messages: number; conversations: number;
   hidden: number; images: number; model: string };
-type Board = { today: string; yesterday: string; tasks: Item[]; reports: Report[] };
+type Board = { today: string; yesterday: string; through?: string; tasks: Item[]; reports: Report[] };
 const path = '/api/customer-followup';
 const key = ['customer-followup'];
 const { Text } = Typography;
@@ -63,11 +63,12 @@ export default function CustomerFollowupPage() {
   if (q.isError) return <Alert type="error" message="读取客服待办失败" action={<Button onClick={() => q.refetch()}>重试</Button>} />;
   if (!data) return <Card loading />;
   const latest = data.reports[0];
-  const limit = dayjs(data.today);
+  const through = data.through ?? data.yesterday;
+  const limit = dayjs(through).add(1, 'day');
   const days = period ? dayjs(end).diff(dayjs(start),'day') + 1 : 0;
   const reported = new Set(data.reports.map(r => r.day)).size;
-  const staff = dayjs(data.yesterday).day() === 6 ? 'tb697331180593' : '鹭鸶';
-  const missing = period ? days - reported : Number(!data.reports.some(r => r.day === data.yesterday && r.employee === staff));
+  const staff = dayjs(through).day() === 6 ? 'tb697331180593' : '鹭鸶';
+  const missing = period ? days - reported : Number(!data.reports.some(r => r.day === through && r.employee === staff));
   const noReport = !!missing && !latest;
   const scoped = data.tasks.filter(x => (!group || x.group === group)
     && [x.nickname||'', x.employee, x.action, x.summary, x.order_no || ''].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
@@ -77,13 +78,13 @@ export default function CustomerFollowupPage() {
   const options = (values: string[]) => Array.from(new Set(values)).map(value => ({ label: value, value }));
   return <Space direction="vertical" size={14} style={{ width: '100%', maxWidth: 1180 }}>
     <Space wrap>
-      <Tag color="cyan">每日 12:00 · 制单图群提醒</Tag>
+      <Tag color="cyan">23:30 整理 · 次日 10:00 制单图群提醒</Tag>
       <a href="https://myseller.taobao.com/home.htm/app-customer-service/toolpage/Message" target="_blank" rel="noreferrer">千牛历史查询</a>
       <Button loading={q.isFetching} onClick={() => q.refetch()}>刷新</Button>
     </Space>
     {missing > 0 && <Alert type="warning" showIcon message={period
       ? (days === 1 ? start + ' 尚未生成日报' : '已生成 ' + reported + ' 天日报，另有 ' + missing + ' 天尚未生成')
-      : data.yesterday + ' ' + staff + ' 的日报尚未收到'} />}
+      : through + ' ' + staff + ' 的日报尚未收到'} />}
     {latest && <Text type="secondary">{days > 1 ? '已整理 ' + reported + ' 天' :
       latest.day + '　' + latest.employee + '　' + latest.conversations + ' 个会话 · ' + latest.messages + ' 条消息'}</Text>}
     <Space wrap>

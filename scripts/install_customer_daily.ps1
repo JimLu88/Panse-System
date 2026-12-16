@@ -7,12 +7,13 @@ $entry = (Resolve-Path -LiteralPath (Join-Path $Runtime 'scripts/customer_daily.
 $python = (Get-Command pythonw.exe -CommandType Application).Source
 $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $name = "Panse-Customer-History-Daily"
+$description = 'Panse ERP customer history only, 23:30 Shanghai shift close'
 $current = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-if ($current -and ($current.State -eq 'Running' -or $current.Description -ne 'Panse ERP customer history only, yesterday in Shanghai')) {
+if ($current -and ($current.State -eq 'Running' -or $current.Description -notin @($description, 'Panse ERP customer history only, yesterday in Shanghai'))) {
     throw "Task occupied"
 }
 $action = New-ScheduledTaskAction -Execute $python -Argument ('-B -X utf8 "' + $entry + '"') -WorkingDirectory $Runtime
-$trigger = New-ScheduledTaskTrigger -Daily -At '11:30'
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 5) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$trigger = New-ScheduledTaskTrigger -Daily -At '23:30'
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 5) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Panse ERP customer history only, yesterday in Shanghai' -Force | Select-Object TaskName, State
+Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description $description -Force | Select-Object TaskName, State

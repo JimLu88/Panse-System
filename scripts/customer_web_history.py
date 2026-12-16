@@ -4,9 +4,10 @@ import re
 import sys
 import time
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
+from customer_followup_packet import last_shift_day
 from customer_archive import MAIN, SH, shift
 from playwright.sync_api import sync_playwright
 
@@ -95,7 +96,7 @@ def identity(pg, url=URL):
 
 def query(pg, day):
     staff = shift(day)
-    need(date.fromisoformat(day) < datetime.now(SH).date(), "closed_days_only")
+    need(date.fromisoformat(day) <= last_shift_day(), "closed_days_only")
     need(pg.url == "about:blank", "one_query_per_page")
     pg.goto(URL, wait_until="domcontentloaded", timeout=45000)
     f = pg.frame_locator(FRAME)

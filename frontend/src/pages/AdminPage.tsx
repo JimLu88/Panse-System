@@ -703,7 +703,7 @@ function CustomerDeepSeekSettings() {
     <Card title="客服待办 · DeepSeek" extra={data && <Tag color={data.configured ? 'green' : 'default'}>
       {data.configured ? '已保存 · 尾号 ' + data.tail : '未配置'}</Tag>}>
       <Space direction="vertical" style={{ width: '100%', maxWidth: 640 }} size="middle">
-        <Typography.Text>每天整理昨天的聊天。保存后，系统会把去除常见个人信息的聊天文字发给 DeepSeek 分析，按量计费。</Typography.Text>
+        <Typography.Text>每天 23:30 整理当班聊天，次日 10:00 提醒制单图群。保存后，系统会把去除常见个人信息的聊天文字发给 DeepSeek 分析，按量计费。</Typography.Text>
         <Typography.Text type="secondary">仅供客服待办使用。未配置时保留聊天归档，暂停生成待办。</Typography.Text>
         {isError && <Alert type="error" message="未能读取客服配置，请刷新" />}
         <Input.Password prefix={<KeyOutlined />} aria-label="客服 DeepSeek API 密钥" autoComplete="new-password"

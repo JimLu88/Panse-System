@@ -1,4 +1,4 @@
-"""One noon card per Shanghai day, independently of Windows collection and AI availability."""
+"""One morning card per Shanghai day, independently of Windows collection and AI availability."""
 from collections import Counter
 from datetime import datetime, timedelta
 import hashlib
@@ -32,7 +32,7 @@ def digest(db, day):
         FollowupDay.day == yesterday, FollowupDay.employee == employee))
     ready = bool(report and report.coverage.get("inspected") == report.coverage.get("conversations")
                  and report.coverage.get("inspected") is not None)
-    entries = list(followup.visible_rows(db, open_only=True))
+    entries = [entry for entry in followup.visible_rows(db, open_only=True) if entry[0].day <= yesterday]
     sheets = followup.sheet_links(db, entries)
     counts, numbers = Counter(), {}
     overdue = due = new = unmatched = 0
@@ -99,7 +99,7 @@ def _save(db, row, value):
 def remind(db, *, now=None):
     """Dedicated scheduler transaction. Never re-create a card after an uncertain POST."""
     now = (now or datetime.now(followup.CN)).astimezone(followup.CN)
-    if os.environ.get("PANSE_DISABLE_NOTIFY") or not 12 <= now.hour < 21:
+    if os.environ.get("PANSE_DISABLE_NOTIFY") or not 10 <= now.hour < 21:
         return {"state": "quiet"}
     day = now.date()
     chat = settings_service.get(db, "feishu_push_chat_id", env_fallback=False)

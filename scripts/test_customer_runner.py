@@ -104,6 +104,39 @@ class Actions(unittest.TestCase):
             ],
         }
 
+    def test_evening_shift_query_archive_and_packet(self):
+        day = "2026-12-12"
+        history = self.history
+        history.update(day=day, staff=web.shift(day))
+        history["archive"][0][0]["date"] = day
+        self.assertEqual(history["staff"], "tb697331180593")
+        outcome = dict(day=day, staff=history["staff"], shop="畔色木作", reviewed=1, events=[])
+        pg = MagicMock(url="already-open")
+        now = datetime(2026, 12, 12, 23, 29, 59, tzinfo=web.SH)
+        with patch.object(job.packet, "datetime") as clock:
+            clock.now.return_value = now
+            with self.assertRaisesRegex(ValueError, "closed_days_only"):
+                web.query(pg, day)
+            with self.assertRaisesRegex(ValueError, "shift or roster"):
+                job.archive.daily(MagicMock(), history, history)
+            with self.assertRaisesRegex(ValueError, "only closed days"):
+                job.packet.encode(history, outcome, history)
+            for offset in (1, 1801, 36001):
+                clock.now.return_value = now + timedelta(seconds=offset)
+                self.assertEqual(str(job.packet.last_shift_day()), day)
+                with self.assertRaisesRegex(ValueError, "one_query_per_page"):
+                    web.query(pg, day)
+                with self.assertRaisesRegex(ValueError, "closed_days_only"):
+                    web.query(pg, "2026-12-13")
+                a = MagicMock()
+                job.archive.daily(a, history, history)
+                a.add.assert_called_once()
+                self.assertEqual(job.packet.encode(history, outcome, history)["day"], day)
+            pg.goto.assert_not_called()
+        sunday = now + timedelta(days=1, seconds=1)
+        self.assertEqual(web.shift(str(job.packet.last_shift_day(sunday))), "鹭鸶")
+        self.assertEqual(ai.due(day, "明早给图"), "2026-12-13")
+
     def test_notification(self):
         e = {"line": 1, "action": "notify", "old": 0}
         errors = []
@@ -252,10 +285,6 @@ class Confirmation(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "reset_requires_review"):
                 web.query(pg, "2026-12-14")
             submit.assert_called_once()
-
-    def test_no_query_for_today(self):
-        with self.assertRaisesRegex(ValueError, "closed_days_only"):
-            web.query(MagicMock(), str(datetime.now(web.SH).date()))
 
     def test_no_current_result_no_archive(self):
         with (

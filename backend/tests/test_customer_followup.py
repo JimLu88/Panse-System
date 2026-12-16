@@ -134,7 +134,8 @@ def test_exclude_private(field):
         packet(event(**field))
 
 
-def test_incomplete():
+def test_incomplete(monkeypatch):
+    monkeypatch.setattr(s, "last_shift_day", lambda now=None: s.today()-timedelta(days=1))
     with pytest.raises(ValidationError):
         s.Packet.model_validate(dict(packet(event()).model_dump(),inspected=0))
     with pytest.raises(ValidationError):
@@ -261,7 +262,8 @@ def test_verified_image_and_name(db_session,monkeypatch):
     assert not s.board(db,include_sheets=True)["tasks"][0]["sheets"]
 
 
-def test_closed_chat_days_range_and_missing_report(db_session):
+def test_closed_chat_days_range_and_missing_report(db_session, monkeypatch):
+    monkeypatch.setattr(s, "last_shift_day", lambda now=None: s.today()-timedelta(days=1))
     from app.api.customer_followup import dashboard
     actor = SimpleNamespace(role="admin", page_perms=[])
     old = s.today()-timedelta(days=60)
@@ -332,3 +334,40 @@ def test_full_day_required_even_for_unselected_chat():
         encode(roster,outcomes,history)
     ev.update(scenario="notice_missing")
     assert encode(roster,outcomes,history)["events"][0]["progress"]=="pending"
+
+
+def test_evening_inbox_and_midnight_retry(tmp_path, monkeypatch, db_session):
+    from datetime import datetime
+    from app.api.customer_followup import dashboard
+
+    now = datetime(2026, 12, 19, 23, 29, 59, tzinfo=s.CN)
+
+    class Clock:
+        @staticmethod
+        def now(zone):
+            return now.astimezone(zone)
+
+    monkeypatch.setattr(s, "datetime", Clock)
+    monkeypatch.setenv("AGENT_OUTPUT_DIR", str(tmp_path))
+    day = now.date()
+    folder = tmp_path/"customer-followup"
+    folder.mkdir()
+    p = packet(event()).model_copy(update={"day": day, "employee": "tb697331180593"})
+    (folder/f"{day}-{p.employee}.json").write_text(p.model_dump_json(), encoding="utf8")
+    actor = SimpleNamespace(role="admin", page_perms=[])
+    assert s.scan_inbox(db_session)["imported"] == 0
+    with pytest.raises(HTTPException):
+        dashboard(db_session, actor, start=day)
+    with pytest.raises(ValidationError):
+        packet(event(), days=0)
+    now += timedelta(seconds=1)
+    with pytest.raises(ValidationError):
+        packet(event(), days=-1)
+    assert s.scan_inbox(db_session) == {"imported": 1, "invalid_days": []}
+    view = dashboard(db_session, actor, start=day)
+    assert view["through"] == day and view["tasks"][0]["employee"] == p.employee
+    assert len(view["reports"]) == 1
+    now += timedelta(minutes=30)
+    assert s.today() != day and s.last_shift_day() == day
+    assert s.scan_inbox(db_session)["imported"] == 0
+    assert len(s.board(db_session)["tasks"]) == 1

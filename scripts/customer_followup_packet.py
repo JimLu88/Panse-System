@@ -16,6 +16,15 @@ INBOX = Path(r"\\192.168.31.21\docker\panse\agent_output\customer-followup")
 FIELDS = {"scenario", "row", "topic", "at", "action", "evidence", "summary", "order_no", "due", "progress", "source_line", "reviewed_through"}
 
 
+CN = timezone(timedelta(hours=8))
+
+
+def last_shift_day(now=None):
+    """Lock the latest finished shift at 23:30 Shanghai time, even for a midnight catch-up."""
+    local = now.astimezone(CN) if now is not None else datetime.now(CN)
+    return (local - timedelta(hours=23, minutes=30)).date()
+
+
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
@@ -38,9 +47,9 @@ def pending_index(roster):
 
 
 def encode(roster, outcomes, history):
-    now = datetime.now(timezone(timedelta(hours=8))).date()
+    now = datetime.now(CN)
     day = date.fromisoformat(roster["day"])
-    require(1 <= (now-day).days <= 7, "only closed days in the last week")
+    require(day <= last_shift_day(now) and (now.date()-day).days <= 7, "only closed days in the last week")
     employee = roster["staff"]
     require(re.fullmatch(r"[\w-]{1,32}", employee), "invalid employee")
     require(employee == ("tb697331180593" if day.weekday() == 5 else "鹭鸶"), "wrong service shift")

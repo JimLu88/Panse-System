@@ -123,9 +123,10 @@ def read(path):
 
 
 def daily(a, packet, inventory):
+    from customer_followup_packet import last_shift_day
     day,staff=packet['day'],packet['staff']
     rows=packet['rows']
-    if (shift(day)!=staff or date.fromisoformat(day)>=datetime.now(SH).date() or
+    if (shift(day)!=staff or date.fromisoformat(day)>last_shift_day() or
         any(inventory[k]!=packet[k] for k in ['day','staff','rows']) or
         len(rows)!=len(packet['archive']) or len({x['name'].strip() for x in rows})!=len(rows)
         or (not rows and not packet.get('confirmed_empty'))):
