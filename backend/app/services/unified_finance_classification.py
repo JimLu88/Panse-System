@@ -354,6 +354,31 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
         parts = []
         shown = '内部划账' if paired else rule['category']
+        # Mirror the existing clearing row only when it represents this entire
+        # outflow. Never treat its category as evidence that it was settled.
+        if (pending == amount and not paired and not excess and len(candidates[identity]) == 1
+                and event.get('kind') == 'unclassified' and not rule.get('unsupported')
+                and not event.get('manual_salary_reference') and len(problems) == 1):
+            candidate = candidates[identity][0]
+            source = candidate.get('source_id')
+            if (candidate.get('deduplication_confirmed') is False
+                    and candidate.get('treatment') == 'existing_cost_reserve_pending_allocation'
+                    and type(candidate.get('amount_cents')) is int and candidate['amount_cents'] == amount
+                    and isinstance(source, str) and source and (source == event.get('source_id')
+                        or (source == candidate.get('id') and source.startswith('daily_operations:')))
+                    and isinstance(candidate.get('category'), str) and candidate['category'].strip()):
+                from app.services.unified_finance_calculation_center import category
+                target = category(candidate['category'])
+                if target != shown:
+                    parts.append(f"原标签{shown}，按待核销明细显示{target}，仍待核销")
+                    shown = target
+                    if event.get('source_category') == 'customer_payment':
+                        problems[-1] = '支出用途按待核销明细展示，尚缺费用或核销对应'
+        if event.get('manual_salary_reference') and shown == '客户付款':
+            shown = '工资流水待核'
+        elif pending and shown == '客户付款':
+            shown = '支出性质待核'
+            parts.append('原标签客户付款，实际为支出，核对原交易')
         if not paired and shown == '待核杂费' and any(term in str(event.get('name')) for term in words['清算·推广充值']) and '充值' in str(event.get('name')):
             shown = '营销推广'
             parts.append('充值本金，核对预算余额及实际消耗，不能重复计费')

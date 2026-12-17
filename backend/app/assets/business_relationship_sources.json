@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-16T16:34:31.726687+00:00",
+  "reviewed_at": "2026-12-17T03:35:55.550591+00:00",
   "sources": {
     "backend/app/api/admin.py": "40d3018ce3c274ba1fa2c7da661346d703778f16f93a1c7a7f3df13319d7b576",
     "backend/app/api/campaigns.py": "3c5500e5815ccb56ad2bcb99cacc99df800b8e7942cc02103b68c73c4fd7633c",
@@ -186,7 +186,7 @@
     "backend/app/services/unified_finance_catalog.py": "9c4e8745b4e5e412f6eb9e15cc52aaf63c16b99a18a6ac220d449efd05a76a51",
     "backend/app/services/unified_finance_catalog_data.json": "dbfaf7f92c77ce26142669b656d5c5847c725745b6689597cd6e44b50794f2bf",
     "backend/app/services/unified_finance_checkpoint.py": "54b92744597b919831e47e06835c865f3a0b537916c0662a66bdb915550fe8b9",
-    "backend/app/services/unified_finance_classification.py": "cca1482206901a508bca07ee0daecd7d0b48f2a5cf321cc214b752fe804c38fc",
+    "backend/app/services/unified_finance_classification.py": "b50e490b2e82e21a960e74b939d563a4034d8b303476cdba3fbb112f15e72901",
     "backend/app/services/unified_finance_cost_policy.py": "5094d0ff0d3ff03bce8fbe5998a30e59bd0255d3734a4fdc657650b4edbcd3f7",
     "backend/app/services/unified_finance_cost_tables.py": "74914d6ff7d75060a24451acd8e1e96f5e75bdc9bcd07fba6703f98042f4a130",
     "backend/app/services/unified_finance_custom_estimate.py": "20d0576b17b5e6b3852f0041612aba1a6e6b892d43e80990fd8888ad1c580cad",
