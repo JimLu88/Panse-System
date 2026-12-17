@@ -95,6 +95,7 @@ class _Calculation:
     def __init__(self, snapshot: dict):
         self.snapshot = snapshot
         self.errors: list[dict] = []
+        self._issue_occurrences: dict[str, int] = defaultdict(int)
         self.checks: list[dict] = []
         self.formula_rows: list[dict] = []
         self.incomplete = False
@@ -111,7 +112,12 @@ class _Calculation:
               action="核对原始凭证和精确归属后重新试算", blocking=True, **details):
         row = dict(code=code, source_id=identity, message=message, action=action,
                    blocking=blocking, **details)
-        row["id"] = f"{code}:{identity}:{len(self.errors)}"
+        # The position in the whole error list changes on unrelated imports.
+        # Keep prior positional IDs in history. The new namespace prevents
+        # attaching a historical note to a different occurrence by accident.
+        key = f"{code}:{identity}:case"
+        row["id"] = f"{key}:{self._issue_occurrences[key]}"
+        self._issue_occurrences[key] += 1
         self.errors.append(row)
         self.incomplete |= incomplete
 

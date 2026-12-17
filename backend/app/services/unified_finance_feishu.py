@@ -361,7 +361,24 @@ class ShadowFeishu:
                  else table.get('name') not in remote_names))
         projected_tables=len(existing)+len(missing)+unconfirmed
         if projected_tables>80:
-            raise ValueError('shadow_base_capacity_budget_exceeded')
+            # Permit bounded continuation of the existing source exceptions
+            # directory only. Never move identities or reuse another table.
+            logical='route_exceptions'
+            parts=self.state.get('table_partitions',{}).get(logical,[])
+            def owned_part(k):
+                t=self.state['tables'].get(k,{})
+                return t.get('app_token')==app and t.get('table_id') in remote_ids
+            chain=(base_key=='source' and isinstance(parts,list) and len(parts)>1
+                   and parts==[logical]+[f'{logical}__part_{i:03d}' for i in range(2,len(parts)+1)]
+                   and all(owned_part(k) for k in parts))
+            if not chain or projected_tables>84:
+                raise ValueError('shadow_base_capacity_budget_exceeded')
+            if missing:
+                next_key=f'{logical}__part_{len(parts)+1:03d}'
+                parent=self.state['tables'][logical]
+                if (unconfirmed or len(missing)!=1 or missing[0]['key']!=next_key
+                        or missing[0]['name']!=f"{parent['name']} · 分表 {len(parts)+1}"):
+                    raise ValueError('shadow_base_capacity_budget_exceeded')
         if missing:
             # The platform limit includes dashboards and foreign tables. Read
             # it only for new tables; a failed/incomplete GET is never zero.

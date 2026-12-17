@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-17T03:35:55.550591+00:00",
+  "reviewed_at": "2026-12-17T13:37:17.875710+00:00",
   "sources": {
     "backend/app/api/admin.py": "40d3018ce3c274ba1fa2c7da661346d703778f16f93a1c7a7f3df13319d7b576",
     "backend/app/api/campaigns.py": "3c5500e5815ccb56ad2bcb99cacc99df800b8e7942cc02103b68c73c4fd7633c",
@@ -192,8 +192,8 @@
     "backend/app/services/unified_finance_custom_estimate.py": "20d0576b17b5e6b3852f0041612aba1a6e6b892d43e80990fd8888ad1c580cad",
     "backend/app/services/unified_finance_database.py": "43cdefbc738cbabf0f38208ec3b538b58263c34f751a23791084041c2e78baf8",
     "backend/app/services/unified_finance_directory.py": "63a1859d6d867fd72d70b24e551e9766ad546169e349663d248b661bc3ea507f",
-    "backend/app/services/unified_finance_engine.py": "c3e42b6c7cc0236a6e4b01266761d4d4334dbaa2c4c14afee71da6c522941b38",
-    "backend/app/services/unified_finance_feishu.py": "b5aa8bf395b56ff4e78814ad19ddda7d519a89df6415462b6064993986b46e80",
+    "backend/app/services/unified_finance_engine.py": "cad70c729c7c83101253dbdea6ed99d2b91920d50e3e8de9feabd10f96cad107",
+    "backend/app/services/unified_finance_feishu.py": "4d62c75b573b230cbb89f50de485bed5812a2c583c258beb3fa765b0afa33701",
     "backend/app/services/unified_finance_formula_extensions.py": "b65e7af44c533c93f7c94bea841aa5771e4124b6a8f491331e2055552416e0eb",
     "backend/app/services/unified_finance_formula_topology.py": "10ba4550e20e5a18f89b7dcf8582744f698bf2853db6bed43b1a4cc8ae52db51",
     "backend/app/services/unified_finance_formulas.py": "84d3126328dd97b051ebff2bb25688ef54c1c9aefe78a4f5bc08efae3cef6caf",
