@@ -1,6 +1,8 @@
 import base64
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -76,6 +78,61 @@ def save_verified_session(pg, day, phase):
         pg.customer_status("session_checkpoint", phase=phase, session_saved=saved)
 
 
+def minimized_page(browser, control):
+    need(len(browser.contexts) == 1 and not browser.contexts[0].pages, "unexpected_tab")
+    target = control.send("Target.createTarget", {
+        "url": "about:blank", "newWindow": True, "background": True,
+        "windowState": "minimized", "width": 1440, "height": 950,
+    })
+    need(control.send("Browser.getWindowForTarget", target)["bounds"]["windowState"]
+         == "minimized", "window_not_minimized")
+    context = browser.contexts[0]
+    pg = context.pages[0] if context.pages else context.wait_for_event("page", timeout=35000)
+    need(len(context.pages) == 1 and pg.url == "about:blank" and
+         pg.evaluate("document.visibilityState") == "hidden", "unexpected_tab")
+    pg.customer_minimized = True
+    pg.set_viewport_size({"width": 1440, "height": 1000})
+    return pg
+
+
+@contextmanager
+def background_edge(p, profile):
+    # Start without any window. Only create a minimized target in our own profile.
+    # Edge can ignore --start-minimized when it creates its default first window.
+    exe = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
+    port = profile / "DevToolsActivePort"
+    before = port.stat().st_mtime_ns if port.exists() else None
+    proc = subprocess.Popen([
+        str(exe), f"--user-data-dir={profile}", "--remote-debugging-port=0",
+        "--remote-debugging-address=127.0.0.1", "--no-first-run",
+        "--no-default-browser-check", "--no-startup-window",
+        "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until = time.monotonic() + 40
+    while True:
+        # Windows may relaunch Edge through its compatibility layer. Accept
+        # only a fresh debugger endpoint written inside this dedicated profile.
+        need(time.monotonic() < until, "edge_unavailable")
+        if port.exists() and port.stat().st_mtime_ns != before:
+            parts = port.read_text().splitlines()
+            if (len(parts) == 2 and parts[0].isdigit() and
+                    re.fullmatch(r"/devtools/browser/[0-9a-f-]{36}", parts[1])):
+                break
+        time.sleep(.15)
+    b = p.chromium.connect_over_cdp(
+        f"ws://127.0.0.1:{int(parts[0])}{parts[1]}", no_defaults=True, timeout=15000)
+    control = b.new_browser_cdp_session()
+    try:
+        yield minimized_page(b, control)
+    finally:
+        try:
+            control.send("Browser.close")
+        finally:
+            b.close()
+            proc.wait(timeout=15)
+
+
 @contextmanager
 def browser(*, interactive=False):
     sys.path.insert(0, str(AGENT))
@@ -84,10 +141,17 @@ def browser(*, interactive=False):
     with sync_playwright() as p:
         # Keep this signed-in browser isolated from both chat reception and order exports.
         profile = Path("D:/AI/畔色ERP系统/客服待办/历史查询专用Edge")
+        if not interactive:
+            with background_edge(p, profile) as pg:
+                pg.customer_session = restore(pg.context, store)
+                pg.set_default_timeout(15000)
+                pg.customer_background = True
+                yield pg
+            return
         context = p.chromium.launch_persistent_context(
             str(profile),
             channel="msedge",
-            headless=not interactive,
+            headless=False,
             viewport={"width": 1440, "height": 950},
             accept_downloads=False,
             locale="zh-CN",
@@ -200,26 +264,61 @@ def query(pg, day):
     return f
 
 
+def click(pg, element, timeout=15000):
+    if getattr(pg, "customer_minimized", False) is not True:
+        return element.click(timeout=timeout)
+    # Minimized Edge suspends animation frames. Check the actual target and its
+    # enclosing frame before using the control's own click in this frame.
+    element.wait_for(state="visible", timeout=timeout)
+    element.evaluate("e=>e.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})")
+    box = element.bounding_box()
+    for _ in range(12):
+        pg.wait_for_timeout(350)
+        guard(pg)
+        current = element.bounding_box()
+        if box and current == box and element.is_enabled():
+            break
+        box = current
+    else:
+        raise ValueError("target_moved")
+    x, y = box["x"] + box["width"]/2, box["y"] + box["height"]/2
+    need(pg.locator(FRAME).evaluate("(e,p)=>document.elementFromPoint(...p)===e",[x,y])
+         and element.evaluate("""e=>{const b=e.getBoundingClientRect();
+             return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))}"""),
+         "target_covered")
+    element.evaluate("""e=>{
+        if (e.tagName === 'INPUT') e.focus({preventScroll:true});
+        e.click()
+    }""")
+
+
 def submit(pg, f, day, staff):
     inputs = f.locator("input")
     need(inputs.count() == 4, "changed_form")
     inputs.nth(0).fill("")
     inputs.nth(1).fill(staff)
-    f.get_by_placeholder("起始日期").click()
+    click(pg, f.get_by_placeholder("起始日期"))
     picker = f.get_by_placeholder("YYYY-MM-DD")
     picker.nth(1).wait_for()
-    for field in (picker.nth(0), picker.nth(1)):
-        field.click()
-        field.fill(day)
-        field.press("Tab")
-        pg.wait_for_timeout(300)
-    f.get_by_text("确定", exact=True).click()
+    day = date.fromisoformat(day).isoformat()
+    cell = f.locator(f'td.next-calendar-cell[title="{day}"][aria-disabled="false"] .next-calendar-date')
+    if cell.count() != 1:
+        # Bring an earlier month into view, but don't trust the textbox as a selection.
+        picker.nth(0).fill(day)
+        picker.nth(0).press("Tab")
+        pg.wait_for_timeout(650)
+    need(cell.count() == 1, "ambiguous_calendar_day")
+    for _ in range(2):
+        click(pg, cell)
+        pg.wait_for_timeout(400)
+    need([picker.nth(i).input_value() for i in (0,1)] == [day,day], "invalid_filters")
+    click(pg, f.get_by_text("确定", exact=True))
     f.get_by_text("确定", exact=True).wait_for(state="hidden")
-    pg.wait_for_timeout(350)
+    pg.wait_for_timeout(1300)
     check_filters(f, day)
     guard(pg)
     pg.customer_phase = "wait_roster"
-    f.get_by_role("button", name="查询", exact=True).click()
+    click(pg, f.get_by_role("button", name="查询", exact=True))
     left = f.locator(".message-list-left")
     until = time.monotonic() + 40
     while not left.locator(".results-list").count():
@@ -253,6 +352,30 @@ def names(left):
     return left.locator(".results-list").all_text_contents()
 
 
+def roster_image(pg, left, required):
+    # Minimized Edge suspends normal screenshots. Render the existing document
+    # at screen size and crop just the roster. Never persist the full document.
+    import fitz
+
+    guard(pg)
+    box = left.bounding_box()
+    width, height = pg.evaluate("[innerWidth,innerHeight]")
+    need(box and box["height"] >= 100 and box["x"] >= 0 and box["y"] >= 0
+         and box["x"] + box["width"] <= width + 1
+         and box["y"] + box["height"] <= height + 1, "roster_not_visible")
+    pg.emulate_media(media="screen")
+    pdf = pg.pdf(width=f"{width}px", height=f"{height}px",
+                 print_background=True, page_ranges="1")
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        clip = fitz.Rect(box["x"], box["y"], box["x"]+box["width"],
+                         box["y"]+box["height"]) * .75
+        area = doc[0]
+        words = re.sub(r"\s+", "", area.get_text(clip=clip))
+        need(required and all(re.sub(r"\s+", "", n) in words for n in required),
+             "roster_image_mismatch")
+        return area.get_pixmap(matrix=fitz.Matrix(4/3,4/3),clip=clip).tobytes("jpeg")
+
+
 def roster(pg, f):
     left = f.locator(".message-list-left")
     people = names(left)
@@ -263,7 +386,11 @@ def roster(pg, f):
     covered = set()
     shots = []
     y = 0
-    left.scroll_into_view_if_needed()
+    minimized = getattr(pg, "customer_minimized", False) is True
+    if minimized:
+        left.evaluate("e=>e.scrollIntoView({block:'nearest',inline:'nearest'})")
+    else:
+        left.scroll_into_view_if_needed()
     for j in range(150):
         left.evaluate("(el,y)=>el.scrollTop=y", y)
         pg.wait_for_timeout(260)
@@ -276,7 +403,11 @@ def roster(pg, f):
                 }).filter(i=>i>=0)]
         }""")
         need(h >= 100 and (j or pos == 0), "roster_not_visible")
-        shots.append(base64.b64encode(left.screenshot(type="jpeg")).decode())
+        if minimized:
+            shot = roster_image(pg, left, [people[i] for i in visible])
+        else:
+            shot = left.screenshot(type="jpeg")
+        shots.append(base64.b64encode(shot).decode())
         covered.update(visible)
         if pos + h >= full - 2:
             pg.wait_for_timeout(500)
@@ -341,7 +472,7 @@ def conversation(pg, f, name, day):
     if changed:
         pg.wait_for_timeout(3500)
         guard(pg)
-        left.get_by_text(name, exact=True).click(timeout=7000)
+        click(pg, left.get_by_text(name, exact=True), timeout=7000)
     if (
         not changed
         and not before["lines"]
@@ -352,7 +483,7 @@ def conversation(pg, f, name, day):
         pg.wait_for_timeout(18000)
         guard(pg)
         if not right.evaluate(READ)["lines"]:
-            left.get_by_text(name, exact=True).click(timeout=7000)
+            click(pg, left.get_by_text(name, exact=True), timeout=7000)
     prefix = []
     for page in range(40):
         until = time.monotonic() + 20
@@ -391,7 +522,24 @@ def conversation(pg, f, name, day):
         ):
             right.evaluate("el=>el.scrollTop=0")
             pg.wait_for_timeout(350)
-        right.evaluate("el=>el.scrollTop=el.scrollHeight")
+        if getattr(pg, "customer_minimized", False) is True:
+            # A minimized tab may move the scrollbar but never deliver a scroll
+            # event. Only notify the list when no native event or growth occurred.
+            right.evaluate("""el=>{
+                el.__historyHeight=el.scrollHeight;
+                el.__historyScrolled=false;
+                el.addEventListener('scroll',()=>el.__historyScrolled=true,{once:true});
+                el.scrollTop=el.scrollHeight
+            }""")
+            pg.wait_for_timeout(1200)
+            guard(pg)
+            right.evaluate("""el=>{
+                if(el.__historyScrolled===false && el.scrollHeight===el.__historyHeight &&
+                   el.scrollTop+el.clientHeight>=el.scrollHeight-2)
+                    el.dispatchEvent(new Event('scroll'))
+            }""")
+        else:
+            right.evaluate("el=>el.scrollTop=el.scrollHeight")
     raise ValueError("history_too_long")
 
 

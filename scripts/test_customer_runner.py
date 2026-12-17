@@ -9,6 +9,53 @@ import customer_web_history as web
 
 
 class WebSafety(unittest.TestCase):
+    def test_minimized_long_chat_keeps_only_target_day_and_requires_end(self):
+        pg=MagicMock(customer_minimized=True)
+        f, left, right=MagicMock(),MagicMock(),MagicMock()
+        f.locator.side_effect=lambda s:left if s==".message-list-left" else right
+        left.locator.return_value.count.return_value=1
+        left.locator.return_value.inner_text.return_value="甲"
+        day="2026-12-13"
+        old=dict(author="甲",text="消息",date="2026-12-12",at="18:00:00",image=False)
+        today=[dict(old,date=day) for _ in range(34)]
+        first=dict(lines=[old]*100,end=False)
+        last=dict(lines=[old]*103+today,end=True)
+        results=iter([first,first,first,last,last])
+        right.evaluate.side_effect=lambda js:next(results) if js==web.READ else False
+        with patch.object(web,"guard"), patch.object(web,"gated",return_value=False):
+            self.assertEqual(web.conversation(pg,f,"甲",day),today)
+        self.assertEqual(sum("dispatchEvent" in call.args[0]
+                             for call in right.evaluate.call_args_list),1)
+        left.get_by_text.assert_not_called()
+
+    def test_day_picker_must_commit_both_ends_before_submit(self):
+        pg,f=MagicMock(),MagicMock()
+        inputs,cell=MagicMock(),MagicMock()
+        f.locator.side_effect=lambda s:inputs if s=="input" else cell
+        inputs.count.return_value=4
+        cell.count.return_value=1
+        f.get_by_placeholder.return_value.nth.return_value.input_value.side_effect=[
+            "2026-12-13","2026-12-16"]
+        with self.assertRaisesRegex(ValueError,"invalid_filters"):
+            web.submit(pg,f,"2026-12-13","鹭鸶")
+        self.assertEqual(cell.click.call_count,2)
+        f.get_by_role.assert_not_called()
+
+    def test_wrong_day_returned_even_if_textbox_matches(self):
+        lines=[dict(date="2026-12-16",at="21:06:59",author="甲",text="消息",image=False)]
+        with self.assertRaisesRegex(ValueError,"bad_date"):
+            web.extract(lines,"甲","2026-12-13")
+
+    def test_moving_calendar_is_clicked_only_once_after_settling(self):
+        pg, el=MagicMock(customer_minimized=True),MagicMock()
+        before=dict(x=0,y=0,width=40,height=40)
+        after=dict(before,y=30)
+        el.bounding_box.side_effect=[before,after,after]
+        with patch.object(web,"guard"):
+            web.click(pg,el)
+        self.assertEqual(pg.wait_for_timeout.call_count,2)
+        self.assertEqual(sum("e.click()" in x.args[0] for x in el.evaluate.call_args_list),1)
+
     def test_verification_pauses_and_resumes_without_navigation(self):
         pg = MagicMock()
         pg.context.pages = [pg]
@@ -325,21 +372,45 @@ class BackgroundOnly(unittest.TestCase):
         pg.wait_for_timeout.assert_not_called()
         pg.goto.assert_not_called()
 
-    def test_scheduler_opens_no_visible_browser(self):
+    def test_scheduler_only_uses_minimized_browser(self):
         vault = MagicMock()
         vault.store.load_session.return_value = {"cookies": [], "origins": []}
         with patch.dict(sys.modules, {"app.vault": vault}), patch.object(
             web, "sync_playwright"
-        ) as playwright:
+        ) as playwright, patch.object(web, "background_edge") as background:
             start = playwright.return_value.__enter__.return_value.chromium.launch_persistent_context
-            ctx = start.return_value
-            ctx.pages = [MagicMock(url="about:blank")]
-            ctx.cookies.return_value = []
+            background.return_value.__enter__.return_value.context.cookies.return_value = []
             with web.browser() as pg:
                 self.assertIs(pg.customer_background, True)
-                self.assertIs(start.call_args.kwargs["headless"], True)
-                self.assertTrue(start.call_args.args[0].endswith("历史查询专用Edge"))
-            ctx.close.assert_called_once()
+                start.assert_not_called()
+                self.assertEqual(background.call_args.args[1].name, "历史查询专用Edge")
+            background.return_value.__exit__.assert_called_once()
+
+    def test_no_query_if_not_minimized_or_occupied(self):
+        control, ctx = MagicMock(), MagicMock()
+        browser = SimpleNamespace(contexts=[ctx])
+        ctx.pages = [object()]
+        with self.assertRaisesRegex(ValueError, "unexpected_tab"):
+            web.minimized_page(browser, control)
+        control.send.assert_not_called()
+        ctx.pages = []
+        control.send.side_effect = [{"targetId":"example"}, {"bounds":{"windowState":"normal"}}]
+        with self.assertRaisesRegex(ValueError, "window_not_minimized"):
+            web.minimized_page(browser, control)
+        self.assertEqual(control.send.call_args_list[0].args[1]["windowState"],"minimized")
+        self.assertTrue(control.send.call_args_list[0].args[1]["background"])
+
+    def test_no_click_when_target_covered_or_challenge(self):
+        pg, el = MagicMock(customer_minimized=True,customer_background=True), MagicMock()
+        pg.context.pages = [pg]
+        el.bounding_box.return_value = dict(x=0,y=0,width=100,height=50)
+        pg.locator.return_value.evaluate.return_value = False
+        with patch.object(web,"gated",side_effect=[True,False]):
+            for code in ("verification_required","target_covered"):
+                with self.assertRaisesRegex(ValueError, code):
+                    web.click(pg,el)
+        pg.mouse.click.assert_not_called()
+        el.click.assert_not_called()
 
     def test_restore_from_independent_vault_only(self):
         ctx, store = MagicMock(), MagicMock()
@@ -397,8 +468,13 @@ class BackgroundOnly(unittest.TestCase):
         for empty, code in [(True, "roster_pending"), (False, "empty_or_incomplete_query")]:
             f, pg = MagicMock(), MagicMock()
             pg.context.pages = [pg]
-            f.locator.return_value.count.return_value = 4
-            f.locator.return_value.locator.return_value.count.return_value = 0
+            elements = {s:MagicMock() for s in ("input","cell","list")}
+            f.locator.side_effect = lambda s: elements["input" if s=="input" else
+                    "cell" if s.startswith("td.") else "list"]
+            elements["input"].count.return_value = 4
+            elements["cell"].count.return_value = 1
+            elements["list"].locator.return_value.count.return_value = 0
+            f.get_by_placeholder.return_value.nth.return_value.input_value.return_value="2026-12-12"
             f.get_by_text.return_value.is_visible.return_value = empty
             with patch.object(web, "check_filters"), patch.object(web, "identity"), \
                  patch.object(web, "gated", return_value=False), \
@@ -406,6 +482,7 @@ class BackgroundOnly(unittest.TestCase):
                  self.assertRaisesRegex(ValueError, code):
                 web.submit(pg, f, "2026-12-12", web.MAIN)
             f.get_by_role.return_value.click.assert_called_once()
+            self.assertEqual(elements["cell"].click.call_count,2)
 
 
 class PrivatePreview(unittest.TestCase):
