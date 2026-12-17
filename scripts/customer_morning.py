@@ -22,6 +22,14 @@ def proof(day):
     history = folder / "history.json"
     review = folder / "deepseek-review.json"
     if not history.is_file():
+        record = daily.STATE / (day + ".json")
+        if record.exists():
+            run = read(record)
+            if (run.get("day") == run.get("source_day") == day
+                    and run.get("staff") == shift(day)
+                    and run.get("stage") in {"login_required", "verification_required",
+                                            "roster_missing", "failed"}):
+                return {"state": run["stage"]}
         return {"state": "waiting_roster"}
     if not review.is_file():
         return {"state": "waiting_review"}

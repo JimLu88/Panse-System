@@ -69,11 +69,11 @@ def verify_daily(day, a, folder, remote):
     return {"customers": len(a.names), "messages": len(a.rows), "erp_verified": True}
 
 
-def collect_day(day, status):
+def collect_day(day, status, *, assist=False):
     folder = receipt.root / key(day)
     if not (folder / "history.json").exists():
         status("query", source_day=day)
-        with web.browser(interactive=False) as pg:
+        with web.browser(interactive=assist) as pg:
             pg.customer_status = status
             data = web.capture(pg, day, receipt.root / ".partial" / key(day))
             receipt.save(data)
@@ -165,14 +165,14 @@ def recover_gaps(folder, status):
     status("archive_checked", historical=len(days))
 
 
-def run(day, status):
+def run(day, status, *, assist=False):
     current = received(day)
     if current:
         packet.require(
             (receipt.root / key(day) / "history.json").exists(),
             "existing_day_missing_private_source",
         )
-    folder, a = collect_day(day, status)
+    folder, a = collect_day(day, status, assist=True) if assist else collect_day(day, status)
     if not current:
         publish_archive(a)
         status("archived", customers=len(a.names), messages=len(a.rows))
@@ -195,7 +195,8 @@ def run(day, status):
         if issues:
             status("needs_review")
             return 2
-        recover_gaps(folder, status)
+        if not assist:
+            recover_gaps(folder, status)
     status("complete")
     return 0
 
@@ -217,6 +218,9 @@ def scheduled_attempt(previous, day, now):
 def main():
     import msvcrt
 
+    if sys.argv[1:] not in ([], ["--scheduled"], ["--assist"]):
+        return 2
+    assist = sys.argv[1:] == ["--assist"]
     STATE.mkdir(parents=True, exist_ok=True)
     now = datetime.now(SH)
     day = str(packet.last_shift_day(now))
@@ -228,12 +232,19 @@ def main():
             return 3
         dest = STATE / (day + ".json")
         attempt = 1
+        if assist:
+            previous = archive.read(dest) if dest.exists() else {}
+            if (previous.get("stage") not in {"verification_required", "login_required"}
+                    or previous.get("day") != day or previous.get("source_day") != day
+                    or previous.get("staff") != archive.shift(day)):
+                return 2
+            attempt = int(previous.get("attempt", 1)) + 1
         if "--scheduled" in sys.argv:
             attempt = scheduled_attempt(archive.read(dest) if dest.exists() else None, day, now)
             if not attempt:
                 return 0
         record = {
-            "mode": "background",
+            "mode": "assisted" if assist else "background",
             "attempt": attempt,
             "day": day,
             "staff": archive.shift(day),
@@ -267,7 +278,7 @@ def main():
 
         try:
             status("started")
-            return run(day, status)
+            return run(day, status, assist=assist)
         except Exception as exc:  # noqa: BLE001 - never write customer data in task errors
             code = (
                 str(exc)

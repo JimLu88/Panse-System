@@ -15,6 +15,7 @@ from playwright.sync_api import sync_playwright
 AGENT = Path("D:/AI/畔色ERP系统/Web-Agent程序")
 URL = "https://myseller.taobao.com/home.htm/app-customer-service/toolpage/Message"
 FRAME = 'iframe[src*="market.m.taobao.com/app/qn/im-history-search/"]'
+SESSION = "taobao_customer_history"
 
 
 def need(ok, code):
@@ -22,13 +23,64 @@ def need(ok, code):
         raise ValueError(code)
 
 
+def cookie_key(item):
+    return item["name"], item["domain"], item.get("path", "/"), item.get("partitionKey")
+
+
+def taobao_cookie(item):
+    host = item.get("domain", "").lower().lstrip(".")
+    return host == "taobao.com" or host.endswith(".taobao.com")
+
+
+def restore(context, vault):
+    # Only bootstrap once. Never mix a subsequent order export into a verified chat login.
+    saved = vault.load_session(SESSION)
+    source = "customer"
+    if saved is None:
+        need(not vault.session_meta(SESSION), "login_required")
+        saved = vault.load_session("taobao")
+        source = "initial"
+    need(saved, "login_required")
+    current = {cookie_key(c) for c in context.cookies()}
+    now = time.time()
+    missing = [c for c in saved.get("cookies", [])
+               if taobao_cookie(c) and cookie_key(c) not in current
+               and (c.get("expires", -1) == -1 or c["expires"] > now)]
+    if missing:
+        context.add_cookies(missing)
+    return source, len(missing)
+
+
+def save_verified_session(pg, day, phase):
+    # Permanent cookies belong to Edge. Persist only this site's transient session,
+    # in the existing OS-encrypted vault, after the roster and store have been checked.
+    identity(pg)
+    check_filters(pg.frame_locator(FRAME), day)
+    if gated(pg):
+        raise ValueError("verification_required")
+    from app.vault import store
+
+    try:
+        cookies = [c for c in pg.context.cookies()
+                   if taobao_cookie(c) and c.get("expires") == -1]
+        if cookies:
+            state = {"cookies": cookies, "origins": []}
+            store.save_session(SESSION, state, note="customer-history-verified")
+            saved = store.load_session(SESSION) == state
+        else:
+            saved = False
+    except Exception:
+        saved = False
+    # No replay of a complete chat query on an unrelated vault error.
+    if hasattr(pg, "customer_status"):
+        pg.customer_status("session_checkpoint", phase=phase, session_saved=saved)
+
+
 @contextmanager
 def browser(*, interactive=False):
     sys.path.insert(0, str(AGENT))
     from app.vault import store
 
-    storage = store.load_session("taobao")
-    need(storage, "login_required")
     with sync_playwright() as p:
         # Keep this signed-in browser isolated from both chat reception and order exports.
         profile = Path("D:/AI/畔色ERP系统/客服待办/历史查询专用Edge")
@@ -42,16 +94,9 @@ def browser(*, interactive=False):
             timezone_id="Asia/Shanghai",
         )
         try:
-            existing = {(x["name"], x["domain"], x["path"]) for x in context.cookies()}
-            missing = [
-                x
-                for x in storage.get("cookies", [])
-                if (x["name"], x["domain"], x["path"]) not in existing
-            ]
-            if missing:
-                context.add_cookies(missing)
             pg = context.pages[0] if context.pages else context.new_page()
             need(pg.url == "about:blank" and len(context.pages) == 1, "unexpected_tab")
+            pg.customer_session = restore(context, store)
             pg.set_default_timeout(15000)
             pg.customer_background = not interactive
             yield pg
@@ -76,6 +121,8 @@ def guard(pg):
     need(len(pg.context.pages) == 1, "unexpected_tab")
     if not gated(pg):
         return
+    if hasattr(pg, "customer_status"):
+        pg.customer_status("challenge_detected", phase=getattr(pg, "customer_phase", "open"))
     need(getattr(pg, "customer_background", False) is not True, "verification_required")
     need(not getattr(pg, "customer_verification", False), "verification_repeated")
     pg.customer_verification = True
@@ -124,10 +171,12 @@ def query(pg, day):
     staff = shift(day)
     need(date.fromisoformat(day) <= last_shift_day(), "closed_days_only")
     need(pg.url == "about:blank", "one_query_per_page")
+    pg.customer_phase = "open_form"
     pg.goto(URL, wait_until="domcontentloaded", timeout=45000)
     f = pg.frame_locator(FRAME)
     wait_for_form(pg, f)
     identity(pg)
+    pg.customer_phase = "fill_filters"
     submit(pg, f, day, staff)
     guard(pg)
     if not names(f.locator(".message-list-left")):
@@ -168,6 +217,8 @@ def submit(pg, f, day, staff):
     f.get_by_text("确定", exact=True).wait_for(state="hidden")
     pg.wait_for_timeout(350)
     check_filters(f, day)
+    guard(pg)
+    pg.customer_phase = "wait_roster"
     f.get_by_role("button", name="查询", exact=True).click()
     left = f.locator(".message-list-left")
     until = time.monotonic() + 40
@@ -345,8 +396,14 @@ def conversation(pg, f, name, day):
 
 
 def capture(pg, day, checkpoint=None):
+    if hasattr(pg, "customer_status"):
+        source, restored = pg.customer_session
+        pg.customer_status("open_form", session_source=source, restored=restored)
     f = query(pg, day)
+    pg.customer_phase = "read_roster"
     people, shots = roster(pg, f)
+    save_verified_session(pg, day, "roster")
+    pg.customer_phase = "read_conversations"
     rows = [None] * len(people)
     archive = [None] * len(people)
     if checkpoint is not None:
@@ -388,12 +445,11 @@ def capture(pg, day, checkpoint=None):
             "image": sum(x["image"] and not x["text"] for x in lines),
         }
         archive[i] = lines
-    identity(pg)
-    check_filters(f, day)
     need(
         people == names(f.locator(".message-list-left")) and all(rows),
         "incomplete_names",
     )
+    save_verified_session(pg, day, "complete")
     return {
         "staff": shift(day),
         "day": day,

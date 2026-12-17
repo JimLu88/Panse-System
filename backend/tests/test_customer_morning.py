@@ -114,8 +114,12 @@ def test_windows_retry_only_until_complete(case, monkeypatch, tmp_path):
 
 def test_real_review_file_issues_hold(monkeypatch, tmp_path):
     day = "2026-12-12"
+    monkeypatch.setattr(pc.daily, "STATE", tmp_path)
     monkeypatch.setattr(pc.daily.receipt, "root", tmp_path)
     assert pc.proof(day)["state"] == "waiting_roster"
+    pc.daily.persist(tmp_path / (day + ".json"), dict(day=day, source_day=day,
+                     staff=pc.shift(day), stage="verification_required"))
+    assert pc.proof(day)["state"] == "verification_required"
     folder = tmp_path / (day + "-tb697331180593")
     folder.mkdir()
     (folder / "history.json").write_text("{}")

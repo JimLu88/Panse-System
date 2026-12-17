@@ -341,6 +341,46 @@ class BackgroundOnly(unittest.TestCase):
                 self.assertTrue(start.call_args.args[0].endswith("历史查询专用Edge"))
             ctx.close.assert_called_once()
 
+    def test_restore_from_independent_vault_only(self):
+        ctx, store = MagicMock(), MagicMock()
+        c = dict(name="demo", domain=".taobao.com", path="/", expires=-1, value="mock")
+        ctx.cookies.return_value = [c]
+        other = dict(c, partitionKey="https://taobao.com")
+        store.load_session.return_value = dict(cookies=[
+            c, other, dict(c, name="expired", expires=1), dict(c, domain="nottaobao.com")])
+        self.assertEqual(web.restore(ctx, store), ("customer", 1))
+        store.load_session.assert_called_once_with(web.SESSION)
+        ctx.add_cookies.assert_called_once_with([other])
+
+    def test_checkpoint_only_verified_shop_and_transient(self):
+        pg, vault = MagicMock(), MagicMock()
+        c = dict(name="demo", domain="myseller.taobao.com", expires=-1, value="mock")
+        pg.context.cookies.return_value = [c,dict(c, domain="example.org"),dict(c, expires=5)]
+        with patch.dict(sys.modules, {"app.vault":vault}), patch.object(web, "identity") as who, \
+             patch.object(web, "check_filters"), patch.object(web, "gated") as gated:
+            gated.return_value = True
+            with self.assertRaisesRegex(ValueError, "verification_required"):
+                web.save_verified_session(pg,"2026-12-15","roster")
+            gated.return_value = False
+            who.side_effect = ValueError("shop_or_login_mismatch")
+            with self.assertRaisesRegex(ValueError,"shop_or_login_mismatch"):
+                web.save_verified_session(pg,"2026-12-15","roster")
+            vault.store.save_session.assert_not_called()
+            who.side_effect = None
+            web.save_verified_session(pg,"2026-12-15","complete")
+            vault.store.save_session.assert_called_once_with(web.SESSION,{"cookies":[c],"origins":[]},note="customer-history-verified")
+
+    def test_bootstrap_and_broken_vault(self):
+        ctx, store = MagicMock(), MagicMock()
+        store.load_session.side_effect = [None, {"cookies":[]}]
+        store.session_meta.return_value = None
+        self.assertEqual(web.restore(ctx,store),("initial",0))
+        store.load_session.side_effect = [None]
+        store.session_meta.return_value = {"saved_at":"mock"}
+        with self.assertRaisesRegex(ValueError, "login_required"):
+            web.restore(ctx,store)
+        ctx.add_cookies.assert_not_called()
+
     def test_morning_only_retries_explicit_empty_once(self):
         day = "2026-12-12"
         prior = dict(stage="roster_pending", day=day, source_day=day, staff=web.MAIN, attempt=1)
@@ -356,6 +396,7 @@ class BackgroundOnly(unittest.TestCase):
     def test_timeout_is_not_an_explicit_empty_list(self):
         for empty, code in [(True, "roster_pending"), (False, "empty_or_incomplete_query")]:
             f, pg = MagicMock(), MagicMock()
+            pg.context.pages = [pg]
             f.locator.return_value.count.return_value = 4
             f.locator.return_value.locator.return_value.count.return_value = 0
             f.get_by_text.return_value.is_visible.return_value = empty
