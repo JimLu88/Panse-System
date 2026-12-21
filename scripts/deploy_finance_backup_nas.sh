@@ -18,7 +18,7 @@ target="$NAS_DIR/finance-backup.nas.yml"
 "${SSH[@]}" "cat > '$target.pending'" < deploy/finance-backup.nas.yml
 remote_sha=$("${SSH[@]}" "sha256sum '$target.pending'" | cut -d' ' -f1)
 [[ "$remote_sha" == "$local_sha" ]] || { echo 'FATAL: backup compose transfer mismatch' >&2; exit 1; }
-"${SSH[@]}" "set -eu; if [ -f '$target' ]; then cp -pn '$target' '$target.previous.${expected:0:12}'; fi; mv '$target.pending' '$target'; cd '$NAS_DIR'; $NAS_COMPOSE -p panse-system -f finance-backup.nas.yml up -d --no-build --no-deps finance-backup"
+"${SSH[@]}" "set -eu; if [ -f '$target' ] && ! cmp -s '$target' '$target.pending'; then cp -p '$target' '$target.previous.tmp'; mv -f '$target.previous.tmp' '$target.previous'; fi; mv '$target.pending' '$target'; cd '$NAS_DIR'; $NAS_COMPOSE -p panse-system -f finance-backup.nas.yml up -d --no-build --no-deps finance-backup"
 api_image=$("${SSH[@]}" "$NAS_DOCKER inspect --format '{{.Image}}' panse-system-api-1")
 backup_image=$("${SSH[@]}" "$NAS_DOCKER inspect --format '{{.Image}}' panse-system-finance-backup-1")
 [[ "$api_image" == "$backup_image" ]] || { echo 'FATAL: finance backup is not running the current API image' >&2; exit 1; }

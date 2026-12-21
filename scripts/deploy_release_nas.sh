@@ -30,5 +30,10 @@ echo "=== Panse ERP unified release @ ${head_full:0:7} ==="
 BUILD=1 panse_run_with_finance_guard scripts/deploy_api_nas.sh
 panse_run_with_finance_guard scripts/deploy_web_nas.sh
 EXPECTED_COMMIT="$head_full" bash scripts/verify_release_nas.sh
+# Only the release owner may rotate obsolete stamped tags. Keep the matched previous pair.
+if [[ "$NAS_DIR" == '/volume1/docker/panse' ]]; then
+  "${SSH[@]}" "sudo -n /usr/bin/python3 -u - --owner '$PANSE_NAS_DEPLOY_LOCK_TOKEN' --apply" < scripts/nas_release_retention.py ||
+    echo 'WARN: ERP tag rotation incomplete. Inspect protected tags before retrying.' >&2
+fi
 bash scripts/deploy_finance_backup_nas.sh
 echo "DONE: API + Web 已从同一提交 ${head_full:0:7} 发布并验收"
