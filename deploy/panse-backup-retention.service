@@ -1,0 +1,11 @@
+[Unit]
+Description=Rotate only Panse ERP automated finance backups
+ConditionPathIsDirectory=/volume1/docker/panse/backups/unified-finance
+
+[Service]
+Type=oneshot
+User=1026
+Nice=15
+NoNewPrivileges=true
+TimeoutStartSec=4h
+ExecStart=/usr/bin/python3 -IBu /usr/local/etc/panse-backup-retention.py --apply

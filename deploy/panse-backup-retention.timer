@@ -1,0 +1,10 @@
+[Unit]
+Description=Retain the latest three verified Panse ERP daily backups
+
+[Timer]
+OnCalendar=*-*-* 11:30:00
+Persistent=true
+Unit=panse-backup-retention.service
+
+[Install]
+WantedBy=timers.target
