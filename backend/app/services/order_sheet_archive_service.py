@@ -583,6 +583,7 @@ def archive_sent_line_snapshot(
         raise ValueError("工厂商品行缺少有效子订单编号")
     if line.factory_no is None:
         raise ValueError(f"子订单 {line.sub_order_no} 没有正式工厂单号")
+    from app.services.platform_field_provenance import recipient_digest
     result = import_storage.archive(
         db,
         content=content,
@@ -603,6 +604,7 @@ def archive_sent_line_snapshot(
             "pushed": True,
             "line_delivery": True,
             # Never reconstruct a historical rendered quantity from a mutable row.
+            "recipient_sha256": recipient_digest(order) if _addr_ok_for_factory(order) else None,
             "rendered_line": ({
                 "schema": "factory-line-v2", "qty": int(rendered_sheet.qty),
                 "sku_code": rendered_sheet.sku_code,
@@ -1070,8 +1072,9 @@ def _addr_ok_for_factory(order: Order) -> bool:
     与下单图自身的红字"没有抓取到收货地址"判据 (factory_sheet 用 validation.is_address_encrypted)
     保持一致 —— 决定一张下单图是「地址完整推送」还是「缺地址被推」(后者待解密后重推)。
     """
+    from app.services.platform_field_provenance import recipient_pending
     addr = order.customer_address
-    if not addr:
+    if not addr or recipient_pending(order):
         return False
     from app.services import validation
     return not validation.is_address_encrypted(addr).is_encrypted

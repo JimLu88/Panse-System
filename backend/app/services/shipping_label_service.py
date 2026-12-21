@@ -89,6 +89,9 @@ def print_label(
     order = db.get(Order, order_id)
     if order is None:
         raise ValueError(f"订单 {order_id} 不存在")
+    from app.services.platform_field_provenance import recipient_pending
+    if recipient_pending(order):
+        raise ValueError("收件地址待核，禁止打印旧址面单")
     if not order.customer_address or not order.customer_phone:
         raise ValueError("订单缺收件人地址/电话")
     adapter = _REGISTRY.get(carrier or order.carrier or "default")

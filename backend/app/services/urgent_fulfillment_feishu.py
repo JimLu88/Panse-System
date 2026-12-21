@@ -175,6 +175,10 @@ def build_rows(rows, source, day, updated_at):
             "备注时间要求": (("🔴 " if note_level == "red" else "🟡 ") + note_excerpt
                             if note_excerpt else ""),
         }
+        correction = joined("订单提醒")
+        if "收件地址待核" in correction or "收件信息已变更" in correction:
+            result[key]["跟进事项"] = ("地址待核，禁止发货" if "收件地址待核" in correction
+                                   else "停用旧图，按工厂表核对最新收件信息") + "；" + result[key]["跟进事项"]
         attachments = _attachments([image for original in originals
                                     for image in factory._remote_attachment_value(original)])
         if attachments:
@@ -304,8 +308,12 @@ def _sync(db, rows, day, updated_at, *, notify=True):
     _ensure_colors(db, token, table, current, expected, day)
     for key, fields in expected.items():
         if key in current and fields.get("工厂下单图"):
-            fields["工厂下单图"] = _attachments(
-                factory._remote_attachment_value(current[key]["fields"]) + fields["工厂下单图"])
+            existing = current[key]["fields"]
+            retained = factory._remote_attachment_value(existing)
+            if fields.get("跟进事项", "").startswith(("地址待核", "停用旧图")):
+                # Drop only exact archived ERP names for the same changed order.
+                retained = factory.retain_unrelated_attachments(db, existing, fields["订单号"])
+            fields["工厂下单图"] = _attachments(retained + fields["工厂下单图"])
     # Same-day rows that leave the active set are retained with an explicit
     # status; previous days and any employee-added columns remain untouched.
     for key, record in current.items():

@@ -135,3 +135,14 @@ def tracking_clear(order):
             and proof.get('previous_sha256') and proof.get('source_sha256') and _aware(proof.get('observed_at'))):
         return proof
     return None
+
+
+def recipient_digest(order):
+    import json
+    return digest(json.dumps([order.customer_name, order.customer_phone,
+                              order.customer_address], ensure_ascii=False))
+
+
+def recipient_pending(order):
+    info = (getattr(order, "platform_field_state", None) or {}).get("recipient") or {}
+    return info.get("state") == "review"

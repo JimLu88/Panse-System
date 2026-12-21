@@ -41,6 +41,13 @@ def _match(db, row):
             or (order.refund_status or "") not in ("", "无退款", "没有申请退款", "未申请退款")
             or line_is_refunded(line) or order_service.normalize_status(line.line_status) not in ("paid", "production")):
         raise ShippingGate("订单、退款或已发货状态需核对")
+    from app.services.platform_field_provenance import recipient_pending, recipient_digest
+    recipient = (order.platform_field_state or {}).get("recipient") or {}
+    if recipient_pending(order):
+        raise ShippingGate("收件地址待核，禁止按旧址发货")
+    if recipient.get("changed") and any((item.row_summary or {}).get("recipient_sha256")
+                                        != recipient_digest(order) for item in valid):
+        raise ShippingGate("收件信息已变更，旧图不可发货，请在ERP核对新址后登记")
     children = list(db.scalars(select(OrderDetail.id).where(OrderDetail.order_no == order_no,
                                                               OrderDetail.source == "import")))
     if children != [line.id] or line.qty != 1 or order.qty != 1 or not line.factory_delivery_required:

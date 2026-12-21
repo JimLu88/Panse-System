@@ -206,6 +206,8 @@ def build(
     if order is None:
         raise ValueError(f"order {order_id} not found")
 
+    from app.services.platform_field_provenance import recipient_pending
+    address_pending_for_production |= recipient_pending(order)
     # 已入库订单: 把配件清单里「客户备注」来源的配件带进下单图
     extra = [
         {"name": it.material_name, "qty": it.qty_required, "note": it.remark}
@@ -273,6 +275,8 @@ def build_for_order_line(
     detail = db.get(OrderDetail, detail_id)
     if order is None or detail is None or detail.order_no != order.order_no:
         raise ValueError(f"order line {detail_id} does not belong to order {order_id}")
+    from app.services.platform_field_provenance import recipient_pending
+    address_pending_for_production |= recipient_pending(order)
     production_note = getattr(order, "production_note", None) or getattr(order, "seller_memo", None)
     if address_pending_for_production and _ADDRESS_PENDING_PRODUCTION_NOTE not in (production_note or ""):
         production_note = "\n".join(

@@ -26,7 +26,7 @@ import hashlib
 import io
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
@@ -293,6 +293,113 @@ def _prefer_clear_private_value(
     return old
 
 
+
+_RECIPIENT = ("customer_name", "customer_phone", "customer_address")
+
+
+def _manual_recipients(db):
+    from app.models.field_change import FieldChange
+    return set(db.scalars(select(FieldChange.row_pk).where(
+        FieldChange.table_name == "orders", FieldChange.field.in_(_RECIPIENT),
+        FieldChange.source != "import").distinct()))
+
+
+def _address_key(value):
+    text = _clean_address(value) or ""
+    text = re.sub(r"(?:^|(?<=\s))([^\s]{2,12}街道)\s+\1", r"\1", text)
+    return re.sub(r"[\s，,。]+|\(\d{6}\)$", "", text)
+
+
+def _different_destination(current, incoming):
+    a, b = (_address_key(v) for v in (current, incoming))
+    if not a or not b or _is_protected_private_value(current):
+        return False
+    prefix = re.split(r"[*＊●•﹡]", b)[0]
+    if prefix != b or _is_protected_private_value(incoming):
+        return len(prefix) >= 5 and not (a.startswith(prefix) or prefix.startswith(a))
+    return a != b
+
+
+def _apply_recipient(db, order, parsed, rep, manual):
+    """A full, fresh shipping row owns all three fields. A masked row can only warn."""
+    from app.services import field_change_service as changes, platform_field_provenance as proof
+    no = order.order_no
+    state = dict(order.platform_field_state or {})
+    prior = state.get("recipient") or {}
+    old = tuple(getattr(order, k) for k in _RECIPIENT)
+    name, phone = _clean(parsed.customer_name), _clean(parsed.customer_phone)
+    addr = _clean_address(parsed.customer_address)
+    if addr and re.search("null", addr, re.I):
+        rep.warnings.append(f"{no}: 地址含null占位，待补完整地址")
+        addr = None
+    if not (addr or name or phone or parsed.recipient_conflict):
+        return
+    at = proof._aware(parsed.source_observed_at)
+    now = datetime.now(timezone.utc)
+    trusted = (parsed.source_kind == "agent_download" and parsed.source_sha256
+               and at and now - timedelta(hours=48) <= at <= now + timedelta(minutes=5)
+               and re.fullmatch(r"[0-9]{15,22}", no) and not parsed.order_no_bad)
+    prior_at = proof._aware(prior.get("observed_at"))
+    if prior and (not trusted or not prior_at or at <= prior_at
+                  or parsed.source_sha256 == prior.get("source_sha256")):
+        return
+    shops = {_clean(parsed.shop), _clean(order.shop)} - {None}
+    if order.platform not in ("淘宝", "taobao"):
+        return
+    wrong_shop = len(shops) > 1 and not shops <= {"畔色店", "畔色木作"}
+    if wrong_shop and not _different_destination(old[2], addr):
+        return
+    current_hash = proof.recipient_digest(order)
+    protected = (wrong_shop or no in manual or str(order.id) in manual
+                 or (prior and current_hash != prior.get("value_sha256")))
+    different = _different_destination(old[2], addr)
+    full = (parsed.shipping_source and name and phone and addr
+            and not re.search(r"[*＊●•﹡]", name + addr + phone)
+            and not any(_is_protected_private_value(v, phone=i == 1)
+                        for i, v in enumerate((name, phone, addr)))
+            and re.fullmatch(r"[+()0-9 #\-]{7,30}", phone)
+            and len(re.sub(r"\D", "", phone)) >= 7
+            and len(_address_key(addr)) >= 10 and _ADDRESS_DETAIL_MARKER.search(addr))
+    if parsed.recipient_conflict or (trusted and different and (protected or not full)):
+        rep.warnings.append(f"{no}: 收件资料有冲突，禁止按旧址发货，待核实")
+        if trusted:
+            order.platform_field_state = {**state, "recipient": {
+                **prior, "state": "review", "value_sha256": current_hash,
+                "observed_at": at.isoformat(), "source_kind": parsed.source_kind,
+                "source_sha256": parsed.source_sha256}}
+        return
+    if wrong_shop:
+        return
+    if protected:
+        # A manual value stays authoritative. A later full platform confirmation
+        # of the exact same tuple can release a review without editing it.
+        if trusted and full and prior.get("state") == "review" and old == (name, phone, addr):
+            order.platform_field_state = {**state, "recipient": {
+                **prior, "state": "verified", "value_sha256": current_hash, "changed": True,
+                "observed_at": at.isoformat(), "source_sha256": parsed.source_sha256}}
+        return
+    if trusted and full:
+        # Reprint for a new contact too, even when the postal address is unchanged.
+        changed = bool(old[2] and (different or (old[0] and old[0] != name)
+                                   or (old[1] and old[1] != phone)))
+        values = (name, phone, addr)
+        if values != old:
+            changes.diff_and_apply(db, order, dict(zip(_RECIPIENT, values)),
+                                   table="orders", pk=no, source="import",
+                                   actor="taobao_shipping", row_label=order.product_name)
+        if changed:
+            rep.warnings.append(f"{no}: 淘宝收件信息已变更，停用旧图，发货前核对工厂表")
+        order.platform_field_state = {**state, "recipient": {
+            "state": "verified", "value_sha256": proof.recipient_digest(order),
+            "observed_at": at.isoformat(), "source_kind": parsed.source_kind,
+            "source_sha256": parsed.source_sha256,
+            "changed": bool(changed or prior.get("changed") or prior.get("state") == "review")}}
+    elif not prior:
+        for k, value in zip(_RECIPIENT, (name, phone, addr)):
+            setattr(order, k, _prefer_clear_private_value(getattr(order, k), value,
+                                                         phone=k == "customer_phone"))
+
+
 # ── 报告 ──────────────────────────────────────────────────────────────────────
 @dataclass
 class TaobaoImportReport:
@@ -343,6 +450,8 @@ class _OrderRow:
     platform_remark_tags: Any = None
     platform_remark_tags_present: bool = False  # Missing column != explicit empty cell.
     platform_remark_tags_source: str | None = None
+    shipping_source: bool = False
+    recipient_conflict: bool = False
     source_fields: dict = field(default_factory=dict)
     source_sha256: str | None = None
     source_observed_at: datetime | None = None
@@ -568,11 +677,16 @@ def _parse_qianniu_multi(raw: bytes, rep: TaobaoImportReport) -> dict[str, _Orde
             no = _clean(g2(row, "订单编号"))
             if not no:
                 continue
-            ship[no] = {
+            observed = {
                 "name": g2(row, "收货人姓名"),
                 "phone": g2(row, "联系手机", "联系电话"),
                 "addr": g2(row, "收货地址"),
             }
+
+            if no in ship and ship[no] != observed:
+                ship[no]["conflict"] = True
+            else:
+                ship[no] = observed
 
     # 销售明细: 行级主数据
     if "销售明细" in wb.sheetnames:
@@ -596,6 +710,7 @@ def _parse_qianniu_multi(raw: bytes, rep: TaobaoImportReport) -> dict[str, _Orde
                     # 有订单报表数据(r 非空)→ 订单级财务权威; 仅销售明细里的单 → 行级(不完整可能低估)
                     fin_source=("order" if r else "line"),
                     order_date=r.get("create") or g3(row, "订单创建时间"),
+                    shipping_source=bool(s), recipient_conflict=bool(s.get("conflict")),
                     customer_name=s.get("name"),
                     customer_phone=s.get("phone"),
                     customer_address=s.get("addr") or r.get("addr"),
@@ -709,7 +824,7 @@ def _parse_sales_detail(filename: str, raw: bytes, rep: TaobaoImportReport) -> d
                 order_no=no, order_no_bad=_is_sci(main), fin_source=_fin_src,
                 status_trusted=_status_trusted, status_from_lines=(_fin_src == "line"),
                 order_date=gv(row, "订单创建时间", "订单付款时间", "下单时间"),
-                customer_name=gv(row, "收货人姓名", "买家昵称"),
+                customer_name=gv(row, "收货人姓名") if "收货地址" in row else gv(row, "收货人姓名", "买家昵称"),
                 customer_phone=gv(row, "联系手机", "联系电话", "手机"),
                 customer_address=gv(row, "收货地址"),
                 carrier=gv(row, "物流公司", "快递公司"),
@@ -731,6 +846,11 @@ def _parse_sales_detail(filename: str, raw: bytes, rep: TaobaoImportReport) -> d
                 platform_remark_tags_present="备注标签" in row,
             )
             orders[no] = o
+        elif (o.customer_name, o.customer_phone, o.customer_address) != (
+                gv(row, "收货人姓名") if "收货地址" in row else gv(row, "收货人姓名", "买家昵称"),
+                gv(row, "联系手机", "联系电话", "手机"),
+                gv(row, "收货地址")):
+            o.recipient_conflict = True
         _merge_platform_tags(o, row.get("备注标签"), "备注标签" in row, rep, raw)
         from app.services import platform_field_provenance as provenance
         provenance.observe(o, row, _hdr, raw)
@@ -946,6 +1066,7 @@ def _commit_orders(db: Session, orders: dict[str, _OrderRow], platform: str,
     from app.services import platform_field_provenance as provenance
     protected_fields = {key: _fcs.human_pks(db, table='orders', field=key)
                         for key in provenance.ALIASES}
+    manual = _manual_recipients(db)
     seen: set[str] = set()
     for no, o in orders.items():
         if not no:
@@ -1206,15 +1327,7 @@ def _commit_orders(db: Session, orders: dict[str, _OrderRow], platform: str,
                 existing.product_code = _product_code
             if _sku_code and not existing.sku_code:
                 existing.sku_code = _sku_code
-            existing.customer_name = _prefer_clear_private_value(
-                existing.customer_name, o.customer_name
-            )
-            existing.customer_phone = _prefer_clear_private_value(
-                existing.customer_phone, o.customer_phone, phone=True
-            )
-            existing.customer_address = _prefer_clear_private_value(
-                existing.customer_address, o.customer_address
-            )
+            _apply_recipient(db, existing, o, rep, manual)
             remote_report_service.capture_transition(existing, was_remote=was_remote)
             # A later complete sales-detail report may repair a missing child or
             # quantity after the master was imported. Refresh derived costs,
@@ -1242,9 +1355,6 @@ def _commit_orders(db: Session, orders: dict[str, _OrderRow], platform: str,
             order_date=_to_date(o.order_date),
             ship_date=ship_dt,
             customer_confirmed_date=confirmed_dt,
-            customer_name=_prefer_clear_private_value(None, o.customer_name),
-            customer_phone=_prefer_clear_private_value(None, o.customer_phone, phone=True),
-            customer_address=_prefer_clear_private_value(None, o.customer_address),
             product_code=_product_code,
             product_name=_pname,
             sku=_sku,
@@ -1271,6 +1381,7 @@ def _commit_orders(db: Session, orders: dict[str, _OrderRow], platform: str,
             warehouse=order_cost_service.default_warehouse_for(_pname, _sku, False),
         )
         provenance.apply(order, o, rep.warnings, new=True)
+        _apply_recipient(db, order, o, rep, manual)
         remote_report_service.capture_transition(order, was_remote=False)
         db.add(order)
         rep.inserted += 1
@@ -1327,6 +1438,7 @@ def maybe_decrypt(raw: bytes, password: Optional[str]) -> bytes:
 # ── 对外统一入口 ──────────────────────────────────────────────────────────────
 def _commit_shipping(db, orders, platform, rep):
     """Shipping is a private-field supplement, never a purchase-line authority."""
+    manual = _manual_recipients(db)
     for no, parsed in orders.items():
         if not no or parsed.order_no_bad:
             rep.skipped_invalid += 1
@@ -1345,19 +1457,8 @@ def _commit_shipping(db, orders, platform, rep):
             rep.warnings.append(f'{no}: 仅发货资料，缺真实子单及购买数量，未生成生产明细')
         else:
             rep.updated += 1
-        for field, value in [('customer_name', parsed.customer_name),
-                             ('customer_phone', parsed.customer_phone),
-                             ('customer_address', parsed.customer_address)]:
-            # Use the same conservative cleanup as other import paths first.
-            # Only a standalone missing-district token in an otherwise complete
-            # address is removable; residual null / masked / sparse data stays held.
-            if field == 'customer_address':
-                value = _clean_address(value)
-            if field == 'customer_address' and re.search(r'null', str(value or ''), re.I):
-                rep.warnings.append(f'{no}: 地址含null占位，待补完整地址')
-                continue
-            setattr(order, field, _prefer_clear_private_value(getattr(order, field), value,
-                                                              phone=field == 'customer_phone'))
+        parsed.shipping_source = True
+        _apply_recipient(db, order, parsed, rep, manual)
     db.commit()
 
 
@@ -1369,6 +1470,7 @@ def import_taobao_orders(db: Session, filename: str, raw: bytes,
                          source_kind: Optional[str] = None) -> TaobaoImportReport:
     """自动识别格式并导入。force_format 可强制指定; password 用于解密加密发货报表。"""
     rep = TaobaoImportReport()
+    file_digest = hashlib.sha256(raw).hexdigest()
     shipping_only = detect_report_role(filename, raw) == 'shipping'
     if is_encrypted_ooxml(raw):
         try:
@@ -1397,7 +1499,7 @@ def import_taobao_orders(db: Session, filename: str, raw: bytes,
         )
         return rep
 
-    if not orders:
+    if not orders and not ship_info:
         rep.warnings.append("未解析到任何订单行。")
         return rep
 
@@ -1411,6 +1513,7 @@ def import_taobao_orders(db: Session, filename: str, raw: bytes,
     for parsed in orders.values():
         parsed.source_observed_at = source_observed_at
         parsed.source_kind = source_kind
+        parsed.source_sha256 = file_digest
     if shipping_only:
         _commit_shipping(db, orders, platform, rep)
         return rep
@@ -1426,31 +1529,21 @@ def import_taobao_orders(db: Session, filename: str, raw: bytes,
     if apply_refill_flags(db):   # 用补单对账回标 is_refill (导入后立即匹配, 优先级最高)
         db.commit()
 
-    # 发货报表收货人姓名兜底回填 (用户 2026-06-24): 销售明细没覆盖、但发货报表里有姓名的【已存在】
-    # 订单, 把空的 客户名/电话/地址补上。每天解密发货报表都经此回填; 只更新已存在订单、只补空字段, 不新建。
+    # Multi-sheet exports can include delivery-only rows missing from sales.
     if ship_info:
-        from app.models.order import Order as _OrderM
-        nm_filled = 0
-        for _sno, _info in ship_info.items():
-            _nm, _ph, _ad = _clean(_info.get("name")), _clean(_info.get("phone")), _clean(_info.get("addr"))
-            if not (_nm or _ph or _ad):
+        manual = _manual_recipients(db)
+        for no, info in ship_info.items():
+            if no in orders or _is_sci(no):
                 continue
-            _o = db.execute(select(_OrderM).where(_OrderM.order_no == _sno)).scalar_one_or_none()
-            if _o is None:
-                continue
-            _new_name = _prefer_clear_private_value(_o.customer_name, _nm)
-            if _new_name != _o.customer_name:
-                _o.customer_name = _new_name
-                nm_filled += 1
-            _o.customer_phone = _prefer_clear_private_value(
-                _o.customer_phone, _ph, phone=True
-            )
-            _o.customer_address = _prefer_clear_private_value(
-                _o.customer_address, _ad
-            )
-        if nm_filled:
-            db.commit()
-            rep.warnings.append(f"发货报表回填客户姓名 {nm_filled} 单")
+            parent = db.scalar(select(Order).where(Order.order_no == no))
+            if parent is not None:
+                parsed = _OrderRow(no, customer_name=info["name"], customer_phone=info["phone"],
+                                   customer_address=info["addr"], shipping_source=True,
+                                   recipient_conflict=bool(info.get("conflict")),
+                                   source_observed_at=source_observed_at, source_kind=source_kind,
+                                   source_sha256=file_digest)
+                _apply_recipient(db, parent, parsed, rep, manual)
+        db.commit()
 
     # 理论成本自动反推 (用户拍板 2026-06-12: 订单导入进来就应自动推算, 不再"未反推")。
     # only_missing=True 只补未算/为0的 (已算的不动); 失败不阻断导入。

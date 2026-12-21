@@ -703,6 +703,7 @@ def build_rows(db: Session) -> list[dict[str, Any]]:
                     "_sheet_signature": sheet_image["signature"] if sheet_image else None,
                     "_sheet_name": sheet_image["name"] if sheet_image else None,
                 })
+                _recipient_projection(out[-1], order, sheet_image)
             continue
         ps = pricing.get(order.sku_code or "")
         remote = order_flags.is_remote(order)
@@ -810,6 +811,7 @@ def build_rows(db: Session) -> list[dict[str, Any]]:
             "_sheet_signature": sheet_image["signature"] if sheet_image else None,
             "_sheet_name": sheet_image["name"] if sheet_image else None,
         })
+        _recipient_projection(out[-1], order, sheet_image)
     out.sort(key=lambda row: str(row.get("系统排序键") or "9"))
     return out
 
@@ -913,10 +915,11 @@ def export_workbook(db: Session, *, include_images: bool = True) -> bytes:
                 cell.number_format = "yyyy-mm-dd"
         if include_images and row.get("_sheet_path"):
             try:
-                content, _name = _sheet_image_bytes(
-                    str(row["_sheet_path"]),
-                    str(row.get("_sheet_name") or "工厂下单图.jpg"),
-                )
+                if row.get("_recipient_archive"):
+                    content = _recipient_print(db, row)
+                else:
+                    content, _name = _sheet_image_bytes(
+                        str(row["_sheet_path"]), str(row.get("_sheet_name") or "工厂下单图.jpg"))
                 buffer = io.BytesIO(content)
                 image_buffers.append(buffer)
                 image = ExcelImage(buffer)
@@ -1122,6 +1125,7 @@ def _factory_sheet_images(db: Session) -> dict[str, dict[str, dict[str, Any]]]:
         entity_no = str(summary.get("sub_order_no") or "").strip() or order_no
         signature = record.file_hash or f"imported-file:{record.id}:{record.size_bytes or 0}"
         result.setdefault(entity_no, {})[slot] = {
+            "archive_id": record.id,
             "path": record.stored_path,
             "signature": f"factory-sheet:{signature}",
             "name": record.original_filename or f"工厂下单图_{order_no}.jpg",
@@ -1212,6 +1216,114 @@ def backfill_factory_sheet_snapshots(db: Session, *, limit: int = 500) -> dict[s
             )
     result["ok"] = not result["errors"]
     return result
+
+
+def _recipient_sheet(db, record, order, line):
+    """Reprint the same numbered line for the table only, never write a sent receipt."""
+    snap = record.row_summary or {}
+    facts = snap.get("rendered_line") or {}
+    if (record.kind != "order_sheet_sent" or snap.get("delivery_superseded")
+            or not snap.get("pushed") or not snap.get("line_delivery")
+            or snap.get("line_id") != line.id or snap.get("order_no") != order.order_no
+            or line.order_no != order.order_no or snap.get("sub_order_no") != line.sub_order_no
+            or not line.factory_no or snap.get("factory_no_at_render") != line.factory_no
+            or facts.get("content_sha256") != record.file_hash):
+        raise ValueError("原制单图身份无法核实，禁止沿用旧地址")
+    sheet = factory_sheet.build_for_order_line(db, order.id, line.id)
+    if any(facts.get(key) != getattr(sheet, key) for key in (
+            "qty", "sku_code", "product_code", "purchase_qty", "quantity_confirmation",
+            "quantity_provisional", "size_info")):
+        raise ValueError("原制单规格已变化，地址更新图待核")
+    sheet.made_date = record.created_at.astimezone(_CN_TZ).date()
+    sheet.production_note = facts.get("production_note")
+    html = order_sheet_archive_service.render_html(sheet)
+    html = html.replace("制单日期：", "仅更新收件信息，勿重制 · 原制单日期：", 1)
+    return order_sheet_archive_service._html_to_png(html, width=1684)
+
+
+def _recipient_projection(row, order, image):
+    """The archived message stays immutable. Project its corrected table version."""
+    from app.services.platform_field_provenance import recipient_digest, recipient_pending
+    info = (order.platform_field_state or {}).get("recipient") or {}
+    pending = recipient_pending(order)
+    if not (pending or info.get("changed")):
+        return
+    if pending:
+        notice = "收件地址待核，禁止按旧址发货"
+        row.update({"客户名称": "待核", "客户联系方式": "待核", "客户地址": notice,
+                    "发货安排": "待核实（暂勿发货）"})
+    elif info.get("historical"):
+        notice = "已发历史收件资料更正，勿重发"
+    else:
+        notice = "收件信息已变更，停用旧图，按本表核对新址"
+    row["订单提醒"] = " · ".join(filter(None, (notice, row.get("订单提醒"))))
+    if image and image.get("archive_id"):
+        stamp = "review" if pending else recipient_digest(order)
+        row["_recipient_archive"] = image["archive_id"]
+        row["_original_name"] = image["name"]
+        row["_original_signature"] = image["signature"]
+        row["_sheet_signature"] = "recipient:" + image["signature"].split(":", 1)[1] + ":" + stamp
+        row["_sheet_name"] = f'{row["工厂下单号"]}_收件更正_{stamp[:12]}.jpg'
+
+
+def _recipient_print(db, row):
+    from html import escape
+    from app.services.platform_field_provenance import recipient_digest, recipient_pending
+    order = db.get(Order, row["_order_id"])
+    record = db.get(ImportedFile, row["_recipient_archive"])
+    info = (order.platform_field_state or {}).get("recipient") or {}
+    pending = recipient_pending(order)
+    stamp = "review" if pending else recipient_digest(order)
+    if (not record or (record.row_summary or {}).get("order_no") != order.order_no
+            or (record.row_summary or {}).get("delivery_superseded")
+            or row["_sheet_signature"] != f"recipient:{record.file_hash}:{stamp}"):
+        raise ValueError("制单与地址版本不一致")
+    if (not pending and not info.get("historical") and row.get("_line_id")
+            and record.row_summary.get("rendered_line")):
+        return _recipient_sheet(db, record, order, db.get(OrderDetail, row["_line_id"]))
+    # No authoritative production snapshot for legacy records: never fabricate a new order.
+    title = "地址待核，禁止发货" if pending else "收件信息更正 · 请勿重复制单或发货"
+    address = "请核实淘宝最新完整收件信息，原地址作废。" if pending else " ".join(
+        str(x or "") for x in (order.customer_name, order.customer_phone, order.customer_address))
+    html = (f'<html><body style="font-size:36px;padding:50px"><h2>{escape(row["工厂下单号"])}</h2>'
+            f'<h3 style="color:#b91c1c">{title}</h3><p>{escape(address)}</p></body></html>')
+    return order_sheet_archive_service._html_to_png(html, width=1684)
+
+
+def retain_unrelated_attachments(db, fields, order_no):
+    names = set(db.scalars(select(ImportedFile.original_filename).where(
+        ImportedFile.kind == "order_sheet_sent",
+        ImportedFile.row_summary["order_no"].as_string() == order_no)))
+    return [{"file_token": item["file_token"]} for item in fields.get("工厂下单图") or []
+            if item.get("file_token") and item.get("name") not in names]
+
+
+def _recipient_attachments(db, app_token, row, fields, cache, bound):
+    """Replace only our verified old image. Keep employee attachments intact."""
+    sig, name = row["_sheet_signature"], row["_sheet_name"]
+    current = fields.get("工厂下单图") or []
+    if len(_remote_attachment_value(fields)) != len(current):
+        raise ValueError("无法识别附件，保留原件待核")
+    token = cache.get(sig)
+    prior = cache.get(bound)
+    kept = []
+    for item in current:
+        filename, key = item.get("name"), item["file_token"]
+        if filename == name or key == token:
+            token = key
+            continue
+        old_archive = (filename == row["_original_name"]
+                       and (not bound or bound == row["_original_signature"]))
+        old_revision = (bound.startswith("recipient:") and filename ==
+                        f'{row["工厂下单号"]}_收件更正_{bound.split(":")[-1][:12]}.jpg')
+        if not (old_archive or old_revision or (prior == key and bound.startswith("recipient:"))):
+            kept.append({"file_token": key})
+    if not token:
+        token = feishu_client.upload_bitable_image(db, app_token, _recipient_print(db, row), name)
+        if not token:
+            raise ValueError("收件更正图上传未返回凭据")
+    cache[sig] = token
+    return [{"file_token": token}] + kept
 
 
 def _sheet_image_bytes(stored_path: str, original_name: str) -> tuple[bytes, str]:
@@ -1635,6 +1747,20 @@ def _sync_unlocked(db: Session, *, include_images: Optional[bool] = None,
                 if not sheet_path:
                     # Missing/stale source is not authority to clear a factory attachment.
                     payload.pop("工厂下单图", None)
+                elif row.get("_recipient_archive"):
+                    if dry_run:
+                        result["deferred_image_uploads"].append({"reason": "preview_no_upload"})
+                    else:
+                        try:
+                            payload["工厂下单图"] = _recipient_attachments(
+                                db, app_token, row, remote_fields, cache,
+                                str(image_bindings.get(entity_key) or ""))
+                            attachment_confirmed = True
+                            if _equivalent(remote_fields.get("工厂下单图"), payload["工厂下单图"]):
+                                image_bindings[entity_key] = sheet_signature
+                        except Exception as exc:
+                            payload.pop("工厂下单图", None)
+                            result["errors"].append(f"{order_no}: 收件更正图待核 {type(exc).__name__}")
                 elif remote is not None and _remote_attachment_matches(
                     remote_fields,
                     signature=str(sheet_signature or ""),

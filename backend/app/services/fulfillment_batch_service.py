@@ -82,6 +82,9 @@ def preview(db, order_no, carrier, tracking_no):
     order = db.scalar(select(Order).where(Order.order_no == order_no).with_for_update())
     if not order or order.platform not in ("淘宝", "taobao"):
         raise ShippingGate("未找到对应淘宝主订单，请先同步订单")
+    from app.services.platform_field_provenance import recipient_pending, recipient_digest
+    if recipient_pending(order):
+        raise ShippingGate("收件信息有变化，核实新址后才能发货")
     if not order.shop:
         raise ShippingGate("订单缺少店铺身份，请先核实店铺")
     if (not order_service.is_in_factory_production(order) or order.is_refill
@@ -108,6 +111,8 @@ def preview(db, order_no, carrier, tracking_no):
                    "sku": c.sku_name, "sku_code": c.sku_code,
                    "qty": str(c.qty), "remark": c.remark or "", "status": c.line_status}
                   for c in children]}
+    if (order.platform_field_state or {}).get("recipient", {}).get("changed"):
+        snapshot["recipient_sha256"] = recipient_digest(order)
     digest = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     return {**snapshot, "snapshot_sha256": digest,
             "has_notes": bool(snapshot["notes"] or any(c.remark for c in children))}
