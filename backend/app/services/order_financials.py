@@ -240,7 +240,16 @@ def returned_expenses(o: Order) -> dict:
 
 def _merged_cost(o, db, group):
     """The bill is for one production job, independently of Taobao link quantities."""
+    from app.services.merged_factory_cost import estimate
     from app.services.verified_parts_cost import verified_rock_cost
+    label = f"畔色{group.number}单，{len(group.children)}条链接合并计费一次"
+    provisional = estimate(o)
+    if provisional is not None:
+        return {"factory_wood": Decimal("0"), "estimate_part": provisional,
+                "packing": Decimal("0"), "precap_total": provisional, "final": provisional,
+                "logistics_component": Decimal("0"), "install_component": Decimal("0"),
+                "merged_factory_no": group.number, "factory_bill_pending": True,
+                "cap_mode": "合并定制暂估", "cap_label": label + "，按净实付的85%暂估，待工厂账单"}
     evidence = verified_rock_cost(db, o)
     wood = _d(o.actual_cost)
     parts = (evidence["amount"] if evidence is not None else
@@ -253,7 +262,6 @@ def _merged_cost(o, db, group):
                o.upstairs_fee is not None else _d(o.est_install))
     total = wood + parts + packing + freight + install
     pending = wood <= 0
-    label = f"畔色{group.number}单，{len(group.children)}条链接合并计费一次"
     return {"factory_wood": wood, "estimate_part": parts + freight + install,
             "packing": packing, "precap_total": total, "final": total,
             "logistics_component": freight, "install_component": install,
@@ -811,7 +819,9 @@ def factory_cost_view(o: Order, db=None, *, breakdown=None) -> dict:
     parts = product - wood - packing
     unallocated = Decimal(0)
     additive = _d(b['precap_total']) == final and parts >= 0 and split_ok
-    if additive and wood == 0 and o.actual_cost is None and b['cap_mode'] == 'none':
+    if b['cap_mode'] == '合并定制暂估':
+        unallocated, parts = product, Decimal(0)
+    elif additive and wood == 0 and o.actual_cost is None and b['cap_mode'] == 'none':
         # A whole-product estimate is not a giant accessory bill. Decompose only
         # when the saved per-order wood/parts components actually reconcile.
         w, p = _d(o.wood_cost_est) + finished_delta, _d(o.est_parts) + parts_delta

@@ -17,6 +17,18 @@ class Group:
     children: frozenset[str]
 
 
+def estimate(order):
+    """One whole-order reserve only. Never use this as a supplier payable."""
+    from app.services.custom_order_reconcile_service import FALLBACK_RATE
+    if (order.is_refill or order.status in ("pending_payment", "cancelled")
+            or order.paid_amount is None or order.actual_cost is not None):
+        return None
+    net = Decimal(str(order.paid_amount)) - Decimal(str(order.refund_amount or 0))
+    if net <= 0:
+        return None
+    return (net * FALLBACK_RATE).quantize(Decimal("0.01"))
+
+
 def _invalidate(session, *_):
     session.info.pop("confirmed_factory_groups", None)
 

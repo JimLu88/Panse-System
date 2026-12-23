@@ -216,7 +216,7 @@ EDGES = [
     edge('factory.merged','factory.merged_cost','归集工厂对账明细','主单或组内子单精确匹配','保留原始编号，同笔不重复','services/factory_recon_import_service.py','def import_factory_recon_xlsx'),
     edge('factory.order','factory.merged_cost','导入工厂账单','仅已确认合并组','与对账明细复用同一计费口径','services/factory_bill_import_service.py','def _apply'),
     edge('factory.merged_cost','factory.order','人工核对整单实账','单一有效工厂单','已付及冲突不可覆盖','api/factory_orders.py','def reconcile_factory_order'),
-    edge('factory.merged_cost','finance.actual','实账按整单纳入利润','已确认合并且有工厂实账','不按链接个数放大，不将补差认作整单非产品','services/order_financials.py','def _merged_cost'),
+    edge('factory.merged_cost','finance.actual','整单计费一次','已确认合并，账单前按净实付85%暂估，账单后改用实账','不按链接个数放大，不将补差认作整单非产品，暂估不写工厂应付','services/order_financials.py','def _merged_cost'),
     edge('factory.merged_cost','finance.factory_view','整单成本明细','明确合并制单','分项只列一次，缺实账显示待核','services/order_cost_service.py','def _combined_cost'),
     edge('factory.merged','factory.order','工厂对账预览','未到工厂账单','区分未知与账单零元','services/factory_recon_service.py','def preview_from_orders'),
     edge('factory.merged','finance.actual','禁止单独修改实账','订单编辑涉及合并主单成本','防止工厂与财务金额不同','api/orders.py','def update_order',kind='protect'),

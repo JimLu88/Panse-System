@@ -150,7 +150,9 @@ export default function FactoryOrdersPage() {
     { title: 'SKU', dataIndex: 'sku', width: 120, ellipsis: true, render: (v: string) => v || '—' },
     { title: '数量', dataIndex: 'qty', width: 64, align: 'right' as const,
       render: (qty: number, r: FactoryOrderRow) => r.merged_factory_no ? '1 单' : qty },
-    { title: '推算成本', dataIndex: 'expected_amount', width: 110, align: 'right' as const, render: money },
+    { title: '推算成本', dataIndex: 'expected_amount', width: 135, align: 'right' as const,
+      render: (v: number | null, r: FactoryOrderRow) => r.merged_estimate != null
+        ? <span title="净实付的85%，未计入工厂应付">暂估 {money(r.merged_estimate)}</span> : money(v) },
     { title: '工厂实际', dataIndex: 'factory_bill_amount', width: 110, align: 'right' as const, render: money },
     {
       title: '差异', dataIndex: 'diff', width: 110, align: 'right' as const,
@@ -295,6 +297,7 @@ export default function FactoryOrdersPage() {
             tone={r.reconciled ? 'done' : 'wait'}
             fields={[
               { label: '工厂单', value: r.merged_factory_no ? `${r.factory_order_no} · 畔色${r.merged_factory_no} 合并计费` : r.factory_order_no },
+              ...(r.merged_estimate != null ? [{ label: '整单暂估', value: money(r.merged_estimate) }] : []),
               { label: '工厂', value: r.factory_name || '—' },
               { label: '支付', value: r.no_factory_cost ? '无需支付' : r.payment_status === 'paid' ? '已付' : '未付' },
               ...(r.payment_status === 'paid' ? [] : [{ label: '待付原因', value: r.unpaid_reason || '待人工判断' }]),
@@ -331,6 +334,7 @@ export default function FactoryOrdersPage() {
           <Text type="secondary">
             {editing.merged_factory_no
               ? <>畔色{editing.merged_factory_no} 单 · 请只填一次整单工厂账单金额。<br />
+                  {editing.merged_estimate != null && <>整单暂估 {money(editing.merged_estimate)}，未计入工厂应付。<br /></>}
                   主单 {editing.platform_order_no}<br />合并子单 {editing.merged_sub_orders?.join('、')}</>
               : <>推算成本 {money(editing.expected_amount)} · 产品 {editing.product_name || '—'} · 数量 {editing.qty}</>}
           </Text>

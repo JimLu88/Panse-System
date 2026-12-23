@@ -96,6 +96,12 @@ def test_manual_link_and_expenses_once(db_session):
     o.actual_logistics = o.actual_freight = 50
     o.actual_install = o.install_fee = 30
     db.commit()
+    assert fin.physical_cost(o) == Decimal("10184.02")
+    assert fin.factory_cost_view(o)["unallocated"] == Decimal("10184.02")
+    assert fin.factory_cost_view(o)["parts"] == 0
+    assert fin.cost_breakdown(o, fin.load_coefficients(db))["total"] == (
+        Decimal("10184.02") + fin.platform_deduction(o, fin.load_coefficients(db))
+        + fin.order_tax(o, fin.load_coefficients(db)))
     factory_orders.reconcile_factory_order(fo.factory_order_no, factory_orders.ReconcileIn(
         factory_bill_amount=1000), db)
     assert o.actual_cost == fo.factory_bill_amount == 1000
@@ -188,3 +194,23 @@ def test_aliases_do_not_merge_conflicting_source_documents(db_session):
     assert len(result["unmatched"]) == 2
     assert o.actual_cost is fo.factory_bill_amount is None
     assert not db.query(FactoryReconItem).count()
+
+
+@pytest.mark.parametrize("paid,refund,expected", [
+    ("8580", "0", "7293"), ("5065.56", "0", "4305.73"), ("11981.20", "0", "10184.02"),
+    ("4723", "0", "4014.55"), ("8580", "580", "6800")])
+def test_whole_order_reserve_once(db_session, paid, refund, expected):
+    o, fo = seed(db_session)
+    o.paid_amount = Decimal(paid)
+    o.refund_amount = Decimal(refund)
+    db_session.flush()
+    assert order_cost_service.recompute_and_save(db_session, o).total_cost == Decimal(expected)
+    assert fin.physical_cost(o) == Decimal(expected)
+    assert fo.factory_bill_amount is o.actual_cost is None
+    assert merged.estimate(o) == Decimal(expected)
+    view = factory_orders.list_factory_orders(None, None, False, False, None, None, db_session)
+    assert view["rows"][0]["merged_estimate"] == float(expected)
+    assert view["summary"]["unpaid_sum"] == 0 and not view["rows"][0]["reconciled"]
+    assert fin.factory_cost_view(o)["estimated"]
+    o.refund_amount = o.paid_amount
+    assert merged.estimate(o) is None

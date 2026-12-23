@@ -6,6 +6,7 @@ export interface FactoryOrderRow {
   factory_order_no: string;
   merged_factory_no?: number | null;
   merged_sub_orders?: string[];
+  merged_estimate?: number | null;
   platform_order_no: string | null;
   factory_name: string | null;
   order_date: string | null;

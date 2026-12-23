@@ -59,7 +59,7 @@ def _unpaid_reason(fo: FactoryOrder, exp: Optional[Decimal], act: Optional[Decim
     return "已有工厂账单，尚未匹配付款流水或月结销账"
 
 
-def _row(fo: FactoryOrder, group=None) -> dict:
+def _row(fo: FactoryOrder, group=None, provisional=None) -> dict:
     exp = _expected(fo) if not group else fo.expected_amount
     act = Decimal(str(fo.factory_bill_amount)).quantize(_CENTS) if fo.factory_bill_amount is not None else None
     no_factory_cost = _has_no_factory_cost(fo)
@@ -69,6 +69,7 @@ def _row(fo: FactoryOrder, group=None) -> dict:
         "factory_order_no": fo.factory_order_no,
         "merged_factory_no": group.number if group else None,
         "merged_sub_orders": sorted(group.children) if group else [],
+        "merged_estimate": float(provisional) if provisional is not None else None,
         "platform_order_no": fo.platform_order_no,
         "factory_name": fo.factory_name,
         "order_date": fo.order_date.isoformat() if fo.order_date else None,
@@ -160,7 +161,12 @@ def list_factory_orders(
     stmt = factory_settlement_service._apply_product_search(stmt, product_search)
     # 月表基于同一工厂/产品范围内的全部记录计算，不受当前月份和支付筛选影响。
     groups = merged_factory_cost.groups(db)
-    all_rows = [_row(fo, groups.get(fo.platform_order_no)) for fo in db.execute(stmt).scalars().all()]
+    reserves = {o.id: merged_factory_cost.estimate(o) for o in db.scalars(
+        select(Order).where(Order.order_no.in_(groups.keys())))} if groups else {}
+    all_rows = [_row(fo, groups.get(fo.platform_order_no),
+                     reserves.get(fo.source_order_id) if fo.factory_bill_amount is None
+                     and fo.platform_order_no in groups else None)
+                for fo in db.execute(stmt).scalars().all()]
     rows = all_rows
     if payment_status:
         rows = [
