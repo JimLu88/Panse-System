@@ -74,6 +74,9 @@ def physical_lines(
 
 
 def line_is_factory_eligible(db: Session, line: OrderDetail, order: Order | None) -> bool:
+    # Post-push audits also check children regardless of factory_delivery_required.
+    if getattr(line, "factory_delivery_state", None) == "merged":
+        return False
     if order is None or order.is_refill or (order.status or "") not in {"paid", "production"}:
         return False
     if (order.platform_field_state or {}).get('shipping_only'):

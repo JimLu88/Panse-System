@@ -975,7 +975,11 @@ def _persist_order_lines(
                 if k == "qty" and ln.get("qty") in (None, ""):
                     continue
                 setattr(row, k, v)
-            if enable_factory_delivery:
+            # The sales detail stays importable after an explicit factory merge.
+            # A fresh report must not restore a withdrawn work order.
+            if row.factory_delivery_state == "merged":
+                row.factory_delivery_required = False
+            elif enable_factory_delivery:
                 row.factory_delivery_required = True
         else:
             db.add(OrderDetail(
