@@ -303,6 +303,19 @@ def regular_size_cost(db: Session, order: Order) -> tuple[Optional[Decimal], str
     return base.quantize(_CENTS), kind
 
 
+def _combined_cost(db, order):
+    from app.services import merged_factory_cost, order_financials
+    if not merged_factory_cost.cost_group(db, order):
+        return None
+    b = order_financials.physical_cost_breakdown(order, db, allow_regular_size=False)
+    if not b.get("merged_factory_no"):
+        return None
+    return CostBreakdown(order_no=order.order_no, sku_code=order.sku_code, qty=1,
+                         unit_cost=b["final"], total_cost=b["final"],
+                         resolved=not b["factory_bill_pending"], cost_incomplete=b["factory_bill_pending"],
+                         note=b["cap_label"])
+
+
 def compute(db: Session, order: Order) -> CostBreakdown:
     """反推一条订单的理论成本, 返回明细 (不写库).
 
@@ -313,6 +326,9 @@ def compute(db: Session, order: Order) -> CostBreakdown:
     BOM 路径细节: 普通物料按 materials.price; 木作物料 (WD- 前缀) 按定价表
     PricingSku.wood_cost, 整套只计第一条 WD 行, 避免重复累加。
     """
+    combined = _combined_cost(db, order)
+    if combined:
+        return combined
     sku_code = _resolve_sku_code(db, order)
     _is_custom_order = order.is_custom or sku_utils.is_custom_sku_code(order.sku_code, order.product_code)
 
@@ -865,6 +881,9 @@ def recompute_and_save(db: Session, order: Order, *, ratios: Optional[dict] = No
     传 ratios (类目/全店成本率) 时, BOM/定价表都查不到的订单按 实付×成本率 兜底 (用户拍板 2026-06-17),
     标记为「估算」并由 auto_cost_backfill 写异常待人工补实际成本。
     """
+    combined = _combined_cost(db, order)
+    if combined:
+        return combined  # never copy a bill into theoretical_cost or multiply by link count
     # Establish completeness before touching any stored estimate. Missing child
     # pricing/quantity cannot authorize a fallback to the parent's first SKU.
     _lines, _multiple = _purchase_lines_for_cost(db, order)

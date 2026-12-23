@@ -4,6 +4,8 @@ import { api } from './base';
 export interface FactoryOrderRow {
   id: number;
   factory_order_no: string;
+  merged_factory_no?: number | null;
+  merged_sub_orders?: string[];
   platform_order_no: string | null;
   factory_name: string | null;
   order_date: string | null;

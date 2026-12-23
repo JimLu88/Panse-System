@@ -22,7 +22,7 @@ from app.models.auth import User
 from app.models.bom import BomLine
 from app.models.material import Material
 from app.models.order import FactoryOrder, Order
-from app.services import factory_settlement_service
+from app.services import factory_settlement_service, merged_factory_cost
 
 router = APIRouter(prefix="/api/factory-orders", tags=["factory-orders"])
 _CENTS = Decimal("0.01")
@@ -59,14 +59,16 @@ def _unpaid_reason(fo: FactoryOrder, exp: Optional[Decimal], act: Optional[Decim
     return "已有工厂账单，尚未匹配付款流水或月结销账"
 
 
-def _row(fo: FactoryOrder) -> dict:
-    exp = _expected(fo)
+def _row(fo: FactoryOrder, group=None) -> dict:
+    exp = _expected(fo) if not group else fo.expected_amount
     act = Decimal(str(fo.factory_bill_amount)).quantize(_CENTS) if fo.factory_bill_amount is not None else None
     no_factory_cost = _has_no_factory_cost(fo)
     diff = None if no_factory_cost else ((exp - act).quantize(_CENTS) if (exp is not None and act is not None) else None)
     return {
         "id": fo.id,
         "factory_order_no": fo.factory_order_no,
+        "merged_factory_no": group.number if group else None,
+        "merged_sub_orders": sorted(group.children) if group else [],
         "platform_order_no": fo.platform_order_no,
         "factory_name": fo.factory_name,
         "order_date": fo.order_date.isoformat() if fo.order_date else None,
@@ -157,7 +159,8 @@ def list_factory_orders(
         stmt = stmt.where(FactoryOrder.factory_name == factory)
     stmt = factory_settlement_service._apply_product_search(stmt, product_search)
     # 月表基于同一工厂/产品范围内的全部记录计算，不受当前月份和支付筛选影响。
-    all_rows = [_row(fo) for fo in db.execute(stmt).scalars().all()]
+    groups = merged_factory_cost.groups(db)
+    all_rows = [_row(fo, groups.get(fo.platform_order_no)) for fo in db.execute(stmt).scalars().all()]
     rows = all_rows
     if payment_status:
         rows = [
@@ -256,6 +259,16 @@ def reconcile_factory_order(
     if fo is None:
         raise HTTPException(404, "工厂单不存在")
     target_cost_type = body.factory_cost_type or fo.factory_cost_type or "normal"
+    if body.factory_bill_amount is not None or body.factory_cost_type is not None:
+        group = merged_factory_cost.aliases(db).get(fo.platform_order_no)
+        if group:
+            if target_cost_type != "normal":
+                raise HTTPException(409, "合并主单不能作为补差单清零")
+            if body.factory_bill_amount is not None:
+                try:
+                    merged_factory_cost.manual_total(db, group, fo, body.factory_bill_amount)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
     if target_cost_type == _NO_FACTORY_COST_TYPE:
         primary_order_no = (body.related_primary_order_no or fo.related_primary_order_no or "").strip()
         if not primary_order_no:
@@ -282,7 +295,7 @@ def reconcile_factory_order(
         fo.unpaid_reason_note = body.unpaid_reason_note.strip() or None
     db.commit()
     db.refresh(fo)
-    return _row(fo)
+    return _row(fo, merged_factory_cost.groups(db).get(fo.platform_order_no))
 
 
 @router.post("/{factory_order_no}/receive-restock")

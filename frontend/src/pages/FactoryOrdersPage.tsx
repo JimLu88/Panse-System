@@ -139,7 +139,8 @@ export default function FactoryOrdersPage() {
     { title: '平台订单号', dataIndex: 'platform_order_no', width: 170, render: (v: string) => v || '—' },
     {
       title: '工厂费用类型', dataIndex: 'factory_cost_type', width: 160,
-      render: (v: FactoryOrderRow['factory_cost_type']) =>
+      render: (v: FactoryOrderRow['factory_cost_type'], r: FactoryOrderRow) =>
+        r.merged_factory_no ? <Tag color="blue">畔色{r.merged_factory_no} · 合并计费</Tag> :
         v === 'same_order_topup' ? <Tag color="purple">同订单补差·不计费</Tag> : <Tag>正常计费</Tag>,
     },
     { title: '关联订单1', dataIndex: 'related_primary_order_no', width: 170, render: (v: string) => v || '—' },
@@ -147,7 +148,8 @@ export default function FactoryOrdersPage() {
     { title: '下单日期', dataIndex: 'order_date', width: 110, render: (v: string) => v || '—' },
     { title: '产品', dataIndex: 'product_name', ellipsis: true },
     { title: 'SKU', dataIndex: 'sku', width: 120, ellipsis: true, render: (v: string) => v || '—' },
-    { title: '数量', dataIndex: 'qty', width: 64, align: 'right' as const },
+    { title: '数量', dataIndex: 'qty', width: 64, align: 'right' as const,
+      render: (qty: number, r: FactoryOrderRow) => r.merged_factory_no ? '1 单' : qty },
     { title: '推算成本', dataIndex: 'expected_amount', width: 110, align: 'right' as const, render: money },
     { title: '工厂实际', dataIndex: 'factory_bill_amount', width: 110, align: 'right' as const, render: money },
     {
@@ -292,7 +294,7 @@ export default function FactoryOrdersPage() {
             status={r.reconciled ? '已核对' : '待核对'}
             tone={r.reconciled ? 'done' : 'wait'}
             fields={[
-              { label: '工厂单', value: r.factory_order_no },
+              { label: '工厂单', value: r.merged_factory_no ? `${r.factory_order_no} · 畔色${r.merged_factory_no} 合并计费` : r.factory_order_no },
               { label: '工厂', value: r.factory_name || '—' },
               { label: '支付', value: r.no_factory_cost ? '无需支付' : r.payment_status === 'paid' ? '已付' : '未付' },
               ...(r.payment_status === 'paid' ? [] : [{ label: '待付原因', value: r.unpaid_reason || '待人工判断' }]),
@@ -327,12 +329,15 @@ export default function FactoryOrdersPage() {
       >
         {editing && (
           <Text type="secondary">
-            推算成本 {money(editing.expected_amount)} · 产品 {editing.product_name || '—'} · 数量 {editing.qty}
+            {editing.merged_factory_no
+              ? <>畔色{editing.merged_factory_no} 单 · 请只填一次整单工厂账单金额。<br />
+                  主单 {editing.platform_order_no}<br />合并子单 {editing.merged_sub_orders?.join('、')}</>
+              : <>推算成本 {money(editing.expected_amount)} · 产品 {editing.product_name || '—'} · 数量 {editing.qty}</>}
           </Text>
         )}
         <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
           <Form.Item label="工厂费用类型" name="factory_cost_type" rules={[{ required: true, message: '请选择工厂费用类型' }]}>
-            <Select options={[
+            <Select disabled={!!editing?.merged_factory_no} options={[
               { label: '正常工厂订单（计入工厂费用）', value: 'normal' },
               { label: '同订单补差价（工厂不产生费用）', value: 'same_order_topup' },
             ]} />

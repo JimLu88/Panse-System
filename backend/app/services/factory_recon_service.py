@@ -45,10 +45,14 @@ def preview_from_orders(db: Session, *, limit: int = 2000) -> dict:
             if tc is not None:
                 theo[no] = tc
     rows = []
+    from app.services.merged_factory_cost import groups
+    merged = groups(db)
     for fo in fos[:limit]:
         payable = fo.factory_bill_amount
         src = "工厂账单额"
-        if payable is None and fo.platform_order_no and fo.platform_order_no in theo:
+        if payable is None and fo.platform_order_no in merged:
+            src = f"畔色{merged[fo.platform_order_no].number}单合并计费，待工厂账单"
+        elif payable is None and fo.platform_order_no and fo.platform_order_no in theo:
             payable = theo[fo.platform_order_no]
             src = "订单理论成本(预估)"
         rows.append({
@@ -57,7 +61,7 @@ def preview_from_orders(db: Session, *, limit: int = 2000) -> dict:
             "internal_order_no": fo.internal_order_no,
             "factory_name": fo.factory_name,
             "payable": float(payable) if payable is not None else None,
-            "payable_source": src if payable is not None else "未知(无账单额/无理论成本)",
+            "payable_source": src if payable is not None or fo.platform_order_no in merged else "未知(无账单额/无理论成本)",
             "order_date": fo.order_date.isoformat() if fo.order_date else None,
         })
     total_payable = sum((r["payable"] or 0) for r in rows)

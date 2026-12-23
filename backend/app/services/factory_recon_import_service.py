@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.models.factory_recon_item import FactoryReconItem
 from app.models.order import Order
+from app.services import merged_factory_cost
 
 # 表头别名 → 字段
 _HEADER_MAP = {
@@ -31,7 +32,7 @@ _HEADER_MAP = {
     "订单号2": "extra_order_no1", "订单2": "extra_order_no1",
     "追加订单号1": "extra_order_no1", "追加订单号一": "extra_order_no1",
     "追加订单号2": "extra_order_no2", "追加订单号二": "extra_order_no2",
-    "详情": "detail",
+    "详情": "detail", "货物": "detail",
     "数量": "qty",
     "价格": "settle_price", "结算价": "settle_price", "工厂价": "settle_price",
     "客户信息": "customer_info", "客户": "customer_info",
@@ -151,6 +152,9 @@ def import_factory_recon_xlsx(db: Session, content: bytes) -> FactoryReconImport
     seen_keys: set = set()
     unmapped: set = set()
     new_order_ids: set = set()   # 本次导入新出现的订单号(含追加) — 仅回填这些, 避免跨批/跨表重复累加
+    aliases = merged_factory_cost.aliases(db)
+    combined = {}
+    blocked = set()
 
     for ws in wb.worksheets:
         rows = list(ws.iter_rows(values_only=True))
@@ -186,6 +190,8 @@ def import_factory_recon_xlsx(db: Session, content: bytes) -> FactoryReconImport
                     rec[fld] = val
 
             order_no = _to_str(rec.get("order_no"))
+            group = next((aliases[n] for n in (order_no, _to_str(rec.get("extra_order_no1")),
+                          _to_str(rec.get("extra_order_no2"))) if n in aliases), None)
             doc_no = _to_str(rec.get("doc_no"))
             settle_price = _dec(rec.get("settle_price"))
             detail = _to_str(rec.get("detail"))
@@ -202,6 +208,8 @@ def import_factory_recon_xlsx(db: Session, content: bytes) -> FactoryReconImport
             if settle_price is None and not order_no and not doc_no:
                 continue
             if settle_price is None:
+                if group:
+                    blocked.add(group)
                 rep.skipped_invalid += 1
                 continue
 
@@ -211,7 +219,7 @@ def import_factory_recon_xlsx(db: Session, content: bytes) -> FactoryReconImport
                 if file_seen_before:
                     rep.skipped_duplicate += 1
                     continue
-            else:
+            elif not group:
                 key = _dedup_key(ws.title, doc_no, order_no, detail, customer, order_date, qty, settle_price)
                 if key in existing_keys or key in seen_keys:
                     rep.skipped_duplicate += 1
@@ -234,6 +242,9 @@ def import_factory_recon_xlsx(db: Session, content: bytes) -> FactoryReconImport
                 remark="; ".join(remarks) if remarks else None,
                 source="import",
             )
+            if group:
+                combined.setdefault(group, []).append(item)
+                continue
             db.add(item)
             rep.inserted += 1
             sheet_inserted += 1
@@ -244,7 +255,22 @@ def import_factory_recon_xlsx(db: Session, content: bytes) -> FactoryReconImport
 
     db.flush()
     rep.unmapped_columns = sorted(unmapped)
-    rep.backfilled_cost = backfill_order_actual_cost(db, restrict_to=new_order_ids or None)
+    rep.backfilled_cost = backfill_order_actual_cost(db, restrict_to=new_order_ids)
+    counts = {s["sheet"]: s for s in rep.sheets}
+    for group, items in sorted(combined.items(), key=lambda pair: pair[0].parent):
+        try:
+            if group in blocked:
+                raise ValueError("同组有未确认的金额")
+            inserts, changed = merged_factory_cost.apply_items(db, group, items)
+        except ValueError as exc:
+            rep.errors.append(f"畔色{group.number}单：{exc}")
+            rep.skipped_invalid += len(items)
+            continue
+        rep.backfilled_cost += int(changed)
+        rep.inserted += len(inserts)
+        rep.skipped_duplicate += len(items) - len(inserts)
+        for row in inserts:
+            counts[row.source_sheet]["inserted"] += 1
     db.flush()
     return rep
 
@@ -273,6 +299,9 @@ def backfill_order_actual_cost(db: Session, restrict_to: Optional[set] = None) -
         for no in (it.order_no, it.extra_order_no1, it.extra_order_no2):
             if (no or "").strip():
                 cands.add(no.strip())
+    # Explicit merges have already been posted against their canonical parent.
+    # A later global backfill must not count split children or bypass conflicts.
+    cands.difference_update(merged_factory_cost.aliases(db))
     if not cands:
         return 0
     existing = {

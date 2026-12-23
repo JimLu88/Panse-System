@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -31,6 +32,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.order import FactoryOrder
+from app.models.factory_recon_item import FactoryReconItem
+from app.services import merged_factory_cost, factory_recon_import_service as recon
 
 _log = logging.getLogger("panse.factory_bill")
 
@@ -46,6 +49,7 @@ class BillLine:
     price: Optional[Decimal] = None       # 工厂价格(实收); None=价格非数字
     price_raw: Any = None
     sheet: Optional[str] = None
+    metadata: dict = field(default_factory=dict)
 
 
 def _is_order_no(v: Any) -> bool:
@@ -82,6 +86,9 @@ def _build_colmap(header: list[Any]) -> dict[str, int]:
     cmap: dict[str, int] = {}
     for i, c in enumerate(header):
         cc = (_norm(c) or "").replace(" ", "")
+        field_name = recon._HEADER_MAP.get(cc)
+        if field_name in ("doc_no", "order_date", "ship_date", "customer_info", "remark"):
+            cmap[field_name] = i
         # 部分工厂表把追加单直接写成「订单号2/订单2」；它是同一订单补差，
         # 账单价格只属于订单1，不能再给订单2生成一笔工厂待付。
         if any(token in cc for token in ("订单号2", "订单2")):
@@ -94,14 +101,14 @@ def _build_colmap(header: list[Any]) -> dict[str, int]:
             cmap["product"] = i
         elif "数量" in cc and "qty" not in cmap:
             cmap["qty"] = i
-        elif "价格" in cc and "price" not in cmap:
+        elif ("价格" in cc or cc in ("结算价", "工厂价")) and "price" not in cmap:
             cmap["price"] = i
     return cmap
 
 
 def _looks_like_header(row: list[Any]) -> bool:
     cells = {(_norm(c) or "").replace(" ", "") for c in row}
-    return any("订单号" in c for c in cells) and any("价格" in c for c in cells)
+    return any("订单号" in c for c in cells) and any("价格" in c or c in ("结算价", "工厂价") for c in cells)
 
 
 def parse_sheet_rows(rows: list[list[Any]]) -> tuple[list[BillLine], list[dict], list[dict]]:
@@ -151,7 +158,10 @@ def parse_sheet_rows(rows: list[list[Any]]) -> tuple[list[BillLine], list[dict],
                 qty = int(float(str(row[qi])))
             except (ValueError, TypeError):
                 qty = None
-        lines.append(BillLine(order_no=order_no.strip(), extra_nos=extras,
+        metadata = {k: (recon._to_date(row[i]) if k.endswith("_date") else _norm(row[i]))
+                    for k, i in colmap.items() if i < len(row)
+                    and k in ("doc_no", "order_date", "ship_date", "customer_info", "remark")}
+        lines.append(BillLine(order_no=order_no.strip(), extra_nos=extras, metadata=metadata,
                               product=product, qty=qty,
                               price=_to_decimal(price_raw), price_raw=price_raw))
     return lines, skipped, subtotals
@@ -176,7 +186,7 @@ def parse_workbook(file_bytes: bytes, sheet_name: Optional[str] = None):
     return all_lines, all_skipped, all_sub
 
 
-def _apply(db: Session, lines: list[BillLine]) -> dict:
+def _apply(db: Session, lines: list[BillLine], *, file_hash=None) -> dict:
     """按订单号(含追加号)匹配未作废工厂单, 汇总写 factory_bill_amount。
 
     同一平台订单可能在账单里拆成多行(例如两个 SKU/两件产品)，必须先求和后写入；
@@ -190,7 +200,19 @@ def _apply(db: Session, lines: list[BillLine]) -> dict:
     unmatched: list[dict] = []
     matched_totals: dict[int, Decimal] = {}
     matched_orders: dict[int, FactoryOrder] = {}
+    aliases = merged_factory_cost.aliases(db)
+    combined = {}
     for ln in lines:
+        group = next((aliases[n] for n in [ln.order_no, *ln.extra_nos] if n in aliases), None)
+        if group:
+            non_numeric += int(ln.price is None)
+            extra1, extra2 = (ln.extra_nos + [None, None])[:2]
+            combined.setdefault(group, []).append(FactoryReconItem(
+                order_no=ln.order_no, extra_order_no1=extra1, extra_order_no2=extra2,
+                source_sheet=ln.sheet, source_file_hash=file_hash, detail=ln.product,
+                qty=ln.qty if ln.qty is not None else 1, settle_price=ln.price,
+                source="import", **ln.metadata))
+            continue
         if ln.price is None:
             non_numeric += 1
             unmatched.append({"order_no": ln.order_no, "product": (ln.product or "")[:30],
@@ -226,6 +248,14 @@ def _apply(db: Session, lines: list[BillLine]) -> dict:
         matched_orders[fo.id] = fo
         matched_totals[fo.id] = matched_totals.get(fo.id, Decimal("0")) + ln.price
 
+    for group, items in sorted(combined.items(), key=lambda pair: pair[0].parent):
+        try:
+            _, changed = merged_factory_cost.apply_items(db, group, items)
+        except ValueError as exc:
+            unmatched.extend({"order_no": item.order_no, "reason": str(exc)} for item in items)
+            continue
+        updated += int(changed)
+        unchanged += int(not changed)
     for fo_id, total in matched_totals.items():
         fo = matched_orders[fo_id]
         if fo.factory_bill_amount is not None and Decimal(str(fo.factory_bill_amount)) == total:
@@ -241,7 +271,7 @@ def import_bill(db: Session, file_bytes: bytes, *, sheet_name: Optional[str] = N
                 dry_run: bool = False) -> dict:
     """入口①: 解析整份(或指定 sheet)工厂对账单 → 写工厂实际。"""
     lines, skipped, subtotals = parse_workbook(file_bytes, sheet_name=sheet_name)
-    res = _apply(db, lines)
+    res = _apply(db, lines, file_hash=hashlib.sha256(file_bytes).hexdigest())
     if dry_run:
         db.rollback()
     else:

@@ -682,6 +682,10 @@ def update_order(order_id: int, payload: OrderUpdate, db: Session = Depends(get_
     o = db.get(Order, order_id)
     if not o:
         raise HTTPException(404, "order not found")
+    if "actual_cost" in payload.model_fields_set and payload.actual_cost != o.actual_cost:
+        from app.services.merged_factory_cost import cost_group
+        if cost_group(db, o):
+            raise HTTPException(409, "合并定制单请在工厂下单表逐单核对整单实账，避免两处金额不一致")
     # 人工编辑 → 统一历史档案 (本路由无登录依赖, actor 记空)
     from app.services import field_change_service
     field_change_service.diff_and_apply(

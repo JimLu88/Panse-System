@@ -238,6 +238,30 @@ def returned_expenses(o: Order) -> dict:
     return {"packing": packing, "freight": freight, "install": install}
 
 
+def _merged_cost(o, db, group):
+    """The bill is for one production job, independently of Taobao link quantities."""
+    from app.services.verified_parts_cost import verified_rock_cost
+    evidence = verified_rock_cost(db, o)
+    wood = _d(o.actual_cost)
+    parts = (evidence["amount"] if evidence is not None else
+             _d(o.est_parts) if _d(o.est_parts) > 0 else _d(o.actual_parts))
+    packing = _d(o.actual_packing if o.actual_packing is not None else o.est_packing)
+    freight = _d(o.actual_logistics if o.actual_logistics is not None else
+                 o.actual_freight if o.actual_freight is not None else o.est_logistics)
+    install = (_d(o.actual_install) if o.actual_install is not None else
+               _d(o.install_fee) + _d(o.upstairs_fee) if o.install_fee is not None or
+               o.upstairs_fee is not None else _d(o.est_install))
+    total = wood + parts + packing + freight + install
+    pending = wood <= 0
+    label = f"畔色{group.number}单，{len(group.children)}条链接合并计费一次"
+    return {"factory_wood": wood, "estimate_part": parts + freight + install,
+            "packing": packing, "precap_total": total, "final": total,
+            "logistics_component": freight, "install_component": install,
+            "parts_evidence": evidence, "merged_factory_no": group.number,
+            "factory_bill_pending": pending, "cap_mode": "合并定制待核" if pending else "合并定制实账",
+            "cap_label": label + ("，缺工厂账单，仅列已知分项" if pending else "，工厂账单已归主单")}
+
+
 def _legacy_physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=True) -> dict:
     """物理产品成本(商品成本)的加法拆解 + 封顶 —— 供逐单核对导出逐项公式回推。physical_cost() 复用本函数。
 
@@ -286,6 +310,11 @@ def _legacy_physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=Tru
         paid = Decimal("0")
     _is_custom = bool(getattr(o, "is_custom", False)) or sku_utils.is_custom_sku_code(
         getattr(o, "sku_code", None), getattr(o, "product_code", None))
+
+    from app.services.merged_factory_cost import cost_group
+    group = cost_group(db, o)
+    if group:
+        return _merged_cost(o, db, group)
 
     # 插座追加固定价 (用户拍板 2026-07-14): 不限产品名, 备注纯插座(混大件自动排除) 且
     # 毛实付为 100 的倍数(插座零售 100/个) → 成本 = 55×数量 + 运费8, 账单一概不吃
@@ -710,7 +739,8 @@ def cost_breakdown(o: Order, coef: dict, as_avg: Decimal = Decimal("0"),
     paid = _d(o.paid_amount)
     # Reporting must not revalue a mixed/custom order from a length-only match.
     # Keep the existing monthly valuation unless exact procurement evidence replaces it.
-    phys = physical_cost(o, db, allow_regular_size=False)
+    physical_detail = physical_cost_breakdown(o, db, allow_regular_size=False)
+    phys = physical_detail["final"]
     # 双算护栏(2026-06-20): theoretical_cost(=定价表物理总成本)已内含预测物流+安装;
     # 用 theoretical 的单不再单独加运费/安装行(否则双算)。
     # 已补非木作的工厂账单单(wood_cost_est 非空): physical_cost 已用 theoretical 的非木作部分
@@ -719,7 +749,9 @@ def cost_breakdown(o: Order, coef: dict, as_avg: Decimal = Decimal("0"),
     # 仅"未补非木作的纯工厂账单单"(actual_cost 非空 且 wood_cost_est 空 且 非定制)才单独加实际运费/安装(向后兼容)。
     _is_custom_o = bool(getattr(o, "is_custom", False)) or sku_utils.is_custom_sku_code(
         getattr(o, "sku_code", None), getattr(o, "product_code", None))
-    if _sample_fixed_blocks(o) is not None:
+    if physical_detail.get("merged_factory_no"):
+        freight = install = Decimal("0")  # already included exactly once
+    elif _sample_fixed_blocks(o) is not None:
         # 样块固定值 (用户拍板 2026-07-11): 运费固定5元/单(小包快递, 不在大件物流账单里), 无安装。
         # 与 physical 的样块固定分支同判定; 不读 actual_freight(固定口径, 免数据污染)。
         freight = _SAMPLE_CFG["freight"]
@@ -796,7 +828,7 @@ def factory_cost_view(o: Order, db=None, *, breakdown=None) -> dict:
     verified_parts = sum((_d(e['replaced_estimate']) for e in applied if e['kind']=='accessory'), Decimal(0))
     all_parts_verified = (any(e['kind']=='accessory' for e in applied)
                           and o.est_parts is not None and verified_parts == _d(o.est_parts))
-    estimated = bool(unallocated or (wood and o.actual_cost is None and not any(e['kind']=='finished_goods' for e in applied))
+    estimated = bool(b.get("factory_bill_pending") or unallocated or (wood and o.actual_cost is None and not any(e['kind']=='finished_goods' for e in applied))
                      or (packing and o.actual_packing is None)
                      or (parts and (not evidence or evidence['remaining_estimate'] > 0) and not all_parts_verified))
     return {'product': product, 'wood': wood, 'parts': parts, 'packing': packing,
