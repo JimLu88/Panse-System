@@ -642,6 +642,9 @@ def physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=True) -> di
     session = db if db is not None else object_session(o) if isinstance(o, Order) else None
     if session is None or not getattr(o, 'id', None):
         return result
+    if isinstance(o, Order) and result.get("final") == 0 and result.get("cap_mode") in ("none", "非产品归零"):
+        from app.services.legacy_order_evidence import missing_import_cost
+        result = missing_import_cost(session, o, result) or result
     from app.services.purchase_cost_link_service import has_active_link
     if not has_active_link(session, o.id):
         return result
@@ -841,7 +844,7 @@ def factory_cost_view(o: Order, db=None, *, breakdown=None) -> dict:
     parts = product - wood - packing
     unallocated = Decimal(0)
     additive = _d(b['precap_total']) == final and parts >= 0 and split_ok
-    if b['cap_mode'] == '合并定制暂估':
+    if b['cap_mode'] in ('合并定制暂估', '同规格组合暂估', '子单原价暂估', '定制整单暂估'):
         unallocated, parts = product, Decimal(0)
     elif additive and wood == 0 and o.actual_cost is None and b['cap_mode'] == 'none':
         # A whole-product estimate is not a giant accessory bill. Decompose only
@@ -947,6 +950,16 @@ def refill_cost(db: Session, start: date, end: date, coef: dict) -> dict:
             "freight": freight.quantize(Decimal("0.01")), "commission": commission, "total": total}
 
 
+def report_terms(o, refunds, aftersales):
+    """Apply a verified margin refund to net sales once, removing only its own mirror."""
+    recorded = _d(o.refund_amount)
+    amount, mirrored = refunds.get(o.order_no, (Decimal(0), Decimal(0)))
+    if (recorded == 0 and 0 < amount <= _d(o.paid_amount) and not o.is_refill
+            and 0 <= mirrored <= aftersales):
+        return amount, aftersales - mirrored
+    return recorded, aftersales
+
+
 def accounting_summary(db: Session, start: date, end: date) -> dict:
     """全系统统一会计 P&L (用户拍板 2026-06-18: 月度经营/经营状况/逐单核对/销售汇总/大盘 同口径)。
 
@@ -960,6 +973,8 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
     from app.models.order import Order
     from app.services import sales_analytics
     coef = load_coefficients(db)
+    from app.services.legacy_order_evidence import report_refunds
+    margin = report_refunds(db)
     as_by_order = extra_aftersales_by_order(db)
     orders = db.execute(
         select(Order).where(
@@ -972,8 +987,11 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
                                           'unallocated', 'freight_embedded', 'install_embedded')}
     factory_estimated = False
     as_count = 0
+    sale_count = 0
     for o in orders:
-        rf = _d(o.refund_amount)
+        rf, _as = report_terms(o, margin, _d(as_by_order.get(o.order_no, 0)))
+        if sales_analytics.is_settled_sale(o) and not (rf != _d(o.refund_amount) and rf >= _d(o.paid_amount)):
+            sale_count += 1
         revenue += _d(o.paid_amount) - rf
         refund += rf
         b = cost_breakdown(o, coef, Decimal("0"), db=db)
@@ -983,7 +1001,6 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
         factory_estimated = factory_estimated or view['estimated']
         goods += b["physical"]; freight += b["freight"]; install += b["install_upstairs"]
         platform += b["platform"]; tax += b["tax"]
-        _as = _d(as_by_order.get(o.order_no, 0))
         aftersales += _as
         if _as > 0:
             as_count += 1
@@ -1003,7 +1020,7 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
     period_cost = promo + outsourcing + fixed + rc["total"] + operating["total"]
     net = revenue - order_cost - period_cost
     return {
-        "count": sum(sales_analytics.is_settled_sale(o) for o in orders),
+        "count": sale_count,
         "returned_count": sum(is_returned_refund(o, db) for o in orders),
         "revenue": revenue, "refund": refund,
         "goods": goods, "goods_estimated": goods_est,

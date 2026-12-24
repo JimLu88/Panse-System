@@ -99,7 +99,7 @@ IMPLEMENTATION_FILES = (
     "unified_finance_historical_expenses.py", "unified_finance_platform_extras.py", "consumer_experience_fee.py",
     "verified_parts_cost.py", "unified_finance_purchase_evidence.py", "unified_finance_purchase_formulas.py",
     "unified_finance_monthly_bills.py",
-    "purchase_cost_link_service.py", "order_financials.py", "accessory_checklist_service.py",
+    "purchase_cost_link_service.py", "order_financials.py", "legacy_order_evidence.py", "accessory_checklist_service.py",
     "unified_finance_settlement_evidence.py", "order_cost_service.py",
     "unified_finance_engine.py", "unified_finance_source.py", "unified_finance_pricing.py",
     "unified_finance_parameters.py", "unified_finance_income_policy.py", "unified_finance_cost_policy.py", "unified_finance_order_rules.py", "unified_finance_return_disposal.py",

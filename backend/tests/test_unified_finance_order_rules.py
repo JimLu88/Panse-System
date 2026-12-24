@@ -82,6 +82,18 @@ def eval_feishu_formula(
     formulas: dict[str, str],
 ) -> int | float | str | bool:
     """Independent evaluator for installed Feishu Bitable formula strings."""
+    # Resolve a repeated FILTER dependency once per cell evaluation. Never
+    # reuse across independent calls, since tests may edit settings in place.
+    cache = {}
+    def resolve(text, table, record, rows, rules):
+        key = (text, table, id(record))
+        if key not in cache:
+            cache[key] = _eval_cell(text, table, record, rows, rules, resolve)
+        return cache[key]
+    return resolve(expr, table_key, row, all_rows, formulas)
+
+
+def _eval_cell(expr, table_key, row, all_rows, formulas, resolve):
     import math
 
     expr = expr.strip()
@@ -117,7 +129,7 @@ def eval_feishu_formula(
                 st, sc = cm.group(1).split("__", 1)
                 fk = f"{st}:{sc}"
                 if fk in formulas:
-                    v = eval_feishu_formula(formulas[fk], st, cand, all_rows, formulas)
+                    v = resolve(formulas[fk], st, cand, all_rows, formulas)
                 else:
                     v = cand.get(sc)
                     if v is None:
@@ -125,10 +137,10 @@ def eval_feishu_formula(
                 return repr(v)
 
             cond_sub = re.sub(r"CurrentValue\.\$field\[([^\]]+)\]", _repl_cur, cond_expr)
-            if bool(eval_feishu_formula(cond_sub, table_key, row, all_rows, formulas)):
+            if bool(resolve(cond_sub, table_key, row, all_rows, formulas)):
                 f_key = f"{src_tbl}:{col_name}"
                 val = (
-                    eval_feishu_formula(formulas[f_key], src_tbl, cand, all_rows, formulas)
+                    resolve(formulas[f_key], src_tbl, cand, all_rows, formulas)
                     if f_key in formulas
                     else cand.get(col_name)
                 )
@@ -145,7 +157,7 @@ def eval_feishu_formula(
         assert t_name == table_key
         f_key = f"{t_name}:{c_name}"
         if f_key in formulas:
-            val = eval_feishu_formula(formulas[f_key], t_name, row, all_rows, formulas)
+            val = resolve(formulas[f_key], t_name, row, all_rows, formulas)
         else:
             val = row.get(c_name)
             if val is None:
@@ -191,6 +203,8 @@ def eval_feishu_formula(
         "MIN": min,
         "ABS": abs,
         "INT": math.floor,
+        "VALUE": float,
+        "SUBSTITUTE": lambda value, before, after: str(value).replace(before, after),
         "ROUNDDOWN": lambda val, digits=0: int(val),
         "MOD": lambda a, b: a % b,
         "SUM": lambda *xs: sum(xs),

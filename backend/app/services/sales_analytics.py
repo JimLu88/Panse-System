@@ -94,6 +94,16 @@ class SalesSummary:
     bottom_products_by_profit: list[dict] = field(default_factory=list)  # 低利润榜: 亏得最多在前
 
 
+def _margin_returned(o, coef, as_by_order):
+    """Count no sales units for a newly identified full reversal. Keep its expenses."""
+    from app.services.order_financials import report_terms
+    original = getattr(o, "_financial_source", o)
+    if original.order_no not in coef["_report_refunds"]:
+        return False
+    refund, _ = report_terms(original, coef["_report_refunds"], Decimal(as_by_order.get(original.order_no, 0)))
+    return refund != Decimal(original.refund_amount or 0) and refund == original.paid_amount
+
+
 def _profit_for(o: Order, coef: dict, aftersales: Decimal) -> tuple[Decimal, Decimal, Decimal, Decimal]:
     """统一会计成本口径 (用户拍板 2026-06-18 全系统同口径): 返回 (真实收入, 会计总成本, 利润, 物理成本)。
     真实收入=实付−退款; 会计总成本=物理+物流+安装/上楼+额外售后(按订单归属)+平台扣点(实付−实收)+税。"""
@@ -101,9 +111,10 @@ def _profit_for(o: Order, coef: dict, aftersales: Decimal) -> tuple[Decimal, Dec
         return (Decimal("0"),) * 4
     o = getattr(o, "_financial_source", o)
     from app.services import order_financials as ofin
-    revenue = Decimal(o.paid_amount or 0) - Decimal(o.refund_amount or 0)   # 收入扣退款 (统一口径)
-    return (revenue, ofin.accounting_cost(o, coef, aftersales=aftersales),
-            ofin.net_profit(o, coef, aftersales=aftersales), ofin.physical_cost(o))
+    refund, extras = ofin.report_terms(o, coef.get("_report_refunds", {}), aftersales)
+    revenue = Decimal(o.paid_amount or 0) - refund
+    cost = ofin.accounting_cost(o, coef, aftersales=extras)
+    return (revenue, cost, revenue - cost, ofin.physical_cost(o))
 
 
 def brand_of(o: Order) -> Optional[str]:
@@ -141,14 +152,16 @@ def summary(db: Session, *, start: date, end: date,
     name_map, _ = _internal_names(db, {o.product_code for o in orders if o.product_code})
 
     from app.services import order_financials as ofin
-    coef = ofin.load_coefficients(db)
+    from app.services.legacy_order_evidence import report_refunds
+    coef = {**ofin.load_coefficients(db), "_report_refunds": report_refunds(db)}
     as_by_order = ofin.extra_aftersales_by_order(db)   # 售后按订单归属 (统一口径)
 
     s = SalesSummary(period_start=start, period_end=end)
     by_product: dict[str, dict] = {}
     for o in orders:
         revenue, cost, net, phys = _profit_for(o, coef, Decimal(as_by_order.get(o.order_no, 0)))
-        s.order_count += 1
+        units = int(not _margin_returned(o, coef, as_by_order))
+        s.order_count += units
         s.revenue += revenue
         s.cost += cost                  # 会计总成本(全扣项)
         s.net_profit += net
@@ -160,7 +173,7 @@ def summary(db: Session, *, start: date, end: date,
             "order_count": 0, "revenue": Decimal("0"),
             "cost": Decimal("0"), "net_profit": Decimal("0"),
         })
-        d["order_count"] += 1
+        d["order_count"] += units
         d["revenue"] += revenue
         d["cost"] += cost
         d["net_profit"] += net
@@ -198,7 +211,8 @@ def product_breakdown(
     # 产品名用内部短名 (Product.name), 不用淘宝长标题 (用户拍板 2026-06-17)
     name_map, _ = _internal_names(db, {o.product_code for o in orders if o.product_code})
     from app.services import order_financials as ofin
-    coef = ofin.load_coefficients(db)
+    from app.services.legacy_order_evidence import report_refunds
+    coef = {**ofin.load_coefficients(db), "_report_refunds": report_refunds(db)}
     as_by_order = ofin.extra_aftersales_by_order(db)   # 售后按订单归属 (统一口径)
     by_sku: dict[str, dict] = {}
     for o in orders:
@@ -213,8 +227,9 @@ def product_breakdown(
             "cost": Decimal("0"), "net_profit": Decimal("0"),
             "money_pending": quantity_only, "unknown_quantity_count": 0,
         })
-        d["qty"] += o.qty or 0
-        d["unknown_quantity_count"] += int(getattr(o, "_quantity_unknown", False))
+        if not _margin_returned(o, coef, as_by_order):
+            d["qty"] += o.qty or 0
+            d["unknown_quantity_count"] += int(getattr(o, "_quantity_unknown", False))
         d["revenue"] += revenue
         d["cost"] += cost              # 会计总成本
         d["phys"] += phys              # 物理成本 (算毛利率用)
@@ -678,13 +693,21 @@ def _internal_names(db: Session, codes: set[str]) -> tuple[dict[str, str], dict[
 def _sales_summary(db: Session, orders: list[Order], *, top_n: int) -> dict:
     orders = [o for o in sales_projections(db, orders) if not getattr(o, "_quantity_only", False)]
     name_map, canon_map = _internal_names(db, {o.product_code for o in orders if o.product_code})
+    from app.services.legacy_order_evidence import report_refunds
+    from app.services.order_financials import extra_aftersales_by_order, report_terms
+    refunds = report_refunds(db)
+    extras = extra_aftersales_by_order(db) if refunds else {}
     revenue = Decimal("0")
     count = 0
     prod: dict[str, dict] = {}
     for o in orders:
         if _is_non_product(o.product_name):
             continue
-        rev = Decimal(o.paid_amount or 0) - Decimal(o.refund_amount or 0)
+        source = getattr(o, "_financial_source", o)
+        refund, _ = report_terms(source, refunds, Decimal(extras.get(source.order_no, 0)))
+        rev = Decimal(source.paid_amount or 0) - refund
+        if rev == 0 and refund != Decimal(source.refund_amount or 0):
+            continue
         rev = rev if rev > 0 else Decimal("0")
         revenue += rev
         count += 1
@@ -757,7 +780,8 @@ def product_ranking(
     metric = metric if metric in ("qty", "profit") else "revenue"  # +利润率(profit) (用户 2026-06-25)
 
     from app.services import order_financials as ofin
-    coef = ofin.load_coefficients(db)                 # 利润榜走全系统统一会计口径 (与月度P&L/逐单核对一致)
+    from app.services.legacy_order_evidence import report_refunds
+    coef = {**ofin.load_coefficients(db), "_report_refunds": report_refunds(db)}                 # 利润榜走全系统统一会计口径 (与月度P&L/逐单核对一致)
     as_by_order = ofin.extra_aftersales_by_order(db)  # 额外售后按订单归属 (退款不重复计)
 
     orders = db.execute(
@@ -794,18 +818,20 @@ def product_ranking(
         })
         if iname and d["product_name"] != iname:
             d["product_name"] = iname     # 优先内部短名 (同款 P/PPS 合并后统一显示)
-        d["qty"] += int(o.qty or 0)
-        d["unknown_quantity_count"] += int(getattr(o, "_quantity_unknown", False))
+        reversed_sale = _margin_returned(o, coef, as_by_order)
+        if not reversed_sale:
+            d["qty"] += int(o.qty or 0)
+            d["unknown_quantity_count"] += int(getattr(o, "_quantity_unknown", False))
         if getattr(o, "_quantity_only", False):
-            d["unallocated_order_count"] += 1
+            d["unallocated_order_count"] += int(not reversed_sale)
             continue
         # #25 总销售额去退款: 实付 - 退款 (全退订单计 0)
-        rev = Decimal(o.paid_amount or 0) - Decimal(o.refund_amount or 0)
+        source = getattr(o, "_financial_source", o)
+        refund, extras = ofin.report_terms(source, coef["_report_refunds"], Decimal(as_by_order.get(o.order_no, 0)))
+        rev = Decimal(source.paid_amount or 0) - refund
         d["revenue"] += rev if rev > 0 else Decimal("0")
-        # 净利 = 实付−退款−会计总成本; 与逐单核对/月度P&L 同口径 (order_financials.net_profit)
-        d["net_profit"] += ofin.net_profit(getattr(o, "_financial_source", o), coef,
-                                           aftersales=Decimal(as_by_order.get(o.order_no, 0)))
-        d["order_count"] += 1
+        d["net_profit"] += rev - ofin.accounting_cost(source, coef, aftersales=extras)
+        d["order_count"] += int(not reversed_sale)
 
     def _rate(np_: Decimal, rev: Decimal) -> float:
         """净利率 = 净利 / 销售额 (无营收→0)。"""

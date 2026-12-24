@@ -806,6 +806,8 @@ def per_order_reconcile(
     start, end = _month_range(year, month)
     from app.services import order_financials as _ofin, sales_analytics
     coef = _ofin.load_coefficients(db)
+    from app.services.legacy_order_evidence import report_refunds
+    margin = report_refunds(db)
     as_by_order = _ofin.extra_aftersales_by_order(db)
 
     _stmt = select(Order).where(
@@ -838,7 +840,8 @@ def per_order_reconcile(
     bsum = {k: 0.0 for k in BSUM_KEYS}
     for o in orders:
         paid = float(o.paid_amount or 0)
-        refund = float(o.refund_amount or 0)
+        refund_amount, extras = _ofin.report_terms(o, margin, as_by_order.get(o.order_no, Decimal(0)))
+        refund = float(refund_amount)
         revenue = paid - refund
         b = _ofin.cost_breakdown(o, coef, Decimal("0"), db=db)   # 售后逐单口径; db→定制套常规款
         pb = _ofin.physical_cost_breakdown(o, db, allow_regular_size=False)
@@ -851,7 +854,7 @@ def per_order_reconcile(
         _logi_disp = round(freight + float(view['freight_embedded']), 2)
         _inst_disp = round(install + float(view['install_embedded']), 2)
         platform = float(b["platform"]); tax = float(b["tax"])
-        aftersales = float(as_by_order.get(o.order_no, 0))
+        aftersales = float(extras)
         cost_total = goods + freight + install + platform + tax + aftersales
         net = revenue - cost_total
         cost_estimated = view['estimated']

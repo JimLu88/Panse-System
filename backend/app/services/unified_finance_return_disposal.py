@@ -271,6 +271,8 @@ def apply_return_disposal_override(
     rec["human_note"] = (note_text or "").strip()
     if not parsed["valid"]:
         return False, 0, parsed["reason"]
+    if rec.get("parts_incurred_cents") and any(k in str(note_text) for k in ("未生产", "未制作", "取消制作")):
+        return False, 0, "存在配件实账，先核实配件是否回收或抵扣，不能按未生产直接清零。"
 
     params = normalized.get("order_rule_parameters") or load_rule_parameters()
     pending_pct = int(params.get("退货待处置计损百分数", 100))

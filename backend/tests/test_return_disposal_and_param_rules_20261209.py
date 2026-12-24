@@ -130,6 +130,16 @@ def test_bed_slat_cutoff_parameter_formula_before_and_after_double11():
     _assert_all_feishu_formulas_match(snap, res)
 
     by_id = {(c["order_id"], c["category"]): c["cost_cents"] for c in res["datasets"]["components"]}
+    assert by_id[("BED202606190001", "parts")] == 166000
+    assert any(e["code"] == "bed_board_source_missing" for e in res["datasets"]["exceptions"])
+    source["tables"]["pricing_sku_costs"] = [
+        {"id": 21, "sku_code": "PPS2633012032711", "bed_board": "630"},
+        {"id": 22, "sku_code": "PPS2633011022614", "bed_board": "630"},
+    ]
+    snap = build_snapshot(source=source, as_of="2026-12-09")
+    res = calculate(snap)
+    _assert_all_feishu_formulas_match(snap, res)
+    by_id = {(c["order_id"], c["category"]): c["cost_cents"] for c in res["datasets"]["components"]}
     # Pre-Double11 bed parts reduced from 166000 to 103000 (deducted 63000 slat!)
     assert by_id[("BED202606190001", "parts")] == 103000
     # Post-Double11 bed parts remain full 166000!
@@ -290,6 +300,34 @@ def test_option2_return_disposal_ledger_modes_notes_and_payment_allocation_safet
         db.commit()
 
         snap_sale = notes.apply_notes(db, build_snapshot(source=source, as_of="2026-12-09"), persist=False)
+        def assert_preserved(candidate):
+            assert snap0["normalized"]["allocations"]
+            assert candidate["normalized"]["allocations"] == snap0["normalized"]["allocations"]
+            d = calculate(candidate)["datasets"]["return_disposals"][0]
+            assert d["effective_status"] == "待处置压库中" and d["total_loss_cents"] == 614500
+
+        # A note cannot create funds or release an allocation, even with separate recovery evidence.
+        assert_preserved(snap_sale)
+        def with_evidence(key, row):
+            from copy import deepcopy
+            proof = {**row, "verified": True}
+            settled = build_snapshot(source=source, as_of="2026-12-09")
+            settled["normalized"][key] = [proof]
+            assert_preserved(notes.apply_notes(db, settled, persist=False))
+            unpaid = deepcopy(source)
+            unpaid["tables"]["factory_orders"][0].pop("settlement_payment_id")
+            unpaid["tables"]["factory_settlement_payments"] = []
+            unpaid["tables"]["alipay_flows"] = []
+            fresh = build_snapshot(source=unpaid, as_of="2026-12-09")
+            assert not fresh["normalized"]["allocations"]
+            no_proof = notes.apply_notes(db, deepcopy(fresh), persist=False)
+            assert calculate(no_proof)["datasets"]["return_disposals"][0]["total_loss_cents"] == 614500
+            fresh["normalized"][key] = [proof]
+            return notes.apply_notes(db, fresh, persist=False)
+
+        snap_sale = with_evidence("recovery_evidence", {
+            "order_id": disp0["id"], "amount_cents": 320000, "source_id": "receipts:32",
+        })
         res_sale = calculate(snap_sale)
         assert not [e for e in res_sale["datasets"]["exceptions"] if e["code"] == "component_overallocated"]
         _assert_all_feishu_formulas_match(snap_sale, res_sale)
@@ -309,6 +347,10 @@ def test_option2_return_disposal_ledger_modes_notes_and_payment_allocation_safet
         db.commit()
 
         snap_spot = notes.apply_notes(db, build_snapshot(source=source, as_of="2026-12-09"), persist=False)
+        assert_preserved(snap_spot)
+        snap_spot = with_evidence("return_sale_evidence", {
+            "returned_order_id": disp0["id"], "sale_order_id": "3317045521015051466", "inventory_event_id": 33,
+        })
         res_spot = calculate(snap_spot)
         assert not [e for e in res_spot["datasets"]["exceptions"] if e["code"] == "component_overallocated"]
         _assert_all_feishu_formulas_match(snap_spot, res_spot)

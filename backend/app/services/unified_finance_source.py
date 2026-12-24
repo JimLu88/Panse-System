@@ -53,6 +53,7 @@ SOURCE_COLUMN_ALLOWLIST = {
                        "row_summary", "import_job_id", "size_bytes", "created_at"},
 }
 from app.services import unified_finance_income_policy as income_policy
+from app.services.unified_finance_custom_estimate import CUSTOM_SPECS
 
 from app.services import unified_finance_cost_policy as cost_policy
 from app.services import unified_finance_parameters as parameters
@@ -291,7 +292,12 @@ class _Normalizer:
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
         self.margin_refund_by_oid: dict[str, int] = {}
-        self.margin_refund_tx_by_oid: dict[str, set[str]] = defaultdict(set)
+        self.margin_mirror_ids = set()
+        self.margin_candidates = defaultdict(list)
+        for flow in self.tables.get("alipay_flows", []):
+            rel = str(flow.get("related_order_no") or "")
+            if rel.startswith("T200P") and flow.get("transaction_type") == "其它":
+                self.margin_candidates[rel[5:]].append(flow)
         self.effective_refund_by_oid: dict[str, int] = {}
         self.orders = {str(r.get("order_no")): r for r in self.tables.get("orders", [])}
         self.board_rows = defaultdict(list)
@@ -511,25 +517,15 @@ class _Normalizer:
             return 0, None, []
         if gross is None or gross <= 0 or (stored_refund or 0) > 0:
             return 0, None, []
+        from app.services.unified_finance_settlement_evidence import margin_order_id, margin_mirrors
         matched_flows = []
         seen_identities = set()
-        for flow in self.tables.get("alipay_flows", []):
+        for flow in self.margin_candidates.get(oid, ()):
             day = iso_day(self.cash_timestamp(flow))
             if not day or day > self.as_of:
                 continue
             acc = ACCOUNT_ALIASES.get(flow.get("account"), flow.get("account"))
-            if acc != "企业号":
-                continue
-            if flow.get("transaction_type") != "其它" or flow.get("reconciliation_type") not in {"refund", "refund_out"}:
-                continue
-            pno = str(flow.get("platform_order_no") or "")
-            rel = str(flow.get("related_order_no") or "")
-            rmk = str(flow.get("remark") or "")
-            if rel != "T200P" + oid or (pno and pno != oid):
-                continue
-            if "保证金退款-" not in rmk or not re.search(r"T200P" + re.escape(oid) + r"(?![0-9])", rmk):
-                continue
-            if any(w in rmk for w in ("消费券", "划转", "过户", "内部转账")):
+            if acc != "企业号" or margin_order_id(flow) != oid:
                 continue
             amt = self.amount(flow, "amount", f"flow:{flow.get('id')}")
             if amt is None or amt >= 0:
@@ -548,6 +544,9 @@ class _Normalizer:
             return 0, None, []
         tx_nos = sorted({str(f.get("transaction_no") or "") for f, _, _ in matched_flows if f.get("transaction_no")})
         latest_day = max(d for _, _, d in matched_flows)
+        self.margin_mirror_ids.update(margin_mirrors(
+            [(str(f["transaction_no"]), v) for f, v, _ in matched_flows],
+            [r for r in self.tables.get("after_sales", []) if r.get("platform_order_no") == oid]))
         return total_margin, latest_day, tx_nos
 
     def _register_return_disposal(
@@ -687,7 +686,6 @@ class _Normalizer:
             margin_refund, margin_day, margin_txs = self._detect_margin_order_refund(oid, gross, stored_refund)
             if margin_refund > 0:
                 self.margin_refund_by_oid[oid] = margin_refund
-                self.margin_refund_tx_by_oid[oid].update(margin_txs)
             refund = (stored_refund or 0) + margin_refund if (stored_refund is not None or margin_refund > 0) else None
             self.effective_refund_by_oid[oid] = refund or 0
             self.active_orders[oid] = o
@@ -978,7 +976,7 @@ class _Normalizer:
             and refund >= gross
             and not parent_match
             and BARTER_MARKER not in note
-            and not (str(o.get("sku") or "").strip() in {"大件家具定制", "小件家具定制"} and "开始制作" in full_note and "抵消" not in note)
+            and not (str(o.get("sku") or "").strip() in CUSTOM_SPECS and "开始制作" in full_note and "抵消" not in note)
         ):
             sunk = {}
             for cat, _, af in COMPONENTS[2:]:
@@ -987,7 +985,11 @@ class _Normalizer:
                     sunk[cat] = v
             raw_wood_act = self.amount(o, "actual_cost", oid) or 0
             raw_parts_act = self.amount(o, "actual_parts", oid) or 0
-            if has_positive_wood_bill:
+            # A parts invoice is independent of the wood bill. Confirmed inbound
+            # returns and documented transfers have already been handled above.
+            parts_only = (not has_positive_wood_bill and raw_wood_act == 0 and raw_parts_act > 0
+                          and "抵消" not in note and not is_sample_order(o, gross, self.rule_params))
+            if has_positive_wood_bill or parts_only:
                 w = raw_wood_act
                 if not is_sample_order(o, gross, self.rule_params):
                     net_body, _, _ = self._register_return_disposal(
@@ -996,8 +998,8 @@ class _Normalizer:
                         wood_cents=w,
                         parts_cents=raw_parts_act,
                         srv_breakdown=sunk,
-                        has_wood_bill=True,
-                        source_state="已出厂账全退待核处置",
+                        has_wood_bill=has_positive_wood_bill,
+                        source_state="仅有配件实账全退待核处置" if parts_only else "已出厂账全退待核处置",
                         treatment="已出工厂账单全额退款：自动记入退货实物处置台账，默认按参数表待处置比例保守计损（不虚加未发生配件/安装预估）",
                     )
                 else:
@@ -1038,6 +1040,13 @@ class _Normalizer:
                     treatment="已确认工厂货款全额抵消：商品本体净损0元，仅计已发生履约实损",
                     default_recovery_cents=raw_wood_act,
                 )
+            if (o.get("ship_date") and not raw_wood_act and not raw_parts_act
+                    and not is_sample_order(o, gross, self.rule_params)
+                    and "抵消" not in note and (self.amount(o, "theoretical_cost", oid) or 0) > 0):
+                self.gap("shipped_refund_recovery_pending",
+                         "全退订单有发货记录，缺商品处置及工厂费用凭证，保留已发生的履约费用",
+                         key=oid, month=month, blocking=True,
+                         action="核实是否回收、重售或工厂抵扣，未确认不标为无损失")
             if sunk:
                 ops = {}
                 for cat, val in sunk.items():
@@ -1050,7 +1059,7 @@ class _Normalizer:
                 return True
             self.component(oid, month, "non_product_charge", 0, actual=0,
                 evidence={"source_id": f"orders:{o.get('id')}", "decision": "full_refund_no_incurred_product_loss"})
-            self._record_order_rule(o, oid, gross, refund, "免商品本体", {}, "全额退款未发生生产损耗，免除整件商品预估")
+            self._record_order_rule(o, oid, gross, refund, "免商品本体", {}, "全额退款，未找到商品实账；按现有证据处理，处置另核")
             return True
 
         if is_sample_order(o, gross, self.rule_params):
@@ -1636,17 +1645,11 @@ class _Normalizer:
         children = [r for r in self.tables.get('order_details', [])
                     if str(r.get('order_no')) == oid and r.get('source') == 'import'
                     and not r.get('bom_material_code')]
-        if any(issue in price.get('issues', []) for issue in
-               ('conflicting_exact_sub_order', 'child_receipts_do_not_close_to_parent')):
+        from app.services.unified_finance_custom_estimate import closed_custom_input
+        resolved = closed_custom_input(o, children, price)
+        if resolved is None or (resolved is not o and refund):
             return False
-        if price.get('child_price_snapshots'):
-            # Pricing has already proved that unique child amounts sum to the
-            # parent receipt. Its blank main-order summary is not a fourth item.
-            children = [r for r in children if not (str(r.get('sub_order_no')) == oid
-                        and not r.get('sku_name') and not r.get('sku_code'))]
-        if any(str(r.get('sku_name') or '').strip() not in {'大件家具定制', '小件家具定制'} for r in children):
-            return False  # A mixed/unknown child cannot inherit the generic parent's rule.
-        formula = missing_custom_formula(o, oid, month, price, values, self.rule_params)
+        formula = missing_custom_formula(resolved, oid, month, price, values, self.rule_params)
         if formula is None:
             return False
         actuals = {cat: self.amount(o, af, oid) for cat, _, af in COMPONENTS}
@@ -2345,14 +2348,7 @@ class _Normalizer:
             if not order:
                 continue
             # Skip automatic guarantee-refund mirror rows already reclassified into order refunds
-            raw_reason = str(row.get("reason") or "")
-            flow_no = str(row.get("alipay_flow_no") or "")
-            is_reclassified_margin_refund = (
-                oid in self.margin_refund_by_oid
-                and "保证金退款-" in raw_reason
-                and flow_no in self.margin_refund_tx_by_oid.get(oid, set())
-                and not row.get("payment_link_managed")
-            )
+            is_reclassified_margin_refund = row.get("id") in self.margin_mirror_ids
             # In-platform compensation can already be the order refund. Only
             # separately identified service/direct-payment fields are candidates.
             fields = ["direct_compensation", "second_visit_fee", "return_pack_freight", "refill_freight"]
@@ -2373,6 +2369,50 @@ class _Normalizer:
                     if prefixed_payment:
                         self.allocate_payment(prefixed_payment, key, amount, key)
                         self.claimed_expense_flows.add(prefixed_payment['id'])
+
+    def inactive_return_freight(self):
+        """A cancelled order has no sales row. A proved reverse freight bill survives."""
+        rows = self.tables.get("after_sales", [])
+        references = Counter(str(r.get("alipay_flow_no")) for r in rows if r.get("alipay_flow_no"))
+        links = self.tables.get("after_sales_payment_links", [])
+        for row in rows:
+            oid = str(row.get("platform_order_no") or "")
+            order = self.orders.get(oid)
+            if (not order or oid in self.active_orders or order.get("is_refill")
+                    or order.get("status") not in ("cancelled", "closed")
+                    or not self.month(order.get("order_date")) or row.get("id") is None):
+                continue
+            cid = f"aftersales:{row['id']}:return_pack_freight"
+            amount = self.amount(row, "return_pack_freight", cid)
+            if not amount or amount < 0:
+                continue
+            month = self.month(order["order_date"])
+            tx = str(row.get("alipay_flow_no") or "")
+            event = self.exact_payment(tx, amount)
+            linked = [r for r in links if r.get("after_sales_id") == row["id"]
+                      or (event and f"alipay:{r.get('alipay_flow_id')}" == event["id"])]
+            # An unassigned suggestion for this same return is not another payment.
+            suggestion = (len(linked) == 1 and linked[0].get("status") == "proposed"
+                          and linked[0].get("accounting_target") == "aftersales"
+                          and linked[0].get("category") == "return_service"
+                          and linked[0].get("order_id") is None and linked[0].get("after_sales_id") is None
+                          and self.amount(linked[0], "allocated_amount", cid) == amount)
+            if (not event or references[tx] != 1 or row.get("second_inbound_confirmed") != "已确认"
+                    or event.get("source_category") != "aftersales" or row.get("payment_link_managed")
+                    or event["id"] in self.claimed_expense_flows or f"payment:{event['id']}" in self.payment_ids
+                    or (linked and not suggestion)
+                    or any(self.amount(order, field, oid) == amount for field in
+                           ("actual_freight", "actual_logistics", "actual_install", "actual_packing"))):
+                self.gap("inactive_return_freight_pending", "取消订单有返程费用，付款或覆盖范围待核",
+                         key=cid, reserve=amount, month=month, blocking=True,
+                         action="按流水号核对返程支出与原订单费用，避免重复")
+                continue
+            self.component(None, month, "售后", amount, actual=amount, key=cid,
+                           evidence={"source_id": f"after_sales:{row['id']}", "cash_event_id": event["id"]},
+                           source_basis={"original_order_id": oid, "source_id": f"after_sales:{row['id']}",
+                                         "payment_cash_id": event["id"], "field": "return_pack_freight"})
+            self.allocate_payment(event, cid, amount, cid)
+            self.claimed_expense_flows.add(event["id"])
 
     def normalize_flow_expenses(self):
         # Explicit flow classifications are projected into their existing ERP
@@ -2797,6 +2837,7 @@ class _Normalizer:
         self.normalize_purchases()
         self.normalize_period_expenses()
         self.normalize_payment_evidence()
+        self.inactive_return_freight()
         self.normalize_flow_expenses()
         self.normalize_receivables()
         self.deduplicate_platform_fee_aftersales()
@@ -2894,9 +2935,23 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         for row in rows] if name in SOURCE_COLUMN_ALLOWLIST else rows)
         for name, rows in tables.items() if name in permitted_tables}
     del tables
-    raw["settings"] = [_jsonable(r) for r in raw.get("settings", []) if r.get("key") in SETTING_KEYS and not r.get("is_secret")]
+    # A saved batch contains the parameters read from Feishu. The DB allowlist
+    # intentionally excludes those overlays and cannot serve as a replay filter.
+    optional = {"fin_xhs_cost_parity", "fin_install_service_period", parameters.KEY,
+                cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS}
+    saved = db is None and raw.get("schema_version") == SCHEMA_VERSION and raw.get("financial_source_version")
+    allowed = SETTING_KEYS | optional if saved else SETTING_KEYS
+    raw["settings"] = [_jsonable(r) for r in raw.get("settings", [])
+                       if r.get("key") in allowed and not r.get("is_secret")]
+    if saved:
+        keys = [r["key"] for r in raw["settings"]]
+        if len(keys) != len(set(keys)):
+            raise ValueError("冻结参数重复，无法复算")
+        if parameters.KEY in keys and income_settings is None:
+            missing = {"fin_install_service_period", "fin_xhs_cost_parity"} - set(keys)
+            if missing:
+                raise ValueError("冻结参数总表缺少渠道或安装开关")
     if income_settings is not None:
-        optional = {"fin_xhs_cost_parity","fin_install_service_period", parameters.KEY, cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS}
         if set(income_settings)-{*income_policy.KEYS, income_policy.DATE_KEY, *optional} or not set(income_policy.KEYS)<=set(income_settings):
             raise ValueError("渠道配置字段不完整")
         raw["settings"] = [r for r in raw["settings"] if r["key"] not in income_settings]

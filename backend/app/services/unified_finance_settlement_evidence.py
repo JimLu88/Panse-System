@@ -21,6 +21,43 @@ def cents(value):
         return None
 
 
+def margin_order_id(flow):
+    """Only original, specifically referenced Alipay guarantee disbursements."""
+    if (flow.get("transaction_type") != "其它"
+            or flow.get("reconciliation_type") not in {"refund", "refund_out"}
+            or not str(flow.get("transaction_no") or "").strip()):
+        return None
+    match = re.fullmatch(r"T200P(\d+)", str(flow.get("related_order_no") or ""))
+    if not match:
+        return None
+    oid = match[1]
+    pno = str(flow.get("platform_order_no") or "")
+    note = str(flow.get("remark") or "")
+    if (pno and pno != oid) or "保证金退款-" not in note:
+        return None
+    if set(re.findall(r"T200P(\d+)", note)) != {oid}:
+        return None
+    if any(w in note for w in ("消费券", "划转", "过户", "内部转账")):
+        return None
+    return oid
+
+
+def margin_mirrors(refunds, aftersales):
+    """Match each separate debit only once, including shared transaction IDs."""
+    from collections import Counter
+    remaining = Counter((tx, value) for tx, value in refunds)
+    mirrors = set()
+    for row in sorted(aftersales, key=lambda r: str(r.get("id"))):
+        if (row.get("id") is None or row.get("payment_link_managed")
+                or "保证金退款-" not in str(row.get("reason") or "")):
+            continue
+        pair = (str(row.get("alipay_flow_no") or ""), cents(row.get("direct_compensation")))
+        if remaining[pair] > 0:
+            remaining[pair] -= 1
+            mirrors.add(row["id"])
+    return mirrors
+
+
 def fully_refunded_pending_purchases(tables, cash_events):
     """Exact composite refund IDs can clear a fully returned provisional spend.
 
