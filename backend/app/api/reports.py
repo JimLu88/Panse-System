@@ -608,12 +608,11 @@ def _business_month(db: Session, year: int, month: int) -> dict:
     from app.services.sales_analytics import settled_sale_clause
     _settled = settled_sale_clause()
     base = [Order.order_date >= start, Order.order_date <= end]
-    real = [*base, _settled, Order.is_refill == False]  # noqa: E712
 
     from app.services import order_financials as _ofin
     # 统一会计 P&L (用户拍板 2026-06-18: 全系统同口径; 月度/经营状况/逐单/大盘 都走 accounting_summary)
     s = _ofin.accounting_summary(db, start, end)
-    real_count = _qc(*real)
+    real_count = int(s["count"])  # Include verified guarantee reversals in the sale count decision.
     real_revenue = round(float(s["revenue"]), 2)
     refill_count = _qc(*base, _settled, Order.is_refill == True)  # noqa: E712  # 排关闭/取消的补单
     refill_revenue = _qs(Order.paid_amount, *base, _settled, Order.is_refill == True)  # noqa: E712

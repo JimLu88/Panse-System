@@ -143,6 +143,7 @@ def test_two_guarantee_debits_one_mirror_and_unrelated_compensation(db_session):
     assert old.report_terms(sale,report_refunds(db_session,today=date(2026,11,30)),D(110)) == (0,110)
     report=old.accounting_summary(db_session,date(2026,11,1),date(2026,11,30))
     assert (report['revenue'],report['aftersales'],report['count'])==(0,9,0)
+    assert _business_month(db_session,2026,11)['real_order_count'] == 0
     assert _business_month(db_session,2026,11)['net_profit']==per_order_reconcile(2026,11,db_session)['subtotal']['period_net_profit']
     from app.services import sales_analytics as sales
     assert sales.date_summary(db_session, on_date=sale.order_date)["order_count"] == 0

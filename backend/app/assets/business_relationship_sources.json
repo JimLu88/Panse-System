@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-24T15:29:18.344244+00:00",
+  "reviewed_at": "2026-12-24T15:36:37.168870+00:00",
   "sources": {
     "backend/app/api/admin.py": "40d3018ce3c274ba1fa2c7da661346d703778f16f93a1c7a7f3df13319d7b576",
     "backend/app/api/campaigns.py": "3c5500e5815ccb56ad2bcb99cacc99df800b8e7942cc02103b68c73c4fd7633c",
@@ -16,7 +16,7 @@
     "backend/app/api/orders.py": "71fb79a80dc7c47dcf997e6db934966457fe95b4da224ddcbed496f832471bf8",
     "backend/app/api/purchases.py": "41c4daad770c50e09bcbf3f966176277a7c3d4a9466eb16f1eb7598376c6d55d",
     "backend/app/api/refill_sync.py": "2b0ed5b0c69c191890b5a6a3aec75679ca7c37d0809bbc6b4fa761a85a7380b6",
-    "backend/app/api/reports.py": "ffd29e254daae6328b135ddd1e550753e0d0cf10784508dd7535f357fb8411a5",
+    "backend/app/api/reports.py": "4abe540facd65c11658f551fbc7fa2424658f631e7b6a85c94bb520afc63a983",
     "backend/app/api/shipments.py": "fad7e6de04e444c72499575c7eeb8c0b736bb9bd4c17fd949426480c6a27ed5c",
     "backend/app/api/supplier_bills.py": "6cdc6bc52a83905de9fbdbb4bf5269973ceebafd05fec9dd291668ed7e328004",
     "backend/app/api/temporary_campaigns.py": "44c2735463b36caa91ea0252944a00ec9a034aa0c9339806abc4915efb8fea4d",
