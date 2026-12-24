@@ -153,6 +153,8 @@ def load_coefficients(db: Session) -> dict:
             _SAMPLE_CFG[_ck] = _nv
     from app.services.dated_coupon_cost import load_context
     out['dated_coupon_context'] = load_context(db)
+    from app.services.consumer_experience_fee import load_service_fees
+    out['service_fees'] = load_service_fees(db, out['dated_coupon_context'])
     return out
 
 
@@ -683,6 +685,26 @@ def physical_cost(o: Order, db=None, *, allow_regular_size=True) -> Decimal:
 
 
 def platform_deduction(o: Order, coef: dict) -> Decimal:
+    base = _base_platform_deduction(o, coef)
+    entry = coef.get('service_fees', {}).get('orders', {}).get(getattr(o, 'order_no', None))
+    if not entry:
+        return base
+    fee, basic = entry
+    # A verified gross/net gap may already contain this charge. An estimate
+    # coincidentally equal to the same amount is not evidence of inclusion.
+    if basic is not None and basic >= 0 and base == basic + fee:
+        context = coef.get('dated_coupon_context')
+        from app.services.dated_coupon_cost import window_for
+        if not (context and window_for(o, context)):
+            paid, recv = _d(o.paid_amount), _d(o.shop_received_amount)
+            state = o.platform_field_state or {}
+            refund = 0 if state.get('shop_received_basis') == 'before_refund' else _d(o.refund_amount)
+            if recv > 0 and paid - recv - refund == base and base <= paid * Decimal('0.08'):
+                return base
+    return base + fee
+
+
+def _base_platform_deduction(o: Order, coef: dict) -> Decimal:
     """平台扣点: 有店铺实收→实付−实收(真实); 否则 实付×(手续费率+活动抽成率[按生效月])。
 
     护栏(2026-06-20): 分期购/部分到账单 实收 远小于 实付, 直接取 实付−实收 会把"未到账分期款"
@@ -974,8 +996,8 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
     ).scalar() or 0)
     outsourcing, os_est = outsourcing_for_range(db, start, end, coef)
     fixed = fixed_costs_monthly(db) * sum(1 for _ in _iter_months(start, end))
-    from app.services import recognized_expense_service
-    operating = recognized_expense_service.summary(db, start, end)
+    from app.services.consumer_experience_fee import operating_expenses
+    operating = operating_expenses(db, start, end, coef)
     rc = refill_cost(db, start, end, coef)
     order_cost = goods + freight + install + platform + tax + aftersales
     period_cost = promo + outsourcing + fixed + rc["total"] + operating["total"]

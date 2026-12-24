@@ -392,7 +392,7 @@ def recalculate_fees(db, actor, previous_id=None):
     legacy_coef = {k: v for k, v in coef.items() if k != 'dated_coupon_context'}
     rows = []
     for order in db.execute(select(Order).order_by(Order.id)).scalars():
-        old = finance.platform_deduction(order, legacy_coef)
+        old = finance._base_platform_deduction(order, legacy_coef)  # compare coupon policies alone
         result = dated_coupon_cost.breakdown(order, coef, context)
         if not dated_coupon_cost.window_for(order, context):
             result = {'total': old, 'actual': None, 'reserve': None, 'unreceived': None,

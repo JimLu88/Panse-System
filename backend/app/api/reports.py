@@ -921,8 +921,8 @@ def per_order_reconcile(
     rc = _ofin.refill_cost(db, start, end, coef)                  # 补单=刷单 纯成本 (本金回流非收入)
     refill_c = float(rc["total"])
     # 本月真实净利 = 行净利合计 − 推广 − 人员 − 固定成本 − 补单成本(刷单是纯支出)
-    from app.services import recognized_expense_service
-    operating = recognized_expense_service.summary(db, start, end)
+    from app.services.consumer_experience_fee import operating_expenses
+    operating = operating_expenses(db, start, end, coef)
     period_net = sums["net_profit"] - promo - outsourcing - fixed_costs - refill_c - float(operating["total"])
 
     # 问题单高亮: 亏损 / 支付宝未覆盖 (用推演是常态——未对账, 单列标蓝, 不算问题, 否则会全是问题)

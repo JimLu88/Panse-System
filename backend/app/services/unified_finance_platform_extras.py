@@ -4,6 +4,27 @@ from hashlib import md5
 import re
 
 
+SERVICE_LABEL = '消费者体验提升计划服务费'
+
+
+def service_order(remark):
+    text = str(remark or '').strip()
+    pattern = SERVICE_LABEL + r'_订单号(\d{12,30})'
+    match = (re.fullmatch(pattern, text) or
+             re.fullmatch(r'代扣款（扣款用途：' + pattern + r'，付款方：[^\r\n]*）', text))
+    return match[1] if match else None
+
+
+def statement_key(flow):
+    key = ':'.join(str(flow.get(k)) for k in
+                   ('account','transaction_no','transaction_type','amount','balance'))
+    return 'ali:' + md5(key.encode('utf-8')).hexdigest()
+
+
+def debit_identity(flow):
+    return (flow.get('account'), flow.get('transaction_no'))
+
+
 def normalize(n):
     orders = Counter(str(r.get('order_no') or '') for r in n.tables.get('orders', []))
     flows = n.tables.get('alipay_flows', [])
@@ -12,13 +33,18 @@ def normalize(n):
     references = {str(r.get('alipay_flow_no')) for table in ('after_sales', 'daily_operations',
         'refill_records', 'outsourcing_expenses', 'brand_marketing') for r in n.tables.get(table, [])
         if r.get('alipay_flow_no')}
+    promotions = {str(r['alipay_flow_no']) for r in n.tables.get('promotion_flows', [])
+                  if r.get('alipay_flow_no')}
     rows = defaultdict(list)
-    def usable(flow, event, oid):
+    debits = Counter(debit_identity(f) for f in flows
+                     if service_order(f.get('remark')) and str(f.get('amount')).startswith('-'))
+    def usable(flow, event, oid, *, service=True):
         if not event:
             return False
-        original_key = ':'.join(str(flow.get(k)) for k in
-            ('account', 'transaction_no', 'transaction_type', 'amount', 'balance'))
-        mirrored = 'ali:' + md5(original_key.encode('utf-8')).hexdigest()
+        mirrored = statement_key(flow)
+        if service and (not flow.get('transaction_no') or str(flow['transaction_no']) in promotions
+                        or debits[debit_identity(flow)] != 1):
+            return False
         return (identities[flow['id']] == 1 and event['account_id'] in {'account:企业号', 'account:个体户私账'}
             and event['amount_cents'] < 0 and flow.get('reconciliation_type') == 'platform_fee'
             and str(flow.get('platform_order_no') or oid) == oid and mirrored not in statements
@@ -26,12 +52,9 @@ def normalize(n):
             and event['id'] not in n.claimed_expense_flows and event.get('kind') != 'internal_transfer'
             and not any(a['payment_id'] == f'payment:{event["id"]}' for a in n.n['allocations']))
     for flow in flows:
-        text = str(flow.get('remark') or '')
-        fee_pattern = r'消费者体验提升计划服务费_订单号(\d{12,30})'
-        match = (re.fullmatch(fee_pattern, text.strip()) or
-                 re.fullmatch(r'代扣款（扣款用途：' + fee_pattern + r'，付款方：[^\r\n]*）', text.strip()))
-        if match:
-            rows[match[1]].append(flow)
+        oid = service_order(flow.get('remark'))
+        if oid:
+            rows[oid].append(flow)
     for oid, source_rows in rows.items():
         order = n.orders.get(oid)
         sales_linked = oid in n.active_orders
@@ -121,7 +144,7 @@ def normalize(n):
         base=n.components_by_id.get(f"order:{oid}:platform")
         flow=items[0]
         event=n.cash_by_id.get(f"alipay:{flow.get('id')}")
-        if (not base or orders[oid]!=1 or oid not in n.active_orders or not usable(flow,event,sub)
+        if (not base or orders[oid]!=1 or oid not in n.active_orders or not usable(flow,event,sub,service=False)
                 or str(flow.get("platform_order_no"))!=sub or not flow.get("transaction_no")
                 or sum(f.get("transaction_no")==flow["transaction_no"] for f in flows)!=1
                 or base.get("conservative_cents")!=0 or base.get("estimate_cents")!=0

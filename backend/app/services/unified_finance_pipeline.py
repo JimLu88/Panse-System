@@ -96,7 +96,7 @@ IMPLEMENTATION_FILES = (
     "unified_finance_bridge.py",
     "unified_finance_cash_direction.py", "wanshifu_order_service.py",
     "unified_finance_calculation_center.py", "unified_finance_classification.py", "unified_finance_cost_tables.py",
-    "unified_finance_historical_expenses.py", "unified_finance_platform_extras.py",
+    "unified_finance_historical_expenses.py", "unified_finance_platform_extras.py", "consumer_experience_fee.py",
     "verified_parts_cost.py", "unified_finance_purchase_evidence.py", "unified_finance_purchase_formulas.py",
     "unified_finance_monthly_bills.py",
     "purchase_cost_link_service.py", "order_financials.py", "accessory_checklist_service.py",

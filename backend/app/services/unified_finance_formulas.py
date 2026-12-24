@@ -21,7 +21,7 @@ MAIN_KNOWN_FLAGS={
     **{key:{'原收入分':'原收入依据已知','退款分':'退款依据已知','收入分':'收入已知',
              '订单成本分':'订单成本依据已知','期间费用分':'期间费用依据已知','成本分':'成本已知',
              '利润分':'利润已知','实账分':'实账依据已知','保守预留分':'预留依据已知','房租分':'房租依据已知',
-             **({'固定费用分':'成本已知','最保守利润分':'利润已知','常规核算利润分':'利润已知'}
+             **({'最保守利润分':'利润已知','常规核算利润分':'利润已知'}
                 if key in ('calculation_03','calculation_04') else {})}
        for key in ('calculation_02','calculation_03','calculation_04')},
 }
@@ -142,7 +142,7 @@ class FormulaCalculation:
             # columns would exceed the physical field budget on an existing Base.
             if ((key=="foundation_04" and name=="经营收入分") or
                     (key in ("calculation_02","calculation_03","calculation_04","calculation_15")
-                     and name in {"异常核查提示","规则核算商品分","原收入分","收入分","利润分","最保守利润分","常规核算利润分","净销售额","净利润","收入","利润"})):
+                     and name in {"异常核查提示","规则核算商品分","原收入分","收入分","利润分","最保守利润分","常规核算利润分","净销售额","净利润","收入","利润","固定费用合计"})):
                 actual_name=name+"__g"+digest(["parity-v1",self.topology.generation])[:12]
             if key in ("calculation_16", "calculation_17", "calculation_19"):
                 actual_name=name+"__g"+digest(["statement-balance-v1",self.topology.generation])[:12]
@@ -282,6 +282,9 @@ class FormulaCalculation:
             self.formula(dest,'房租分',self.filtered(key,'核算分',dest,matches,extra=[rent]))
             if dest in ('calculation_03','calculation_04'):
                 is_fixed=f'OR({self.ref(key,"分类",True)}="rent",{self.ref(key,"固定分摊",True)}=1)'
+                # A missing order cost must not hide known fixed charges.
+                fixed_known=self.filtered(key,'金额已知',dest,matches,extra=[is_fixed])
+                fixed_count=self.filtered(key,'记录编号',dest,matches,extra=[is_fixed],function='COUNTA')
                 self.formula(dest,'固定费用分',self.filtered(key,'核算分',dest,matches,extra=[is_fixed]))
                 unrem=self.formula(dest,'未备注待核支出分',self.filtered(
                     key,'核算分',dest,matches,extra=[period_extra[0],f'{self.ref(key,"分类",True)}="待核杂费"']))
@@ -290,8 +293,9 @@ class FormulaCalculation:
 
             if dest in ('calculation_03','calculation_04'):
                 for label, column in SUMMARY_DISPLAY.items():
-                    flag = MAIN_KNOWN_FLAGS[dest][column]
-                    self.formula(dest, label, f'IF({self.ref(dest,flag)}=1,{self.ref(dest,column)}/100,"待核金额")')
+                    known = (f'{fixed_known}={fixed_count}' if column == '固定费用分'
+                             else f'{self.ref(dest,MAIN_KNOWN_FLAGS[dest][column])}=1')
+                    self.formula(dest, label, f'IF({known},{self.ref(dest,column)}/100,"待核金额")')
 
     def base_row(self,row):
         ident=str(row['id'])
@@ -455,6 +459,11 @@ class FormulaCalculation:
                             scale=FIELD_SCALES.get(table,{}).get(name,1)
                             got=None if got==UNKNOWN else number(Decimal(str(got))*scale) if scale!=1 else number(got)
                             flag=(known_flags or {}).get(table,{}).get(name) or MAIN_KNOWN_FLAGS.get(table,{}).get(name)
+                            # The fixed-only formula checks completeness without an extra
+                            # physical column per generation. Never use total order readiness.
+                            if (table in ('calculation_03','calculation_04') and name=='固定费用分'
+                                    and scalar(actual.get('固定费用合计'))==UNKNOWN):
+                                got=None
                             if flag and number(actual.get(flag))==0:
                                 got=None
                         except (ValueError,TypeError,InvalidOperation):
