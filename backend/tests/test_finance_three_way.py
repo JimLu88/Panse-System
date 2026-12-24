@@ -220,3 +220,104 @@ def test_cancelled_return_real_reverse_freight_preserved_only_once(conflict):
         assert not any(g['code']=='expense_allocation_required' for g in n['gaps'])
     else:
         assert any(g['code']=='inactive_return_freight_pending' for g in n['gaps'])
+
+
+@pytest.mark.parametrize("state", ["exact", "void", "notes", "no_ref", "source_unpaid", "primary_later",
+                                   "primary_return", "two_links", "extra", "with_invoice", "unknown", "unpriced"])
+def test_factory_linked_topup_consumes_no_second_whole_product(db_session, state):
+    from app.models.order import FactoryOrder
+    m = "1222222222222222222"
+    main = Order(**parent(order_no=m, product_name="餐桌", qty=1, paid_amount=D(3000),
+                          theoretical_cost=D(1500), est_parts=D(300), wood_cost_est=D(1000)))
+    sale = Order(**parent(product_name="餐桌", sku="尺寸定制", paid_amount=D(400), qty=1,
+                          actual_parts=D(0), actual_cost=D(0), actual_logistics=D(0), actual_packing=D(0),
+                          actual_install=D(0), est_parts=D(300), remark="补差价 "+m))
+    fo = FactoryOrder(platform_order_no=OID, factory_order_no='link', factory_cost_type="same_order_topup",
+                      related_primary_order_no=m, factory_bill_amount=D(0))
+    ref = FactoryOrder(platform_order_no=m, factory_order_no='real', factory_cost_type="normal")
+    if state == "void":
+        fo.voided_at = datetime(2026,12,12)
+    if state == "notes":
+        sale.remark += "3"
+    if state == "no_ref":
+        fo.related_primary_order_no = None
+    if state == "source_unpaid":
+        main.status = "pending_payment"
+    if state == "primary_later":
+        main.order_date = date(2026,12,1)
+    if state == "primary_return":
+        main.refund_amount = main.paid_amount
+    if state == "two_links":
+        db_session.add(FactoryOrder(platform_order_no=OID, factory_order_no='conflict'))
+    if state == "extra":
+        sale.actual_parts = D(55)
+    if state == "with_invoice":
+        fo.factory_bill_amount = D(20)
+    if state == "unknown":
+        sale.actual_install = None
+    if state == "unpriced":
+        main.est_parts = None
+    db_session.add_all([main,sale,fo,ref])
+    db_session.flush()
+    before = old._legacy_physical_cost_breakdown(sale,db_session)
+    assert before["final"] == 300
+    after = old.physical_cost_breakdown(sale,db_session)
+    if state == "exact":
+        assert after["final"] == 0
+        assert old.accounting_summary(db_session,main.order_date,main.order_date)["revenue"] == 3400
+        assert main.est_parts == sale.est_parts == 300
+        assert old.physical_cost_breakdown(main, db_session)["final"] == 1500
+    else:
+        assert after == before
+
+
+@pytest.mark.parametrize("state", ["exact", "not_cancelled", "insufficient", "duplicate","date","qty",
+                                   "pack_paid", "not_matching", "ambiguous", "no_parent","partly_refunded","disabled"])
+def test_only_returned_sibling_packing_excluded(db_session,state):
+    from app.models.pricing_version import PricingSkuVersion
+    sku="PPS2421007090114"
+    order=Order(**parent(product_name="餐桌", sku="岩板餐桌", sku_code=sku, qty=1, paid_amount=D("2852.57"),
+        actual_cost=D(1350), actual_logistics=D(153), actual_install=D(75), est_parts=D('232.80'),
+        est_packing=D(2050), wood_cost_est=D(1350), theoretical_cost=D('2142.80')))
+    summary=OrderDetail(**child(OID,None,'4001.34',refund_amount=D("1148.77"),line_status="signed"))
+    kept=OrderDetail(**child('1','岩板桌','2852.57',sku_code=sku,line_status="signed"))
+    returned=OrderDetail(**child('2','定制','1148.77',sku_code='PPS2421007090198',qty=10,
+                               line_status="cancelled",refund_status="退款成功",refund_amount=D("1148.77")))
+    fields=dict(sku_code=sku,period_start=date(2026,6,1),period_end=date(2026,12,1),wood_cost=D(1350),
+                external_parts_cost=D("232.80"),packaging_cost=D(180), logistics_cost=D(300),install_cost=D(80),
+                physical_cost=D('2142.80'))
+    if state == 'not_cancelled':
+        returned.line_status="paid"
+    if state == "insufficient":
+        summary.amount += 1
+    if state == "duplicate":
+        # Duplicate sale with a new import ID. Identical child IDs are already rejected by SQL.
+        db_session.add(OrderDetail(**child("3","岩板桌","2852.57",sku_code=sku,line_status="signed")))
+    if state == "disabled":
+        from app.services.settings_service import set_value
+        set_value(db_session, "fin_suborder_refund_exclude_on", "0")
+    if state == "date":
+        fields["period_end"]=order.order_date
+    if state == "qty":
+        kept.qty=2
+    if state == "pack_paid":
+        order.actual_packing=D(2050)
+    if state == "not_matching":
+        kept.sku_code='PPS2421007090195'
+    if state == "ambiguous":
+        db_session.add(PricingSkuVersion(**dict(fields, period_start=date(2026,8,1))))
+    if state == "partly_refunded":
+        returned.refund_amount -= 1
+    if state != "no_parent":
+        db_session.add(summary)
+    db_session.add_all([order,kept,returned,PricingSkuVersion(**fields)])
+    db_session.flush()
+    before=old._legacy_physical_cost_breakdown(order,db_session)
+    assert before["final"] == D("3860.80")
+    after=old.physical_cost_breakdown(order,db_session)
+    if state == "exact":
+        assert after["packing"] == 180 and after["final"] == D("1990.80")
+        assert (after["logistics_component"], after["install_component"]) == (153,75)
+        assert order.est_packing == 2050
+    else:
+        assert after == before

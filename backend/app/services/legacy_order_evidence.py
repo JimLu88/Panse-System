@@ -1,4 +1,5 @@
 """Evidence for old reporting only. No mutation of orders, prices or statements."""
+import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
@@ -151,3 +152,93 @@ def report_refunds(db, *, today=None):
         mirror = sum((r["direct_compensation"] for r in linked[oid] if r["id"] in mirrors), Decimal(0))
         result[oid] = (sum((value for _, value in group.values()), 0) / Decimal(100), mirror)
     return result
+
+
+def exclude_duplicate_estimates(db, o, result):
+    """No purchase link. Only remove a proved duplicate, never an incurred amount."""
+    if (o.is_refill or o.status not in {"signed", "completed", "shipped", "paid"}
+            or not o.order_date or not o.paid_amount or o.paid_amount < 0 or o.refund_amount
+            or o.parts_override or result.get("parts_evidence") or result["final"] <= 0):
+        return result
+    if (result["cap_mode"] == "实配件分项" and result["final"] == o.est_parts
+            and o.actual_cost == o.actual_parts == o.actual_logistics == o.actual_install == o.actual_packing == 0
+            and not any((o.actual_freight, o.install_fee, o.upstairs_fee))):
+        return _linked_topup(db, o, result)
+    if (result["cap_mode"] == "none" and not o.is_custom and o.sku_code and o.qty == 1
+            and o.actual_packing is None and o.actual_parts is None
+            and o.actual_cost and o.actual_cost > 0 and o.est_parts and o.est_parts > 0
+            and o.actual_logistics is not None and o.actual_install is not None
+            and o.est_packing and o.est_packing > 0 and o.est_packing == result["packing"]
+            and result["final"] == o.actual_cost + o.est_parts + o.est_packing + o.actual_logistics + o.actual_install):
+        return _retained_packing(db, o, result)
+    return result
+
+
+def _linked_topup(db, order, result):
+    from app.models.order import FactoryOrder
+    from app.services.order_financials import _legacy_physical_cost_breakdown
+
+    def factory(no):
+        return list(db.scalars(select(FactoryOrder).where(FactoryOrder.platform_order_no == no)))
+    links = factory(order.order_no)
+    if len(links) != 1 or links[0].voided_at or links[0].factory_cost_type != "same_order_topup":
+        return result
+    ref = links[0].related_primary_order_no
+    notes = " ".join(str(v or "") for v in (order.remark, order.seller_memo, order.buyer_message))
+    if (not ref or ref == order.order_no or links[0].factory_bill_amount != 0
+            or not re.search(r"(?<!\d)" + re.escape(ref) + r"(?!\d)", notes)):
+        return result
+    primary = db.scalar(select(Order).where(Order.order_no == ref))
+    if (not primary or primary.platform != order.platform or not primary.platform or primary.is_refill
+            or primary.status not in {"signed", "shipped", "paid", "completed"}
+            or not primary.order_date or primary.order_date > order.order_date
+            or not primary.paid_amount or primary.paid_amount <= order.paid_amount
+            or primary.refund_amount or not primary.est_parts or primary.est_parts < 0):
+        return result
+    mains = factory(ref)
+    if len(mains) != 1 or mains[0].voided_at or mains[0].factory_cost_type != "normal":
+        return result
+    original = _legacy_physical_cost_breakdown(primary, db, allow_regular_size=False)
+    if original["final"] < primary.est_parts or original["final"] <= 0:
+        return result
+    return _whole(Decimal(0), "主单已计配件", f"工厂补差关联 {ref}，本单五项实账为零，保留本单收入及费用")
+
+
+def _retained_packing(db, order, result):
+    """Only the shipped child's dated price supplies the remaining packaging estimate."""
+    from app.models.pricing_version import PricingSkuVersion as V
+    lines = list(db.scalars(select(OrderDetail).where(
+        OrderDetail.source == "import", OrderDetail.bom_material_code.is_(None),
+        OrderDetail.order_no == order.order_no)))
+    if len(lines) < 3:
+        return result
+    parents = [x for x in lines if x.sub_order_no == order.order_no]
+    children = [x for x in lines if x.sub_order_no != order.order_no]
+    if (len(parents) != 1 or parents[0].sku_code or not parents[0].refund_amount
+            or parents[0].refund_amount <= 0 or parents[0].amount != order.paid_amount + parents[0].refund_amount
+            or len({x.sub_order_no for x in children}) != len(children)
+            or any(not x.sub_order_no or not x.amount or x.amount < 0 or not x.sku_code for x in children)):
+        return result
+    kept = [x for x in children if x.line_status in {"signed", "shipped", "completed"}
+            and x.sku_code == order.sku_code and x.qty == 1 and not x.refund_amount
+            and x.amount == order.paid_amount and x.refund_status in (None, "", "没有申请退款")]
+    returned = [x for x in children if x.line_status == "cancelled" and x.refund_status == "退款成功"
+                and x.refund_amount == x.amount]
+    if (len(kept) != 1 or len(returned) != len(children)-1
+            or sum(x.amount for x in returned) != parents[0].refund_amount
+            or not _rule_values(db, ("fin_suborder_refund_exclude_on",))["多子单退货剔除开关"]):
+        return result
+    versions = list(db.scalars(select(V).where(V.sku_code == order.sku_code, V.period_start <= order.order_date,
+                                              V.period_end > order.order_date)))
+    if len(versions) != 1:
+        return result
+    v = versions[0]
+    parts = (v.wood_cost, v.external_parts_cost, v.packaging_cost, v.logistics_cost, v.install_cost)
+    if (any(x is None or x < 0 for x in parts) or sum(parts) != v.physical_cost
+            or v.physical_cost != order.theoretical_cost or v.wood_cost != order.actual_cost
+            or v.external_parts_cost != order.est_parts or not 0 < v.packaging_cost < order.est_packing):
+        return result
+    delta = order.est_packing - v.packaging_cost
+    return dict(result, packing=v.packaging_cost, final=result["final"] - delta,
+                precap_total=result["precap_total"] - delta,
+                cap_label="退款子单已剔除，按实发规格订单日版本保留打包预估")

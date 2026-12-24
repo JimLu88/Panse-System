@@ -647,6 +647,9 @@ def physical_cost_breakdown(o: Order, db=None, *, allow_regular_size=True) -> di
         result = missing_import_cost(session, o, result) or result
     from app.services.purchase_cost_link_service import has_active_link
     if not has_active_link(session, o.id):
+        if isinstance(o, Order):
+            from app.services.legacy_order_evidence import exclude_duplicate_estimates
+            return exclude_duplicate_estimates(session, o, result)
         return result
     from app.services.purchase_cost_link_service import order_cost_evidence
     evidence = order_cost_evidence(session, o)
