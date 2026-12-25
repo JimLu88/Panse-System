@@ -32,8 +32,37 @@ def remote(db_session, monkeypatch):
             {"record_id": "source1", "fields": {"订单号": ROW["order_no"], "子订单号": "child", "商品名称": "柜子", "SKU规格": "1000mm"}},
             {"record_id": "source2", "fields": {"订单号": ROW["order_no"], "子订单号": "refunded", "商品名称": "已退款椅子"}},
         ]
+    state['views'] = [{"view_id": "original", "view_type": "grid", "view_name": "每日紧急清单",
+                       "property": {"hidden_fields": ["manual"]}}]
+    state['writes'] = []
+    monkeypatch.setattr(service.fc, "list_table_fields", lambda *args: [
+        {"field_name": n, "field_id": n} for n, _ in service.FIELDS])
     def request(db, method, url, **kwargs):
-        body = kwargs["json"]
+        body = kwargs.get("json")
+        if method != "GET":
+            state["writes"].append(url.rsplit("/", 1)[1])
+        if url.endswith("/views"):
+            if method == "POST":
+                state["views"].append(dict(body, view_id="history"))
+                if state["fail"] == "view_create":
+                    raise TimeoutError()
+            return {"items": deepcopy(state["views"])}
+        if "/views/" in url:
+            view = next(v for v in state["views"] if url.endswith(v["view_id"]))
+            if method == "PATCH":
+                view.update(deepcopy(body))
+                if state["fail"] == "filter":
+                    raise TimeoutError()
+            return {"view": deepcopy(view)}
+        if url.endswith("/records"):
+            assert kwargs["params"]["view_id"] == "original"
+            import json
+            conditions = state["views"][0]["property"]["filter_info"]["conditions"]
+            visible = [r for r in state["records"] if all(
+                json.loads(c["value"]) == [r["fields"].get(c["field_id"])] for c in conditions)]
+            if state["fail"] == "visibility":
+                visible = []
+            return {"items": visible, "total": len(visible), "has_more": False}
         if url.endswith("/batch_create"):
             state["creates"] += 1
             if state["fail"] == "before":
@@ -208,3 +237,163 @@ def test_image_field_created_once_and_unknown_reconciled(db_session, monkeypatch
     assert service._ensure_table(db_session, "base", service._load(db_session)) == "owned"
     assert calls == ["owned"]
     assert not service._load(db_session).get("image_field_pending")
+
+@pytest.mark.parametrize("parent,shipped,keep", [
+    ("shipped", "shipped", True), ("paid", "signed", True),
+    ("cancelled", "shipped", False), ("signed", "shipped", False),
+    ("shipped", "cancelled", False), ("部分发货", "cancelled", True)])
+def test_remaining_child_only(db_session, parent, shipped, keep):
+    order = Order(platform="淘宝", order_no="p", status=parent, order_date=date(2026, 11, 1),
+                  paid_amount=200, ship_date=date(2026, 11, 20))
+    db_session.add(order)
+    for no, status in [("p", "paid"), ("a", shipped), ("b", "paid"), ("c", "paid")]:
+        db_session.add(OrderDetail(order_no="p", sub_order_no=no, source="import", line_status=status,
+                                   qty=1, amount=100, refund_amount=100 if no == "c" else 0))
+    db_session.flush()
+    rows = deadlines.pending_orders(db_session, date.fromisoformat(DAY))
+    assert [r["sub_order_nos"] for r in rows] == ([["b"]] if keep else [])
+
+
+def test_view_switch_and_silent_replay(db_session, remote):
+    import json
+    service._sync(db_session, [ROW], DAY, DAY, notify=False)
+    remote["records"][0]["fields"].update({"员工": "保留", "跟进事项": "已电话联系"})
+    original = deepcopy(remote["records"][0])
+    remote["writes"].clear()
+    service._sync(db_session, [ROW], DAY, DAY+" 12:20", notify=False)
+    assert not remote["writes"]
+    tomorrow = "2026-11-27"
+    result = service._sync(db_session, [{**ROW, "days": 3}], tomorrow, tomorrow, notify=False)
+    assert result["url"].endswith("&view=original")
+    assert remote["records"][0] == original
+    assert remote["records"][1]["fields"]["剩余天数"] == 3
+    current, history = remote["views"]
+    assert current["property"]["hidden_fields"] == ["manual"]
+    for view, op, conjunction in [(current, "is", "and"), (history, "isNot", "or")]:
+        info = view["property"]["filter_info"]
+        assert info["conjunction"] == conjunction
+        assert [(c["operator"], json.loads(c["value"])) for c in info["conditions"]] == [
+            (op, [tomorrow]), (op, ["待跟进"])]
+    assert not remote["messages"]
+
+
+@pytest.mark.parametrize("failure", ["filter", "view_create", "visibility"])
+def test_interrupted_view_reconcile(db_session, remote, failure):
+    remote["fail"] = failure
+    with pytest.raises((TimeoutError, RuntimeError)):
+        service._sync(db_session, [ROW], DAY, DAY)
+    assert not remote["messages"]
+    remote["fail"] = None
+    service._sync(db_session, [ROW], DAY, DAY)
+    assert len(remote["views"]) == 2
+    assert remote["creates"] == len(remote["messages"]) == 1
+
+
+def test_reject_stale_inputs_and_serialize(db_session, remote, monkeypatch):
+    from datetime import datetime
+    monkeypatch.delenv("PANSE_DISABLE_NOTIFY", raising=False)
+    settings_service.set_value(db_session, service.ENABLED_KEY, "1")
+    db_session.commit()
+    clock = datetime(2026, 11, 26, 9, 10, tzinfo=deadlines._BEIJING)
+    with pytest.raises(RuntimeError, match="源为空"):
+        service.sync_daily(db_session, now=clock)
+    monkeypatch.setattr(service, "_source", lambda *_: ([ROW], "v1"))
+    with pytest.raises(RuntimeError, match="不一致"):
+        service.sync_daily(db_session, [], now=clock)
+    with service._lock(db_session), pytest.raises(RuntimeError, match="正在同步"):
+        service.sync_daily(db_session, now=clock, notify=False)
+    assert not remote["writes"]
+    service.sync_daily(db_session, now=clock.replace(hour=8))
+    assert not remote["messages"]
+    with pytest.raises(RuntimeError, match="旧日期"):
+        service.sync_daily(db_session, now=clock.replace(day=25))
+    service.sync_daily(db_session, now=clock)
+    service.sync_daily(db_session, now=clock)
+    assert len(remote["messages"]) == 1
+
+
+def test_silent_catchup_after_interruption(db_session, remote, monkeypatch):
+    monkeypatch.delenv("PANSE_DISABLE_NOTIFY", raising=False)
+    settings_service.set_value(db_session, service.ENABLED_KEY, "1")
+    db_session.commit()
+    from datetime import datetime
+    from app.services import agent_ingest_service
+    clock = datetime(2026, 11, 26, 12, 10, tzinfo=deadlines._BEIJING)
+    def poll():
+        return service.sync_daily(db_session, now=clock, changes_only=True, notify=False)["status"]
+    monkeypatch.setattr(agent_ingest_service, "is_running", lambda: True)
+    assert poll() == "deferred"
+    monkeypatch.setattr(agent_ingest_service, "is_running", lambda: False)
+    versions = iter(["v1", "v2"])
+    monkeypatch.setattr(service, "_source", lambda *_: ([ROW], next(versions)))
+    with pytest.raises(RuntimeError, match="变化"):
+        poll()
+    assert not remote["writes"]
+    monkeypatch.setattr(service, "_source", lambda *_: ([ROW], "v2"))
+    assert poll() == "verified"
+    assert poll() == "unchanged"
+    monkeypatch.setattr(service, "_source", lambda *_: ([], "v3"))
+    assert poll() == "verified"
+    assert remote["records"][0]["fields"]["清单状态"] == "已退出今日清单"
+    assert not remote["messages"]
+
+@pytest.mark.parametrize("new_image", [True, False])
+def test_only_retired_child_image_removed(db_session, remote, monkeypatch, new_image):
+    original = service.fc.list_records
+    def source(db, token, table):
+        if table == "urgent-table":
+            return original(db, token, table)
+        return [{"fields": {"订单号": ROW["order_no"], "子订单号": child,
+                            "商品名称": child, "工厂下单图": [{"file_token": x} for x in pics]}}
+                for child, pics in [("first", ["one", "shared"]),
+                                    ("second", ["two", "shared"] if new_image else [])]]
+    monkeypatch.setattr(service.fc, "list_records", source)
+    def sync(children):
+        service._sync(db_session, [{**ROW, "sub_order_nos": children}], DAY, DAY, notify=False)
+    sync(["first", "second"])
+    fields = remote["records"][0]["fields"]
+    fields["工厂下单图"].append({"file_token": "employee"})
+    sync(["second"])
+    assert fields["子订单号"] == fields["商品名称"] == "second"
+    assert {x["file_token"] for x in fields["工厂下单图"]} == (
+        {"two", "shared", "employee"} if new_image else {"employee"})
+    assert not remote["messages"]
+
+
+def test_incomplete_new_batch_cannot_use_old_success(db_session, monkeypatch):
+    from app.models.import_file import ImportedFile
+    from app.services import agent_ingest_service as agent
+    monkeypatch.setattr(agent, "order_data_fresh", lambda *a, **kw: True)
+    snapshot = {"taobao_orders_complete_batch_id": "orders-20261125-previous",
+                "taobao_orders_complete_business_date": "2026-11-25"}
+    item = ImportedFile(kind="taobao", stored_path="synthetic",
+        row_summary={"automation_batch_id": "orders-20261126-new", "agent_status": "pending_password"})
+    db_session.add(item)
+    db_session.flush()
+    assert not service._reports_ready(db_session, snapshot, DAY)
+    item.row_summary = {**item.row_summary, "agent_status": "imported"}
+    db_session.flush()
+    assert not service._reports_ready(db_session, snapshot, DAY)
+    snapshot.update(taobao_orders_complete_batch_id="orders-20261126-new",
+                    taobao_orders_complete_business_date=DAY)
+    assert service._reports_ready(db_session, snapshot, DAY)
+    monkeypatch.setattr(agent, "order_data_fresh", lambda *a, **kw: False)
+    assert not service._reports_ready(db_session, snapshot, DAY)
+
+
+def test_same_day_chat_change_cannot_send_twice(db_session, remote, monkeypatch):
+    service._sync(db_session, [ROW], DAY, DAY)
+    monkeypatch.setattr(notify_service, "get_alert_chat_id", lambda db: "new-chat")
+    service._sync(db_session, [ROW], DAY, DAY)
+    assert len(remote["messages"]) == 1
+
+def test_filter_timeout_then_day_change(db_session, remote):
+    service._sync(db_session, [ROW], DAY, DAY, notify=False)
+    remote["fail"] = "filter"
+    with pytest.raises(TimeoutError):
+        service._sync(db_session, [ROW], "2026-11-27", "2026-11-27", notify=False)
+    remote["fail"] = None
+    service._sync(db_session, [ROW], "2026-11-28", "2026-11-28", notify=False)
+    assert service._load(db_session)["view_day"] == "2026-11-28"
+    assert len(remote["records"]) == 3
+    assert not remote["messages"]

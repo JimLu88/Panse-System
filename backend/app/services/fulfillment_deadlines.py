@@ -2,11 +2,11 @@
 from datetime import date, datetime, timedelta, timezone
 import re
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.models.order import Order, OrderDetail
 from app.services import alert_service, order_flags, order_service
-from app.services.order_line_delivery_service import line_is_fully_refunded, is_master_summary_line
+from app.services.order_line_delivery_service import is_full_refund, is_master_summary_line
 from app.services.order_sheet_archive_service import _is_refunded
 from app.services.urgent_note_highlights import note_signal
 
@@ -103,9 +103,18 @@ def deadline(order, today):
 
 def pending_orders(db, today=None):
     today = today or datetime.now(_BEIJING).date()
-    # Match legacy Chinese paid status as well as canonical rows.
-    paid = {raw for raw in order_service._STATUS_ALIASES if order_service.normalize_status(raw) == "paid"}
-    orders = list(db.scalars(select(Order).where(Order.status.in_(paid | {"paid", "production"}))))
+    # A shipment on the parent may be the first parcel only. Terminal parents
+    # never reopen on a stale paid line or a Taobao parent summary.
+    partial = {"部分发货", "部分已发货", "partially_shipped", "partial_shipped"}
+    states = {"paid", "production", "shipped"} | partial
+    states.update(raw for raw, name in order_service._STATUS_ALIASES.items() if name in states)
+    shipped = {raw for raw in states if order_service.normalize_status(raw) == "shipped"}
+    pending_parcels = select(OrderDetail.order_no).where(
+        OrderDetail.source == "import", OrderDetail.sub_order_no != OrderDetail.order_no,
+        OrderDetail.line_status.in_(states - shipped - partial))
+    orders = list(db.scalars(select(Order).where(
+        or_(Order.status.in_(states - shipped),
+            Order.status.in_(shipped) & Order.order_no.in_(pending_parcels)))))
     if not orders:
         return []
     lines = {}
@@ -115,13 +124,25 @@ def pending_orders(db, today=None):
         lines.setdefault(line.order_no, []).append(line)
     rows = []
     for order in orders:
-        if (order.ship_date or order.is_refill or _is_refunded(order, db=db)
+        if (order.is_refill or _is_refunded(order, db=db)
                 or (order.platform_field_state or {}).get("shipping_only")):
             continue
-        active = [line for line in lines.get(order.order_no, ())
-                  if not is_master_summary_line(db, line) and not line_is_fully_refunded(line, db)
-                  and order_service.normalize_status(line.line_status) in ("paid", "production")]
-        if order.order_no in lines and not active:
+        items = [line for line in lines.get(order.order_no, ())
+                 if not is_master_summary_line(db, line)]
+        status = order_service.normalize_status(order.status)
+        # A paid fallback row bearing the parent number is not proof of an
+        # outstanding parcel beside an exact, already dispatched child.
+        dispatched = order.ship_date or status == "shipped"
+        split = any(line.sub_order_no != order.order_no and
+                    order_service.normalize_status(line.line_status) in ("shipped", "signed")
+                    for line in items)
+        if dispatched and not split and status not in partial:
+            continue
+        active = [line for line in items
+                  if order_service.normalize_status(line.line_status) in ("paid", "production")
+                  and not ((split or status in partial) and line.sub_order_no == order.order_no)
+                  and not is_full_refund(line.amount, line.refund_amount, line.refund_status)]
+        if (order.order_no in lines or dispatched or status in partial) and not active:
             continue
         info = deadline(order, today)
         if info:
@@ -133,9 +154,8 @@ def pending_orders(db, today=None):
     return sorted(rows, key=lambda row: (row["due"] or "9999", row["order_no"]))
 
 
-def refresh_reminder(db, *, notify=True):
+def _refresh_alert(db, rows):
     key = "fulfillment_internal_deadlines"
-    rows = pending_orders(db)
     if not rows:
         alert_service.resolve_by_dedupe(db, key)
     elif alert_service.get_active_context(db, key) != {"rows": rows}:
@@ -143,5 +163,21 @@ def refresh_reminder(db, *, notify=True):
         alert_service.upsert(db, kind=key, dedupe_key=key, severity="warn",
             title="紧急订单待跟进", body=f"共 {len(rows)} 单\n" + "\n".join(preview),
             related_url="/orders/kanban?view=urgent", context={"rows": rows}, push_notify=False)
-    from app.services import urgent_fulfillment_feishu
-    return {"orders": len(rows), "feishu": urgent_fulfillment_feishu.sync_daily(db, rows, notify=notify)}
+
+
+def refresh_reminder(db, *, notify=True):
+    from app.services import urgent_fulfillment_feishu as sheet
+    result = sheet.sync_daily(db, notify=notify)
+    if result["status"] in ("disabled", "test_disabled"):
+        rows = pending_orders(db)
+        _refresh_alert(db, rows)
+        return {"orders": len(rows), "feishu": result}
+    return {"orders": result["orders"], "feishu": result}
+
+
+def refresh_after_import(db):
+    """Watch the committed three-report receipt, including password recovery.
+    An unsuccessful refresh never advances the receipt, even across restarts.
+    """
+    from app.services import urgent_fulfillment_feishu as sheet
+    return sheet.sync_daily(db, notify=False, changes_only=True)

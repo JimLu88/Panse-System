@@ -2443,9 +2443,11 @@ def _register_default_jobs() -> None:
     register_job('unified_finance_notes_poll', '统一财务备注变动检查', poll_feishu_notes_job, interval_minutes=15)
     from app.services.fulfillment_intake import reconcile_pending
     register_job("shipping_official_readback", "核对淘宝发货回执", reconcile_pending, interval_minutes=20)
-    from app.services.fulfillment_deadlines import refresh_reminder
+    from app.services.fulfillment_deadlines import refresh_reminder, refresh_after_import
     register_job("daily_urgent_fulfillment", "紧急订单汇总（ERP及飞书每日表）",
                  refresh_reminder, cron={"hour": 9, "minute": 10})
+    register_job("urgent_after_import", "紧急清单变更检查（静默）",
+                 refresh_after_import, cron={"minute": "3-58/5"})
     from app.services.factory_forward_service import sync_pending
     register_job('factory_forward_sync', '工厂转发登记同步（失败最多5次）',
                  sync_pending, interval_minutes=5)

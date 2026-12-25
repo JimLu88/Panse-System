@@ -604,12 +604,14 @@ EDGES += [edge('finance.balance_source','finance.balance_display','最新余额�
 
 NODES += [
     node('order.urgent_deadlines','紧急订单内部交期','order','原交期 / 11天紧急 / 5天非常紧急','services/fulfillment_deadlines.py','def pending_orders','只读订单；部分退款继续跟进，全额退款及已发子单退出；不改订单交期、发货或库存。'),
-    node('feishu.urgent_daily','紧急订单每日表','sync','统计日期 + 订单号 / 独立table_id','services/urgent_fulfillment_feishu.py','def _sync','复用原工厂base但不写原表；精确有效子单的工厂下单图附件去重同步，多子单保留多图，缺图不清既有附件；交期及紧急度红黄标签，备注时间/加急独立提醒，保留原交期与人工列；按日保留快照，同日更新不新增重复；回读后每天仅发一条提醒群链接。'),
+    node('feishu.urgent_daily','紧急订单每日表','sync','统计日期 + 订单号 / 独立table_id','services/urgent_fulfillment_feishu.py','def _sync','复用原工厂base但不写原表；精确有效子单的工厂下单图附件去重同步，多子单保留多图，仅排除已退出子单专属图，保护共享图及员工附件；交期及紧急度红黄标签，备注时间/加急独立提醒，保留原交期与人工列；原视图过滤当前待跟进，历史快照保留；按日主单去重，09:10核对实际可见订单后最多发一次。'),
     node('order.urgent_note_color','备注时间与加急提示','order','备注中的明确时间要求 / 加急 / 否定与尺寸排除','services/urgent_note_highlights.py','def note_signal','只产生提醒显示，不改订单交期；无年份和相对时间标黄核实，否定加急、家具尺寸及操作时间戳不误标。'),
     node('feishu.alert_quiet','提醒群精简规则','sync','通知标题 / 等级 / 路由','services/notify_service.py','def _erp_only_in_alert_chat','普通报表、数据过期及通用重复价保提示留ERP；保留登录、口令、实际异常、具体活动处理提示及业务回复。'),
 ]
 EDGES += [
-    edge('order.child','order.urgent_deadlines','按有效子单筛选','已付款或生产中且未发货','有导入子单则不回退母单，全额退款才退出','services/fulfillment_deadlines.py','def pending_orders'),
+    edge('order.child','order.urgent_deadlines','按有效子单筛选','已付款或生产中且未发货','部分发货保留确切未发子单，整单签收、取消及全额退款退出','services/fulfillment_deadlines.py','def pending_orders'),
+    edge('automation.timer','feishu.urgent_daily','每五分钟静默检查','三份淘宝报表收齐且订单或业务日变化','锁内重算；失败保留原任务，不发送群消息','services/scheduler.py','urgent_after_import'),
+    edge('automation.agent','feishu.urgent_daily','校验最新报表批次','含口令补录后完成的批次','不使用上一批完成标记发布半批数据','services/urgent_fulfillment_feishu.py','def _reports_ready'),
     edge('order.urgent_deadlines','feishu.urgent_daily','每日09:10同步','启用且ERP提醒群已配置','日期和订单组成唯一键；未知新增先回读，未知通知不重发','services/urgent_fulfillment_feishu.py','def sync_daily'),
 ]
 
