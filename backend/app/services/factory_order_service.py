@@ -412,14 +412,45 @@ def check_refund_pending_orders(db: Session) -> dict:
 def check_missing_tracking(db: Session) -> dict:
     """扫 PartPurchase 缺 tracking_no 的, 生成持续弹窗 Alert."""
     from app.models.order import PartPurchase
+    from app.models.alert import Alert
     from datetime import timedelta
     cutoff = date.today() - timedelta(days=1)
-    rows = db.execute(
-        select(PartPurchase).where(
-            PartPurchase.tracking_no.is_(None),
-            PartPurchase.purchase_date <= cutoff,
-        )
-    ).scalars().all()
+    purchases = db.execute(select(
+        PartPurchase.purchase_no, PartPurchase.purchase_type, PartPurchase.amount,
+        PartPurchase.tracking_no, PartPurchase.purchase_date,
+        PartPurchase.supplier, PartPurchase.material_name,
+    )).all()
+    by_no = {p.purchase_no: p for p in purchases}
+    normalized = {k.strip().casefold() for k in by_no}
+
+    def discount(p):
+        return p.purchase_type == "优惠调整" and p.amount is not None and p.amount < 0
+
+    # Reconcile only generated notices for this exact purchase number. Never
+    # infer delivery from payment, age, an empty waybill, or a missing record.
+    for notice in db.scalars(select(Alert).where(
+        Alert.kind == "missing_tracking", Alert.resolved_at.is_(None),
+        Alert.sticky.is_(True), Alert.dedupe_key.like("missing_tracking:%"),
+    )).all():
+        key = notice.dedupe_key.removeprefix("missing_tracking:")
+        if (not key or notice.dedupe_key != f"missing_tracking:{key}"
+                or notice.title != f"采购单 {key} 缺快递单号"
+                or notice.related_url != f"/inventory/purchases?q={key}"):
+            continue
+        row = by_no.get(key)
+        if row is None:
+            if not by_no or key.strip().casefold() in normalized:
+                continue
+            reason = "system:purchase_no_longer_present"
+        elif discount(row):
+            reason = "system:discount_no_shipment"
+        elif (row.tracking_no or "").strip() and row.tracking_no.strip() not in ("无", "待补", "-", "待发货"):
+            reason = "system:tracking_recorded"
+        else:
+            continue
+        alert_service.resolve(db, notice.id, resolved_by=reason)
+    rows = [p for p in purchases if p.purchase_date and p.purchase_date <= cutoff
+            and not discount(p) and not (p.tracking_no or "").strip()]
     for p in rows:
         alert_service.upsert(
             db, kind="missing_tracking", severity="warn",

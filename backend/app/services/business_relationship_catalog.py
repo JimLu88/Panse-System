@@ -289,6 +289,8 @@ EDGES = [
     edge('finance.agg_settlement','finance.legacy_evidence','月报采用同一组原件的多子单退款','母单尚无已录退款且子单原件齐全',
          '退款不计第二次售后；已有退款保留','services/legacy_order_evidence.py','def _child_refunds'),
     edge('automation.quantity_review','automation.alert','按单号保留一个数量提示','有效零数量异常','不依赖自动生成的异常别名','services/post_import_ai_service.py','def _write_deterministic'),
+    edge('purchase.parts','automation.alert_refresh','采购单缺快递单号提醒','采购日期在今天以前且无运单','负数优惠调整不催运单；仅撤销匹配原编号的失效提醒','services/factory_order_service.py','def check_missing_tracking'),
+    edge('automation.timer','automation.alert_refresh','账单更新提醒','数据源超过更新期限或缺少日期','缺日期只提示缺记录，不把内部哨兵值显示为天数','services/data_freshness_service.py','def check_and_alert_only'),
     edge('order.parent','automation.alert_refresh','退款与赔付分列','售后超期待处理','不自动取消订单或工厂单','services/factory_order_service.py','def check_refund_pending_orders'),
     edge('automation.alert_refresh','automation.alert','紧急告警优先','同一告警内容有变动','只返回有效提醒','services/alert_service.py','def list_active'),
     edge('order.parent','automation.quantity_review','导入核查按订单合并零数量问题','已取消零收款且无有效工厂单可排除，其他逐单保留',

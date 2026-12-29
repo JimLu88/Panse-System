@@ -42,6 +42,12 @@ def _days_since(d: Optional[date]) -> int:
     return (date.today() - d).days
 
 
+def _history(source: str, recorded: Optional[date], days: int, action: str) -> str:
+    if recorded is None:
+        return f"{source}暂无导入日期。"
+    return f"{source}最后一条为 {recorded}，已 {days} 天未{action}。"
+
+
 def check_all(db: Session) -> list[FreshnessItem]:
     """检查所有数据源的新鲜度, 返回所有数据源状态 (含未过期的)。"""
     from app.models.finance import AccountBalance, AlipayFlow, LogisticsBill, RefillRecord, WanshifuBill
@@ -72,8 +78,8 @@ def check_all(db: Session) -> list[FreshnessItem]:
             threshold_days=1,
             overdue=stale > 1,
             message=(
-                f"{source}最后一条为 {last_flow_date or '无'}，已 {stale} 天未更新。"
-                "系统会继续自动取数；若登录失效，只发送不含金额的扫码提醒。"
+                _history(source, last_flow_date, stale, "更新")
+                + "系统会继续自动取数；若登录失效，只发送不含金额的扫码提醒。"
             ),
         ))
 
@@ -83,7 +89,7 @@ def check_all(db: Session) -> list[FreshnessItem]:
     items.append(FreshnessItem(
         source="万师傅安装账单", last_date=last_ws, days_stale=stale,
         threshold_days=40, overdue=stale > 40,
-        message=f"万师傅账单最后一条为 {last_ws or '无'}，已 {stale} 天未导入。请在万师傅商户后台下载上月账单 CSV 后上传至 POST /api/finance/wanshifu-bills/import-csv",
+        message=_history("万师傅账单", last_ws, stale, "导入") + "请在万师傅商户后台下载上月账单 CSV 后上传至 POST /api/finance/wanshifu-bills/import-csv",
     ))
 
     # 3. 物流费账单 — 月度; 超 40 天提醒
@@ -92,7 +98,7 @@ def check_all(db: Session) -> list[FreshnessItem]:
     items.append(FreshnessItem(
         source="物流费账单", last_date=last_lb, days_stale=stale,
         threshold_days=40, overdue=stale > 40,
-        message=f"物流账单最后一条为 {last_lb or '无'}，已 {stale} 天未导入。请向物流公司索取上月月结账单 CSV 后上传至 POST /api/finance/logistics-bills/import-csv",
+        message=_history("物流账单", last_lb, stale, "导入") + "请向物流公司索取上月月结账单 CSV 后上传至 POST /api/finance/logistics-bills/import-csv",
     ))
 
     # 4. 推广记录 — 月度; 超 35 天提醒
@@ -101,7 +107,7 @@ def check_all(db: Session) -> list[FreshnessItem]:
     items.append(FreshnessItem(
         source="推广记录", last_date=last_promo, days_stale=stale,
         threshold_days=35, overdue=stale > 35,
-        message=f"推广记录最后一条为 {last_promo or '无'}，已 {stale} 天未录入。请从直通车/万相台后台导出上月充值+消耗记录 CSV 后上传至 POST /api/finance/promotion-flows/import-csv",
+        message=_history("推广记录", last_promo, stale, "录入") + "请从直通车/万相台后台导出上月充值+消耗记录 CSV 后上传至 POST /api/finance/promotion-flows/import-csv",
     ))
 
     # 5. 账户余额 — 月度; 超 40 天提醒
@@ -128,7 +134,7 @@ def check_all(db: Session) -> list[FreshnessItem]:
     items.append(FreshnessItem(
         source="淘宝订单", last_date=last_order, days_stale=stale,
         threshold_days=2, overdue=stale > 2,
-        message=f"最新订单日期为 {last_order or '无'}，已 {stale} 天未录入。请在千牛导出昨日订单 Excel 后通过智能导入上传，或使用截图 OCR 录入。",
+        message=_history("淘宝订单", last_order, stale, "录入") + "请在千牛导出昨日订单 Excel 后通过智能导入上传，或使用截图 OCR 录入。",
     ))
 
     # 7. 补单对账 — 每周; 超 9 天 (上周 + 缓冲) 提醒
@@ -137,7 +143,7 @@ def check_all(db: Session) -> list[FreshnessItem]:
     items.append(FreshnessItem(
         source="补单对账", last_date=last_refill, days_stale=stale,
         threshold_days=9, overdue=stale > 9,
-        message=f"补单对账最后一条为 {last_refill or '无'}，已 {stale} 天未录入。请整理上周补单记录 CSV 后上传至 POST /api/finance/refill-records/import-csv",
+        message=_history("补单对账", last_refill, stale, "录入") + "请整理上周补单记录 CSV 后上传至 POST /api/finance/refill-records/import-csv",
     ))
 
     # 7b. 代付台账 (补单佣金/快递/售后打款) — 月度; 超 40 天提醒
@@ -147,7 +153,7 @@ def check_all(db: Session) -> list[FreshnessItem]:
     items.append(FreshnessItem(
         source="代付台账", last_date=last_prepay, days_stale=stale,
         threshold_days=40, overdue=stale > 40,
-        message=f"代付台账(补单佣金/快递/售后打款)最后一条为 {last_prepay or '无'}，已 {stale} 天未导入。请上传实际打款明细至 POST /api/settlements/prepay/import",
+        message=_history("代付台账(补单佣金/快递/售后打款)", last_prepay, stale, "导入") + "请上传实际打款明细至 POST /api/settlements/prepay/import",
     ))
 
     # 7c. 微信账单 (聚合/微信 billDetail) — 月度; 超 40 天提醒
@@ -158,7 +164,7 @@ def check_all(db: Session) -> list[FreshnessItem]:
     items.append(FreshnessItem(
         source="微信账单", last_date=last_settle_date, days_stale=stale,
         threshold_days=40, overdue=stale > 40,
-        message=f"微信账单(billDetail)最后一条为 {last_settle_date or '无'}，已 {stale} 天未导入。请上传当月微信支付账单明细至 POST /api/settlements/import",
+        message=_history("微信账单(billDetail)", last_settle_date, stale, "导入") + "请上传当月微信支付账单明细至 POST /api/settlements/import",
     ))
 
     # 8. 售后表 — 有 aftersales 状态的订单超 3 天未处理则提醒
@@ -229,7 +235,11 @@ def check_and_remind(db: Session) -> dict:
     # 支付宝企业号/主力号新鲜度只在 ERP 页面和内部告警显示，绝不触发外部通知。
     push_items = [i for i in items if not i.source.startswith("支付宝流水·")]
     if push_items:
-        summary = "\n".join(f"• {i.source}: {i.days_stale} 天未更新" for i in push_items)
+        summary = "\n".join(
+            f"• {i.source}: {i.days_stale} 天未更新" if i.last_date is not None
+            else f"• {i.source}: {i.message.split('。', 1)[0]}"
+            for i in push_items
+        )
         notify_service.notify(
             db,
             f"以下数据源需要更新，请尽快补录：\n{summary}",
