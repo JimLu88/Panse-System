@@ -86,3 +86,38 @@ def test_month_reconciliation_overdue_unpaid_is_error(db_session):
     row = next(d for d in result.diffs if d.key == "2020-02")
     assert row.actual == Decimal("0.0")
     assert row.severity == "error"
+
+
+@pytest.mark.parametrize("scenario", ["unique", "no history", "other supplier", "two debits", "over", "transfer"])
+def test_short_memo_checks_payee_and_existing_bills(db_session, scenario):
+    db = db_session
+    for month in (6, 7):
+        ym = f"2026-{month:02d}"
+        _bill(db, ym, 77)
+        old = _flow(db, f"old{month}", -77, f"{month}月打包费", when=datetime(2026, 8, 1))
+        old.counterparty = "打包厂" if scenario != "other supplier" else "其他"
+        if scenario != "no history":
+            svc.create_allocation(db, flow_id=old.id, bill_month=ym, amount=77)
+    _bill(db, "2026-08", 10590)
+    f = _flow(db, "later", -10591 if scenario == "over" else -10490, "8月打包 8月打包",
+              when=datetime(2026, 10, 30), recon_type="internal_transfer" if scenario == "transfer" else "factory_payment")
+    f.counterparty = "打包厂"
+    if scenario == "two debits":
+        _flow(db, "duplicate", -10490, "8月打包", when=datetime(2026, 10, 31))
+    db.flush()
+    svc.auto_allocate(db)
+    if scenario == "unique":
+        assert svc.auto_allocate(db)["allocated"] == 0
+        assert f.reconciliation_type == "packing_payment"
+        data = recon.run_packing_payment(db, record_exceptions=False)
+        line = next(d for d in data.diffs if d.key == "2026-08")
+        assert line.actual == 10490 and line.diff == -100 and line.severity != "ok"
+    else:
+        assert db.query(PackingPaymentAllocation).filter_by(alipay_flow_id=f.id).count() == 0
+
+
+def test_cannot_allocate_extra_cent(db_session):
+    f = _flow(db_session, "partial", -100, "跨月打包")
+    svc.create_allocation(db_session, flow_id=f.id, bill_month="2026-09", amount=10)
+    with pytest.raises(ValueError, match="累计分配不能超过"):
+        svc.create_allocation(db_session, flow_id=f.id, bill_month="2026-10", amount=Decimal("90.01"))

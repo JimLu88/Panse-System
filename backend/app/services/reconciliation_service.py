@@ -81,6 +81,11 @@ class ReconciliationResult:
     diffs: list[ReconciliationDiff]
     unresolved_count: int = 0   # open 异常池中本规则的未对清条数
 
+    @property
+    def verified_keys(self):
+        # Per-order proof for internal review only. Keep it out of asdict/API output.
+        return getattr(self, "_verified_keys", frozenset())
+
 
 def _tolerance(base: Optional[Decimal], pct: Decimal, abs_floor: Decimal) -> Decimal:
     """容差 = 百分比与绝对值的较大者。base=对账基准额(账单/应收/应付); 缺省退化为绝对值。"""
@@ -176,7 +181,7 @@ def _record_exception(db, *, rule: RuleName, key: str, diff_amount: Decimal, mes
             existing.severity = "warning" if abs(diff_amount) < Decimal("50") else "error"
             existing.description = message
             existing.suggestion_action = "ai_smoothing_or_manual_review"
-            existing.context = {"rule": rule, "key": key, "diff": str(diff_amount)}
+            existing.context = {**(existing.context or {}), "rule": rule, "key": key, "diff": str(diff_amount)}
         return
     exception_service.record(
         db,
@@ -337,14 +342,9 @@ def run_promotion(
     period_end: Optional[date] = None,
     record_exceptions: bool = True,
 ) -> ReconciliationResult:
-    """推广充值闭环 (15) — 万相台充值是否都有支付宝充值流水号佐证。
-
-    改口径 (2026-06-22): 万相台充值即支付宝出账, CSV 每笔充值都带充值流水号; 真实扣款发生在
-    绑定的广告支付宝/银行卡(未导入本主账户), 旧口径找 reconciliation_type='promotion' 的流水
-    永远≈0 → 误报「支付宝打款¥0」。改为: 推广充值(全部充值记录) ↔ 有充值流水号佐证的充值,
-    缺号(B16 数据质量另扫)才算差。period_start/period_end 限定账期。
-    """
-    from sqlalchemy import extract, or_
+    """推广账户充值与支付宝出账逐笔核对。充值本金与广告消耗分开。"""
+    from sqlalchemy import extract
+    from app.services.promotion_payment_evidence import review, recharge
 
     def _pf_by_month(flow_type: str) -> dict[tuple[int, int], Decimal]:
         stmt = select(
@@ -364,54 +364,23 @@ def run_promotion(
             out[(int(y), int(m))] = Decimal(amt or 0)
         return out
 
-    # 改口径: 充值按备注识别(在线/自动/扫码充值), 排除「现金消耗」(消耗, 备注空+号='现金消耗')与退回。
-    # 扫码充值 (2026-07-10): 万相台无界版扫码充值是第三种形态(实测 4-28/4-29/5-1/5-12 各¥5000,
-    # 支付宝对手=阿里妈妈备注"万相台无界版扫码充值"), 原来不识别 → 累计充值少2万, 假报"消耗超过充值"。
-    def _recharge_by_month(funded_only: bool) -> dict[tuple[int, int], Decimal]:
-        st = select(
-            extract("year", PromotionFlow.transaction_date).label("y"),
-            extract("month", PromotionFlow.transaction_date).label("m"),
-            func.coalesce(func.sum(PromotionFlow.amount), 0).label("amt"),
-        ).where(or_(PromotionFlow.remark.like("%在线充值%"),
-                    PromotionFlow.remark.like("%自动充值%"),
-                    PromotionFlow.remark.like("%扫码充值%")))
-        if funded_only:
-            st = st.where(PromotionFlow.alipay_flow_no.isnot(None),
-                          PromotionFlow.alipay_flow_no != "",
-                          PromotionFlow.alipay_flow_no != "现金消耗")
-        if period_start:
-            st = st.where(PromotionFlow.transaction_date >= period_start)
-        if period_end:
-            st = st.where(PromotionFlow.transaction_date <= period_end)
-        out: dict[tuple[int, int], Decimal] = {}
-        for y, m, amt in db.execute(st.group_by("y", "m")).all():
-            if y is not None and m is not None:
-                out[(int(y), int(m))] = Decimal(amt or 0)
-        return out
-
-    by_month_recharge = _recharge_by_month(funded_only=False)   # 全部万相台充值
-    by_month_spend = _pf_by_month("支出")                        # 消耗(供余额勾稽)
-    use_recharge = True
+    by_month_recharge = {}
+    by_month_spend = _pf_by_month("支出")
     by_month_pf = by_month_recharge
     pf_label = "推广充值"
-    by_month_af = _recharge_by_month(funded_only=True)          # 有充值流水号佐证的充值
-
-    # 每月充值流水号 (供核对)
-    rc_detail = select(PromotionFlow.transaction_date, PromotionFlow.amount,
-                       PromotionFlow.alipay_flow_no).where(
-        or_(PromotionFlow.remark.like("%在线充值%"),
-            PromotionFlow.remark.like("%自动充值%"),
-            PromotionFlow.remark.like("%扫码充值%")))
-    if period_start:
-        rc_detail = rc_detail.where(PromotionFlow.transaction_date >= period_start)
-    if period_end:
-        rc_detail = rc_detail.where(PromotionFlow.transaction_date <= period_end)
-    flow_by_month: dict[tuple[int, int], list[str]] = {}
-    for td, amt, fno in db.execute(rc_detail).all():
-        if td is None:
+    by_month_af = {}
+    flow_by_month = {}
+    for check in review(db).values():
+        r = check.row
+        td = r.transaction_date
+        if not recharge(r) or not td or (period_start and td < period_start) or (period_end and td > period_end):
             continue
-        flow_by_month.setdefault((td.year, td.month), []).append(
-            f"充值 ¥{Decimal(amt or 0)} 流水号{fno or '(缺)'} ({td.strftime('%Y-%m-%d')})")
+        key = (td.year, td.month)
+        by_month_recharge[key] = by_month_recharge.get(key, Decimal(0)) + r.amount
+        if check.verified:
+            by_month_af[key] = by_month_af.get(key, Decimal(0)) - check.candidate.amount
+        flow_by_month.setdefault(key, []).append(
+            f"充值 ¥{r.amount} {td} {check.reason or '已核对付款'} 流水号{r.alipay_flow_no or '(缺)'}")
 
     diffs: list[ReconciliationDiff] = []
     for key in sorted(set(by_month_pf) | set(by_month_af)):
@@ -421,8 +390,10 @@ def run_promotion(
         diff = actual - expected
         sev = _classify(diff, base=expected)
         period_key = f"{y}-{m:02d}"
+        if diff and sev == "ok":
+            sev = "warning"
         fls = flow_by_month.get(key, [])
-        msg = f"{period_key}: {pf_label} ¥{expected}, 有支付宝充值号佐证 ¥{actual}, 差 ¥{diff} ({len(fls)}笔充值)"
+        msg = f"{period_key}: {pf_label} ¥{expected}, 已核对支付宝付款 ¥{actual}, 差 ¥{diff} ({len(fls)}笔充值)"
         diffs.append(ReconciliationDiff(
             key=period_key, expected=expected, actual=actual, diff=diff,
             severity=sev, message=msg, related_records=fls[:50],
@@ -1189,12 +1160,7 @@ def run_revenue_alipay(
     period_end: Optional[date] = None,
     record_exceptions: bool = True,
 ) -> ReconciliationResult:
-    """订单营收 (按月) ↔ 支付宝订单收入 (amount>0 且关联订单, 按月)。
-
-    前置检查: 若支付宝流水中 related_order_no 回填率 < 50%, 返回 not_available
-    (说明 alipay_backfill 尚未运行, 比对无意义, 不写异常)。
-    容差 ±50 元, 因到账时间与下单月可能错位。
-    """
+    """按下单日选订单，逐单核对跨期到账和退款。无归属收入按到账日检查。"""
     # 前置: 检查 related_order_no 回填率
     total_flows = db.execute(select(func.count(AlipayFlow.id))).scalar_one() or 0
     if total_flows > 0:
@@ -1215,51 +1181,68 @@ def run_revenue_alipay(
     # 注意: 不排 is_historical — 本库导入路径给几乎所有真实订单都打了历史标。
     from app.services.smart_matching_service import _order_key as _okey
 
-    o_rows = db.execute(
-        select(Order.order_no, Order.order_date, Order.paid_amount,
-               Order.buyer_payable_amount, Order.refund_amount,
-               Order.buyer_freight, Order.status).where(
-            Order.status.notin_(["cancelled", "pending_payment"]),
-            Order.order_date.isnot(None),
-            *( [Order.order_date >= period_start] if period_start else [] ),
-            *( [Order.order_date <= period_end] if period_end else [] ),
-        )
-    ).all()
-    order_paid: dict[str, Decimal] = {}
-    order_month: dict[str, str] = {}
-    order_date_by_key: dict[str, Optional[date]] = {}   # 结算窗口判断用 (下单距今<45天放款未到)
-    order_status_by_key: dict[str, Optional[str]] = {}  # 未签收(paid/shipped)=担保未放款, 不算"未配"
-    for no, d, paid, payable, refund, freight, ostatus in o_rows:
-        k = _okey(no)
+    from collections import defaultdict
+    from app.services.legacy_order_evidence import report_refunds
+    from app.services.order_financials import extra_aftersales_by_order, report_terms
+    from app.services.unified_finance_settlement_evidence import margin_order_id
+
+    refunds = report_refunds(db)
+    after = extra_aftersales_by_order(db) if refunds else {}
+    zero = Decimal("0")
+    order_paid, order_month, order_date_by_key, order_status_by_key = {}, {}, {}, {}
+    gross, returned = defaultdict(Decimal), defaultdict(Decimal)
+    unresolved = set()
+    outside = set()
+    # 账期只限制订单，不截断该单在其他月份的放款或退款。
+    for o in db.execute(select(
+        Order.order_no, Order.order_date, Order.paid_amount, Order.buyer_payable_amount,
+        Order.refund_amount, Order.buyer_freight, Order.status, Order.is_refill,
+    ).where(Order.status.notin_(["cancelled", "pending_payment"]), Order.order_date.isnot(None))):
+        k = _okey(o.order_no)
         if not k:
             continue
-        # 订单「买家实付金额」是收入对账的权威值，当前淘宝报表中的实付已经包含买家支付的邮费。
-        # 旧公式 max(应付, 实付) + 邮费 会把优惠前应付额当收入，并把邮费重复加一次。
-        # 仅旧订单完全没有实付字段时，才用「应付货款 + 邮费」兼容兜底。
-        if paid is not None:
-            base = Decimal(paid)
-        else:
-            base = Decimal(payable or 0) + Decimal(freight or 0)
-        order_paid[k] = order_paid.get(k, Decimal("0")) + base - Decimal(refund or 0)
-        order_month[k] = _month_key(d) or "(无日期)"
+        d = o.order_date
+        if (period_start and d < period_start) or (period_end and d > period_end):
+            outside.add(k)
+            continue
+        if k in order_paid or k != o.order_no or o.paid_amount is None:
+            unresolved.add(k)
+        base = o.paid_amount if o.paid_amount is not None else (
+            Decimal(o.buyer_payable_amount or 0) + Decimal(o.buyer_freight or 0))
+        refund, _ = report_terms(o, refunds, after.get(o.order_no, zero))
+        gross[k] += base
+        returned[k] += refund
+        order_paid[k] = gross[k] - returned[k]
+        order_month[k] = _month_key(d)
         order_date_by_key[k] = d
-        order_status_by_key[k] = ostatus
+        order_status_by_key[k] = o.status
 
-    from sqlalchemy import or_ as _or
-    af_stmt = select(AlipayFlow.transaction_time, AlipayFlow.amount, AlipayFlow.related_order_no,
-                     AlipayFlow.transaction_no, AlipayFlow.transaction_type).where(
-        AlipayFlow.amount > 0,
-        AlipayFlow.related_order_no.isnot(None),
-        AlipayFlow.related_order_no != "",                   # 空订单号配不到单, 只会进兜底污染
-        AlipayFlow.account.notin_(_NON_REVENUE_ACCOUNTS),    # 货款/采购/个人户(合成号+丢符号+双导)不算营收
-        # 用户拍板 (2026-06-11 建议3): 退款回流不算该单收入, 否则退款多的单差额虚高
-        _or(AlipayFlow.reconciliation_type.is_(None),
-            AlipayFlow.reconciliation_type != "refund_in"),
-    )
-    if period_start:
-        af_stmt = af_stmt.where(AlipayFlow.transaction_time >= period_start)
-    if period_end:
-        af_stmt = af_stmt.where(AlipayFlow.transaction_time <= period_end)
+    af_stmt = select(
+        AlipayFlow.transaction_time, AlipayFlow.amount, AlipayFlow.related_order_no,
+        AlipayFlow.transaction_no, AlipayFlow.transaction_type, AlipayFlow.reconciliation_type,
+        AlipayFlow.platform_order_no, AlipayFlow.remark, AlipayFlow.account,
+    ).where(AlipayFlow.amount != 0, AlipayFlow.related_order_no.isnot(None),
+            AlipayFlow.related_order_no != "", AlipayFlow.account.notin_(_NON_REVENUE_ACCOUNTS))
+    reversals = defaultdict(Decimal)
+    actual_refund = defaultdict(Decimal)
+    signed_receipts = defaultdict(Decimal)
+    agg_orders = set()
+    refund_refs = set()
+    from app.models.order import OrderDetail
+    child_owners = defaultdict(set)
+    for sub, parent in db.execute(select(OrderDetail.sub_order_no, OrderDetail.order_no).where(
+            OrderDetail.sub_order_no.isnot(None), OrderDetail.sub_order_no != OrderDetail.order_no)):
+        if sub and parent:
+            child_owners[sub].add(parent)
+    disallowed_gross = set()
+    proof_receipts = defaultdict(list)
+    full_returns = defaultdict(list)
+    # A T200P seller transfer can mirror a receipt in the previous storefront.
+    transfers = set()
+    crossed = defaultdict(Decimal)
+    private_refunds = {}
+    enterprise_refunds = {}
+    blocked_refunds = set()
     flow_income: dict[str, Decimal] = {}        # 订单键 → 收入合计
     flow_nos_by_order: dict[str, list[str]] = {}      # 订单键 → 支付宝流水号(供核对)
     flow_txns_by_order: dict[str, list] = {}          # 订单键 → 交易流水号(查同号重复入库用)
@@ -1272,10 +1255,90 @@ def run_revenue_alipay(
     # 若某交易号下只有分账没有付款 → 回退取最大(保旧口径不丢收入)。
     _txn_pay: dict[str, dict] = {}                     # 订单键 → {交易号: {真实付款金额集合}}
     _txn_all: dict[str, dict] = {}                     # 订单键 → {交易号: 该号见过的最大额(回退用)}
-    for t, amt, ron, tn, tt in db.execute(af_stmt).all():
-        k = _okey(ron)
-        amt_d = Decimal(amt or 0)
+    for row in db.execute(af_stmt):
+        t, amt, ron, tn, tt, cat, platform_no, note, account = row
+        if platform_no and (("消费券" in (note or "")) or
+                            (tt not in ("交易付款", "交易退款") and cat != "platform_fee")):
+            disallowed_gross.add(platform_no)
+        if cat in ("internal_transfer", "platform_fee", "platform_deposit"):
+            if tt == "交易付款" and platform_no:
+                unresolved.add(platform_no)
+            continue
+        if "分账" in (tt or "") and "消费券" in (note or ""):
+            continue
+        ref = re.sub(r"\s+", "", ron)
+        exact = re.fullmatch(r"(?:T200P)?(\d{12,})(?:_(\d+))?", ref)
+        k = exact[1] if exact else _okey(ron)
+        amt_d = Decimal(amt)
+        if amt_d < 0:
+            # On a transferred shop the old account stores a full composite
+            # payment*order_refund reference. Match the entire reference, not
+            # just the order suffix, amount, or refund day.
+            if (account == "个体户私账" and tt == "退款" and exact and exact[2]
+                    and platform_no == k and cat in ("refund", "refund_out") and k in order_paid):
+                original, _, detail = (tn or "").partition("*")
+                ident = (k, original, ref)
+                if (detail != ref or not re.fullmatch(r"[0-9]{28}", original)
+                        or not re.fullmatch(r"[0-9]{15,22}_[0-9]{15,22}", ref)
+                        or ident in private_refunds):
+                    unresolved.add(k)
+                    blocked_refunds.add(k)
+                else:
+                    private_refunds[ident] = -amt_d
+                continue
+            if tt in ("交易退款", "退款（交易 退款）") and cat not in (None, "", "refund", "refund_out"):
+                unresolved.add(k)
+                continue
+            if exact and exact[2] and k not in order_paid and tt == "交易退款":
+                refs = set(re.findall(r"T200P([0-9]{15,22})(?![0-9])", note or ""))
+                if (tn and len(refs) == 1 and child_owners[k] == refs and
+                        "售后退款-" + tn + "-T200P" in (note or "")
+                        and cat in ("refund", "refund_out")):
+                    k = next(iter(refs))
+                else:
+                    unresolved.update(child_owners[k] | refs)
+                    continue
+            if k not in order_paid or not (tt in ("交易退款", "退款（交易 退款）") or
+                                           tt == "其它" and cat in ("refund", "refund_out")):
+                continue
+            if (not exact or not tn or (platform_no and platform_no != k)
+                    or account not in ("企业号", "支付宝-企业账号")
+                    or (tt == "其它" and margin_order_id(row._mapping) != k)):
+                unresolved.add(k)
+                continue
+            ident = (k, tn, ref, amt_d)
+            if ident in refund_refs:
+                unresolved.add(k)
+                continue
+            refund_refs.add(ident)
+            reversals[k, tn, account] -= amt_d
+            if account == "企业号" and exact[2] and platform_no == k and tt == "交易退款":
+                enterprise_refunds[k, tn, ref] = -amt_d
+            if platform_no == k and tt == "交易退款" and cat == "refund":
+                full_returns[k].append((tn, -amt_d))
+            continue
+        if cat == "refund_in" and not (tt == "交易付款" and exact and k in order_paid):
+            continue
         if k and k in order_paid:
+            if (not exact or not tn or (platform_no and platform_no != k)
+                    or cat in ("internal_transfer", "platform_fee", "platform_deposit")):
+                unresolved.add(k)
+            if "店铺过户" in (note or "") and "分账" in (tt or ""):
+                if (account == "企业号" and platform_no == k and ref == "T200P" + k
+                        and tn and k in (note or "")):
+                    transfers.add((k, tn))
+                else:
+                    unresolved.add(k)
+                continue
+            if tt == "交易付款" and exact and tn and not exact[2]:
+                signed_receipts[k, tn, account] += amt_d
+                if account == "企业号" and platform_no == k and cat == "customer_payment":
+                    proof_receipts[k].append((tn, amt_d, t))
+            elif (tt == "收入" and cat == "customer_payment" and account == "个体户私账"
+                  and ref == "T200P" + k and platform_no == k and tn):
+                crossed[k, tn] += amt_d
+            elif "分账" not in (tt or ""):
+                unresolved.add(k)
             _all = _txn_all.setdefault(k, {})
             if tn not in _all or amt_d > _all[tn]:
                 _all[tn] = amt_d
@@ -1284,9 +1347,14 @@ def run_revenue_alipay(
             flow_nos_by_order.setdefault(k, []).append(f"支付宝流水 {tn} ¥{amt_d}")
             flow_txns_by_order.setdefault(k, []).append((tn, amt_d))  # 存(交易号,金额)对: 真重复=同号同额
         else:
+            if k in outside:
+                continue
+            day = t.astimezone(ZoneInfo("Asia/Shanghai")).date() if t and t.tzinfo else (t.date() if t else None)
+            if (period_start and (not day or day < period_start)) or (period_end and (not day or day > period_end)):
+                continue
             if _is_non_taobao_settlement(ron):
                 continue   # 伪订单号=平台结算/消费券/退款/商户结算, 非淘宝订单收入 → 不计兜底 (用户 2026-06-29 全排)
-            mk = _month_key(t.date() if hasattr(t, "date") else t) or "(无日期)"
+            mk = _month_key(day) or "(无日期)"
             orphan_income_by_month[mk] = orphan_income_by_month.get(mk, Decimal("0")) + amt_d
             orphan_flow_nos_by_month.setdefault(mk, []).append(f"支付宝流水 {tn} ¥{amt_d} (订单{ron})")
     for _k, _all in _txn_all.items():
@@ -1297,21 +1365,73 @@ def run_revenue_alipay(
             total += sum(amts, Decimal("0")) if amts else max_amt   # 有付款→付款去重相加; 仅分账→取最大
         flow_income[_k] = total
 
-    # 聚合结算账户(微信/聚合)收款走 order_settlements 的『交易收款』(billDetail 导入), 不进 alipay_flows
-    # → 营收对账过去只看 alipay_flows, 聚合付款订单假报"未配到流水" (2026-06-29)。把它并入该单收入。
-    # 安全: 已验 0 单两表重复 —— 『交易收款』仅聚合源(agent/wechat), 与 source=alipay 的『交易付款』口径不撞。
-    _st = select(OrderSettlement.order_no, func.sum(OrderSettlement.income)).where(
-        OrderSettlement.entry_type == "交易收款", OrderSettlement.income > 0,
-    )
-    if period_start:
-        _st = _st.where(OrderSettlement.settle_time >= period_start)
-    if period_end:
-        _st = _st.where(OrderSettlement.settle_time <= period_end)
-    for _ron, _inc in db.execute(_st.group_by(OrderSettlement.order_no)).all():
-        _k = _okey(_ron)
-        if _k and _k in order_paid:
-            flow_income[_k] = flow_income.get(_k, Decimal("0")) + Decimal(_inc or 0)
-            flow_nos_by_order.setdefault(_k, []).append(f"聚合结算 交易收款 ¥{Decimal(_inc or 0)}")
+    mirrored = defaultdict(Decimal)
+    for (k, original, ref), value in private_refunds.items():
+        mirror = enterprise_refunds.get((k, original, ref))
+        if (not crossed[k, original] or crossed[k, original] != gross[k]
+                or signed_receipts[k, original, "企业号"] or value > crossed[k, original]
+                or (mirror is not None and mirror != value)):
+            unresolved.add(k)
+            blocked_refunds.add(k)
+            continue
+        if mirror is not None:
+            mirrored[k, original] += value
+        else:
+            actual_refund[k] += value
+            flow_nos_by_order.setdefault(k, []).append(f"个体户原交易 {original} 退款 ¥{value}")
+    for (k, tn, account), value in reversals.items():
+        cross = (account == "企业号" and (k, tn) in transfers
+                 and signed_receipts[k, tn, account] == 0 and crossed[k, tn] == value
+                 and value == gross[k] == returned[k])
+        cross = cross or (account == "企业号" and mirrored[k, tn] == value > 0
+                          and (k, tn) in transfers and crossed[k, tn] == gross[k])
+        if value > signed_receipts[k, tn, account] and not cross:
+            unresolved.add(k)
+            blocked_refunds.add(k)
+            continue
+        actual_refund[k] += value
+        flow_nos_by_order.setdefault(k, []).append(f"支付宝原交易 {tn} 退款 ¥{value}")
+
+    # Only the exact original enterprise payment, refund and settlement can
+    # correct a stale paid field for this comparison. Never change the order.
+    candidates = {k for k in gross if returned[k] > gross[k]
+                  and returned[k] == actual_refund[k] == flow_income.get(k)
+                  and len(proof_receipts[k]) == 1 and len(full_returns[k]) == 1}
+    if candidates:
+        settlements = defaultdict(list)
+        for no, income, expense, stamp in db.execute(select(
+                OrderSettlement.order_no, OrderSettlement.income, OrderSettlement.expense,
+                OrderSettlement.settle_time).where(OrderSettlement.order_no.in_(candidates),
+                                                   OrderSettlement.entry_type == "交易付款")):
+            settlements[no].append((income, expense, stamp))
+        for k in candidates:
+            tn, amount, t = proof_receipts[k][0]
+            if (k not in disallowed_gross and k not in unresolved and amount == returned[k] and full_returns[k] == [(tn, amount)]
+                    and settlements[k] == [(amount, zero, t)] and t is not None):
+                gross[k] = amount
+                order_paid[k] = zero
+
+    # 聚合原件只取客户交易。支付宝在结算表中的镜像、平台扣项不再参与。
+    for no, typ, inc, exp, ref in db.execute(select(
+        OrderSettlement.order_no, OrderSettlement.entry_type, OrderSettlement.income,
+        OrderSettlement.expense, OrderSettlement.pay_no,
+    ).where(OrderSettlement.source.in_(("agent", "wechat")),
+            OrderSettlement.entry_type.in_(("交易收款", "交易退款(售后)", "交易退款")))):
+        k = _okey(no)
+        if not k or k not in order_paid:
+            continue
+        if no != k or not ref or k in _txn_all:
+            unresolved.add(k)
+            if k in _txn_all:
+                continue
+        agg_orders.add(k)
+        if typ == "交易收款" and inc and inc > 0 and not exp:
+            flow_income[k] = flow_income.get(k, zero) + inc
+        elif typ != "交易收款" and exp and exp > 0 and not inc:
+            actual_refund[k] += exp
+        else:
+            unresolved.add(k)
+        flow_nos_by_order.setdefault(k, []).append(f"聚合结算 {ref} {typ} ¥{inc or exp}")
 
     if not order_paid and not flow_income and not orphan_income_by_month:
         return _result("revenue_alipay", period_start, period_end, [ReconciliationDiff(
@@ -1320,6 +1440,7 @@ def run_revenue_alipay(
         )], db)
 
     diffs: list[ReconciliationDiff] = []
+    verified_keys = set()
     matched_ok = 0
     unmatched_paid_by_month: dict[str, Decimal] = {}   # 没配到任何流水的订单 → 月兜底
     settling_recent = Decimal("0")                     # 下单<45天、担保放款未到 → 不计兜底(避免假正差)
@@ -1337,8 +1458,18 @@ def run_revenue_alipay(
                 mk = order_month.get(k, "(无日期)")
                 unmatched_paid_by_month[mk] = unmatched_paid_by_month.get(mk, Decimal("0")) + paid
             continue
+        receipts = got
+        got -= actual_refund[k]
         diff = got - paid
-        sev = _classify(diff, base=paid, abs_floor=Decimal("50"))
+        txns = flow_txns_by_order.get(k, [])
+        has_mirror_only = any(tn not in _txn_pay.get(k, {}) for tn in _txn_all.get(k, {}))
+        if (k not in unresolved and not has_mirror_only and len(txns) == len(set(txns))
+                and receipts == gross[k] and actual_refund[k] == returned[k]
+                and zero <= returned[k] <= gross[k] and gross[k] > 0):
+            verified_keys.add(k)
+        conflict = (actual_refund[k] > 0 and (actual_refund[k] != returned[k] or receipts != gross[k])) or (
+            k in unresolved and (k in agg_orders or k in blocked_refunds or diff == 0 and actual_refund[k] > 0))
+        sev = "warning" if conflict else _classify(diff, base=paid, abs_floor=Decimal("50"))
         if sev == "ok":
             matched_ok += 1
             continue
@@ -1350,10 +1481,13 @@ def run_revenue_alipay(
         # (2026-06-23 修: 旧版只看交易号 → 误把正常收入+分账判成重复, 错误关掉了平台券/淘金币正差豁免)。
         _txns = flow_txns_by_order.get(k, [])   # 元素 = (交易号, 金额) 对
         _dup_flow = len(_txns) != len(set(_txns))
-        if diff > 0 and not _dup_flow and paid > 0 and diff <= paid * _TAOJINBI_MAX_RATIO:
+        if not conflict and not returned[k] and diff > 0 and not _dup_flow and paid > 0 and diff <= paid * _TAOJINBI_MAX_RATIO:
             matched_ok += 1
             continue
-        msg = f"订单 {k}: 订单实付 ¥{paid}, 支付宝该单收入 ¥{got}, 差 ¥{diff}"
+        msg = (f"订单 {k} 实付 ¥{gross[k]}、退款 ¥{returned[k]}，"
+               f"账单收款 ¥{receipts}、已配退款 ¥{actual_refund[k]}，净差 ¥{diff}")
+        if conflict:
+            msg += "，收退明细或来源冲突，须复核"
         if _dup_flow:
             msg += " (疑同号付款流水重复入库, 非淘金币)"
         diffs.append(ReconciliationDiff(key=k, expected=paid, actual=got, diff=diff,
@@ -1387,7 +1521,9 @@ def run_revenue_alipay(
             _record_exception(db, rule="revenue_alipay", key=f"{mk} 兜底", diff_amount=diff, message=msg)
     if record_exceptions:
         db.flush()
-    return _result("revenue_alipay", period_start, period_end, diffs, db)
+    result = _result("revenue_alipay", period_start, period_end, diffs, db)
+    result._verified_keys = frozenset(verified_keys)
+    return result
 
 
 # -------- Rule 8: 经营支出对账 (日常经营/人员外包/品牌营销 ↔ 支付宝) --------
@@ -1930,6 +2066,7 @@ def run_ledger_check(
         _last_by_acct[_r.account_name] = _r
     diffs: list[ReconciliationDiff] = []
     checked = 0
+    verified_books = set()
     for r in sorted(rows, key=lambda x: (x.account_name, x.period_year, x.period_month)):
         m_start = date(r.period_year, r.period_month, 1)
         m_next = (m_start + timedelta(days=32)).replace(day=1)
@@ -2131,6 +2268,9 @@ def run_ledger_check(
         # ① 账面自洽: 期初+收-支=期末
         book = opening + income - expense
         book_diff = closing - book
+        if book_diff == 0 and all(x is not None for x in (
+                r.opening_balance, r.closing_balance, r.income, r.expense)):
+            verified_books.add(f"{key} 账面")
         if not _within(book_diff, base=income + expense):
             msg = (f"{key}: 账面不自洽 — 期初 ¥{opening} + 收入 ¥{income} - 支出 ¥{expense}"
                    f" = ¥{book}, 但期末记 ¥{closing}, 差 ¥{book_diff} (余额或收支有录错)")
@@ -2182,7 +2322,9 @@ def run_ledger_check(
         ))
     if record_exceptions:
         db.flush()
-    return _result("ledger_check", period_start, period_end, diffs, db)
+    result = _result("ledger_check", period_start, period_end, diffs, db)
+    result._verified_keys = frozenset(verified_books)
+    return result
 
 
 # 规则注册表
@@ -2208,23 +2350,19 @@ RULES: dict[RuleName, callable] = {
 }
 
 
+def verified_reconciliation_key(result, key):
+    """无记录、不可用、失去来源和容差内非零差额均不等于已核平。"""
+    hits = [d for d in result.diffs if d.key == key]
+    if hits:
+        return all(d.severity == "ok" and d.diff == 0 and d.expected is not None
+                   and d.expected == d.actual for d in hits)
+    return key in getattr(result, "verified_keys", ())
+
+
 def _autoclose_resolved_diffs(db: Session, results: dict) -> int:
-    """对账重算后, 把"差异已消失/已对平"的 open reconciliation_diff 自动销账。
-
-    治本「关了又冒 / 僵尸告警」(2026-06-23): _record_exception 只幂等创建、不会在差异修好后自动关
-    (期初/收支/余额录对后旧告警永远挂着)。这里用本轮已算好的 diffs 反向核对: open 异常的
-    (rule:key) 不在本轮"仍超阈值"集合里 = 已对平 → 自动 resolved。零额外查询(复用 results)。
-    只在全量重算时调用(见 run_all), 避免窄账期重算误关其它月份的异常。被人工 ignored 的不动。
-    """
+    """只关闭本轮明确重核一致的同规则、同业务键异常。"""
     from datetime import datetime, timezone
-
     from app.models.exception import DataException
-    still_off = {
-        f"{rule}:{d.key}"
-        for rule, res in results.items()
-        for d in res.diffs
-        if d.severity not in ("ok", "not_available")
-    }
     now = datetime.now(timezone.utc).isoformat()
     closed = 0
     for ex in db.query(DataException).filter(
@@ -2232,12 +2370,15 @@ def _autoclose_resolved_diffs(db: Session, results: dict) -> int:
         DataException.exception_type == "reconciliation_diff",
         DataException.status == "open",
     ).all():
-        if (ex.source_pk or "") not in still_off:
+        rule, _, key = (ex.source_pk or "").partition(":")
+        ctx = ex.context or {}
+        if (rule in results and key and ctx.get("key") == key and ctx.get("rule") == rule
+                and verified_reconciliation_key(results[rule], key)):
             ex.status = "resolved"
             ex.resolved_by = ex.resolved_by or "auto"
             ex.resolved_at = ex.resolved_at or now
             ex.description = (ex.description or "") + \
-                " | 自动关闭(2026-06-23): 对账重算后该差异已消失/已对平。"
+                " | 同一业务键重算已核平。"
             closed += 1
     if closed:
         db.flush()

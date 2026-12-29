@@ -483,13 +483,21 @@ def test_promotion_returns_not_available(db_session):
     assert r.diffs[0].severity == "not_available"
 
 
+def _funded_recharge(db_session, day):
+    no = f"202606{day:02d}000000000001"
+    db_session.add(AlipayFlow(account="主力号", transaction_no=no,
+        transaction_time=datetime(2026, 6, day), amount=Decimal("-5000"),
+        counterparty="杭州阿里妈妈软件服务有限公司", remark="万相台无界版扫码充值"))
+    return no
+
+
 def test_promotion_recharge_with_flow_no_balances(db_session):
-    """改口径: 万相台充值都带充值流水号 → 推广充值 == 有号佐证 → 不报异常 (2026-06-22)。"""
+    """充值逐笔有唯一的同额付款，按月可核实。"""
     from app.models.marketing import PromotionFlow
     for d in (5, 12, 19):
         db_session.add(PromotionFlow(transaction_date=date(2026, 6, d), flow_type="充值",
                                      amount=Decimal("5000"), remark="充值 支付宝在线充值",
-                                     alipay_flow_no=f"15707{d:02d}000"))
+                                     alipay_flow_no=_funded_recharge(db_session, d)))
     db_session.flush()
     r = recon.run_promotion(db_session, record_exceptions=True)
     jun = next(d for d in r.diffs if d.key == "2026-06")
@@ -504,7 +512,7 @@ def test_promotion_recharge_missing_flow_no_flags(db_session):
     from app.models.marketing import PromotionFlow
     db_session.add(PromotionFlow(transaction_date=date(2026, 6, 5), flow_type="充值",
                                  amount=Decimal("5000"), remark="充值 支付宝在线充值",
-                                 alipay_flow_no="1570700000"))
+                                 alipay_flow_no=_funded_recharge(db_session, 5)))
     db_session.add(PromotionFlow(transaction_date=date(2026, 6, 12), flow_type="充值",
                                  amount=Decimal("5000"), remark="充值 支付宝在线充值",
                                  alipay_flow_no=None))   # 缺号

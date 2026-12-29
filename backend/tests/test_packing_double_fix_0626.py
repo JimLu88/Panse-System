@@ -3,9 +3,10 @@
 
 根因: 定价表 PricingSku.physical_cost 已含 packaging_cost, theoretical_cost = physical_cost × 件数
 故含打包; 但 physical_cost_breakdown 从 theoretical 派生 estimate_part 后又单独 + packing → 打包算两次。
-修复: 凡 estimate_part 从 theoretical 派生的分支(非定制 reconstruct / 非定制 推演)先减掉嵌入的 est_packing,
+修复: 凡 estimate_part 从 theoretical 派生的分支(非定制 推演)先减掉嵌入的 est_packing,
 再统一 + packing 一次。定制单 theoretical 来自定制报价/兜底(不含打包)不减; 定制回填走木作占比(分母已排打包)。
 
+7月改用配件阶梯后，已有木作实账的测试显式提供独立配件估价。
 每个用例断言: 打包恰好算一次(不是 0, 不是 2)。
 """
 from decimal import Decimal
@@ -41,18 +42,18 @@ def test_noncustom_no_packing_unchanged():
 # ───────── 非定制 回填重算单 (actual_cost + wood_cost_est, reconstruct) ─────────
 
 def test_noncustom_reconstruct_packing_once():
-    """回填: 工厂木作2800 + (定价4191.04−木作2800−嵌入打包170) + 打包170 = 4191.04(打包一次)。
+    """回填: 工厂木作2800 + 配件1221.04 + 打包170 = 4191.04(打包一次)。
     修复前会是 4361.04(打包两次)。"""
     o = Order(order_no="P4", is_custom=False, sku_code="PPS002", actual_cost=Decimal("2800"),
-              wood_cost_est=Decimal("2800"), theoretical_cost=Decimal("4191.04"),
+              wood_cost_est=Decimal("2800"), theoretical_cost=Decimal("4191.04"), est_parts=Decimal("1221.04"),
               paid_amount=Decimal("8000"), est_packing=Decimal("170"))
     assert ofin.physical_cost(o) == Decimal("4191.04")
 
 
 def test_noncustom_reconstruct_actual_packing():
-    """回填 + 实际打包340(截图#15): 2800 + (4191.04−2800−170) + 340 = 4361.04, 比修前少嵌入的170。"""
+    """回填 + 实际打包340(截图#15): 2800 + 1221.04 + 340 = 4361.04, 比修前少嵌入的170。"""
     o = Order(order_no="P5", is_custom=False, sku_code="PPS002", actual_cost=Decimal("2800"),
-              wood_cost_est=Decimal("2800"), theoretical_cost=Decimal("4191.04"),
+              wood_cost_est=Decimal("2800"), theoretical_cost=Decimal("4191.04"), est_parts=Decimal("1221.04"),
               paid_amount=Decimal("8000"), est_packing=Decimal("170"), actual_packing=Decimal("340"))
     assert ofin.physical_cost(o) == Decimal("4361.04")
 
@@ -97,3 +98,11 @@ def test_breakdown_packing_in_estimate_removed():
     assert b["estimate_part"] == Decimal("1900")   # 2080 − 180(嵌入打包)
     assert b["packing"] == Decimal("180")
     assert b["final"] == Decimal("2080") == b["factory_wood"] + b["estimate_part"] + b["packing"]
+
+def test_no_ladder_estimate_no_residual_packing_duplication():
+    o = Order(order_no="P11", is_custom=False, sku_code="PPS002", actual_cost=Decimal("2800"),
+              wood_cost_est=Decimal("2800"), theoretical_cost=Decimal("4191.04"),
+              paid_amount=Decimal("8000"), est_packing=Decimal("170"))
+    assert ofin.physical_cost(o) == Decimal("2970")
+    o.actual_packing = Decimal("340")
+    assert ofin.physical_cost(o) == Decimal("3140")

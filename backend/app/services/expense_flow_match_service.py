@@ -35,7 +35,7 @@ from app.services import field_change_service
 # 日期窗口缺省 ±N 天; system_settings.expense_match_window_days 可覆盖
 DEFAULT_WINDOW_DAYS = 10
 NON_EXPENSE_TYPES = frozenset({'internal_transfer', 'platform_deposit', 'deposit',
-                               'opening', 'pending_review'})
+                               'opening', 'pending_review', 'promotion'})
 
 
 @dataclass
@@ -61,19 +61,26 @@ def _q2(v) -> Decimal:
     return Decimal(str(abs(v))).quantize(Decimal("0.01"))
 
 
-def _referenced_flow_nos(db: Session) -> set[str]:
+def _referenced_flow_nos(db: Session, *, exclude_promotion=False) -> set[str]:
     """已被任何业务表引用的流水号 — 不再当候选, 防一条流水配两笔支出。"""
     out: set[str] = set()
-    from app.models.order import FactoryOrder
+    from app.models.order import FactoryOrder, Order
+    from app.models.inventory import PartReturn
+    from app.models.supplier import DeliveryNote
     from app.models.finance import RefillRecord, FactoryReconciliation, PackingPaymentAllocation
     from app.models.factory_settlement import FactorySettlementPayment
     from app.models.aftersales_payment import AfterSalesPaymentLink
     for model in (PartPurchase, PromotionFlow, OutsourcingExpense, DailyOperation,
                   AfterSales, BrandMarketing, FactoryOrder, RefillRecord,
-                  FactoryReconciliation, FactorySettlementPayment):
+                  FactoryReconciliation, FactorySettlementPayment, Order, PartReturn, DeliveryNote):
+        if exclude_promotion and model is PromotionFlow:
+            continue
         for no in db.execute(select(model.alipay_flow_no)).scalars().all():
             if no:
                 out.add(no)
+                if model is FactorySettlementPayment:
+                    import re
+                    out.update(n for n in re.split(r"[;；,，\s]+", no) if n)
     for model in (AfterSalesPaymentLink, PackingPaymentAllocation):
         out.update(db.scalars(select(AlipayFlow.transaction_no).join(
             model, model.alipay_flow_id == AlipayFlow.id)))

@@ -93,8 +93,54 @@ def _allocated_by_flow(db: Session) -> dict[int, Decimal]:
     }
 
 
+def _month_only_debits(db, flows, bill_months, allocated, locked):
+    """A short payment memo alone is not a reason to turn goods into packing."""
+    from collections import Counter, defaultdict
+    from app.services.expense_flow_match_service import _referenced_flow_nos
+    short = re.compile(r"(?:(?:20[0-9]{2}年)?(?:[1-9]|1[0-2])月打包)")
+    candidates = defaultdict(list)
+    for f in flows:
+        words = (f.remark or "").split()
+        if not words or len(set(words)) != 1 or not short.fullmatch(words[0]):
+            continue
+        months = suggested_months(f, bill_months)
+        if len(months) == 1 and months[0] in bill_months and not allocated.get(f.id):
+            candidates[months[0]].append(f)
+    if not candidates:
+        return set()
+    # Use only existing allocations, not any allocations inferred in this scan.
+    refs = _referenced_flow_nos(db)
+    counts = Counter(db.scalars(select(AlipayFlow.transaction_no)))
+    previous = db.execute(select(AlipayFlow, PackingPaymentAllocation)
+        .join(PackingPaymentAllocation, PackingPaymentAllocation.alipay_flow_id == AlipayFlow.id)).all()
+    totals = dict(db.execute(select(PackingBill.bill_month, func.sum(PackingBill.packing_fee))
+        .where(PackingBill.excluded.is_(False)).group_by(PackingBill.bill_month)).all())
+    permitted = set()
+    for month, group in candidates.items():
+        if len(group) != 1 or any(a.bill_month == month for _, a in previous):
+            continue
+        f, = group
+        if (not f.counterparty or not f.transaction_time or not f.transaction_no
+                or str(f.id) in locked or f.reconciliation_type not in {None, "factory_payment", "packing_payment"}
+                or f.reconciliation_status != "open" or f.transaction_no in refs
+                or counts[f.transaction_no] != 1 or not 0 < -f.amount <= _money(totals.get(month))
+                or any(g.id != f.id and month in suggested_months(g, bill_months)
+                       and is_candidate(g) for g in flows)):
+            continue
+        same_prior = {a.bill_month for old, a in previous
+                      if a.bill_month < month and a.amount == -old.amount and old.amount < 0
+                      and old.account == f.account and old.counterparty == f.counterparty
+                      and old.counterparty_account == f.counterparty_account
+                      and old.reconciliation_status not in {"ignored", "opening_balance"}
+                      and old.transaction_no and old.transaction_no != f.transaction_no
+                      and is_strong_candidate(old) and suggested_months(old, bill_months) == [a.bill_month]}
+        if len(same_prior) >= 2:
+            permitted.add(f.id)
+    return permitted
+
+
 def auto_allocate(db: Session) -> dict[str, int]:
-    """只自动处理“明确写打包费 + 唯一账期”的支出；跨月/混合费用留给人工分配。"""
+    """明确打包费或已有同收款方月结佐证的单月简称。跨月及混合费用不拆猜。"""
     from app.services import field_change_service
 
     allocated = _allocated_by_flow(db)
@@ -105,18 +151,23 @@ def auto_allocate(db: Session) -> dict[str, int]:
     ).scalars().all())
     created = reclassified = skipped = 0
     flows = db.execute(select(AlipayFlow).where(AlipayFlow.amount < 0)).scalars().all()
+    short_ids = _month_only_debits(db, flows, bill_months, allocated, locked)
     for flow in flows:
         months = suggested_months(flow, bill_months)
         remaining = abs(_money(flow.amount)) - allocated.get(flow.id, Decimal("0.00"))
         if (allocated.get(flow.id, Decimal("0.00")) > 0
-                or not is_strong_candidate(flow) or len(months) != 1 or months[0] not in bill_months
+                or flow.reconciliation_type in {"internal_transfer", "promotion", "deposit"}
+                or flow.reconciliation_status in {"ignored", "opening_balance"}
+                or (not is_strong_candidate(flow) and flow.id not in short_ids)
+                or len(months) != 1 or months[0] not in bill_months
                 or remaining <= Decimal("0.00")):
             if is_candidate(flow) and remaining > Decimal("0.00"):
                 skipped += 1
             continue
         db.add(PackingPaymentAllocation(
             alipay_flow_id=flow.id, bill_month=months[0], amount=remaining,
-            allocation_source="auto", note="按付款备注中的唯一打包费账期自动分配",
+            allocation_source="auto", note=("单月打包简称、同收款方历史月结和账单核对" if flow.id in short_ids
+                 else "按付款备注中的唯一打包费账期自动分配"),
         ))
         allocated[flow.id] = allocated.get(flow.id, Decimal("0.00")) + remaining
         created += 1
@@ -131,7 +182,7 @@ def create_allocation(db: Session, *, flow_id: int, bill_month: str, amount,
                       note: Optional[str] = None) -> PackingPaymentAllocation:
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", bill_month or ""):
         raise ValueError("账期格式应为 YYYY-MM")
-    flow = db.get(AlipayFlow, flow_id)
+    flow = db.get(AlipayFlow, flow_id, with_for_update=True)
     if flow is None:
         raise LookupError("支付宝流水不存在")
     if _money(flow.amount) >= 0:
@@ -148,7 +199,7 @@ def create_allocation(db: Session, *, flow_id: int, bill_month: str, amount,
         PackingPaymentAllocation.alipay_flow_id == flow_id,
         PackingPaymentAllocation.id != (existing.id if existing else -1),
     )).scalar() or 0
-    if _money(other_total) + value > abs(_money(flow.amount)) + Decimal("0.01"):
+    if _money(other_total) + value > abs(_money(flow.amount)):
         raise ValueError(f"累计分配不能超过流水支出 ¥{abs(_money(flow.amount))}")
 
     if existing is None:

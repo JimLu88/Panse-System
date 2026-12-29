@@ -843,68 +843,19 @@ def scan_factory_order_uncovered(db: Session) -> int:
 # ---------------------------------------------------------------------------
 
 def scan_promotion_recharge_unmatched(db: Session) -> int:
-    """推广 '充值' 记录缺 alipay_flow_no → 先按金额+日期窗口自动配支付宝推广支出流水(自动填号),
-    真配不上才报异常 (2026-06-17 用户: 支付宝企业号是系统自动拉的, 该能对上)。"""
-    from decimal import Decimal as _D
-    from datetime import timedelta as _td
-    # 退余额自动识别 (用户 2026-06-24 方案A): 之前因 io=收入 被误归"充值"的退回余额 → 改归"退余额"
-    # (冲减推广投入、不再报"充值缺流水"); 并尽量配上那条退回收入流水核销。既修历史也自愈未来误标。
-    _income_flows = db.query(AlipayFlow).filter(
-        AlipayFlow.amount > 0, AlipayFlow.transaction_time.isnot(None)).all()
-    _used_in = {n for (n,) in db.query(PromotionFlow.alipay_flow_no).filter(
-        PromotionFlow.alipay_flow_no.isnot(None), PromotionFlow.alipay_flow_no != "").all()}
-    for r in db.query(PromotionFlow).filter(
-        PromotionFlow.flow_type == "充值",
-        (PromotionFlow.remark.like("%退余额%")) | (PromotionFlow.remark.like("%退回余额%")),
-    ).all():
-        r.flow_type = "退余额"
-        if not (r.alipay_flow_no or "").strip() and r.transaction_date:
-            _amt = _D(str(r.amount or 0))
-            for pf in _income_flows:
-                if pf.transaction_no in _used_in:
-                    continue
-                if _D(str(pf.amount or 0)) == _amt and "退" in (pf.transaction_type or "") \
-                        and abs((pf.transaction_time.date() - r.transaction_date).days) <= 10:
-                    r.alipay_flow_no = pf.transaction_no
-                    _used_in.add(pf.transaction_no)
-                    break
-    db.flush()
-    # 支付宝里推广类(或尚未归类)的支出流水 (amount<0) + 已被其它充值占用的流水号
-    promo_flows = db.query(AlipayFlow).filter(
-        (AlipayFlow.reconciliation_type == "promotion")
-        | (AlipayFlow.reconciliation_type.is_(None)),
-        AlipayFlow.amount < 0, AlipayFlow.transaction_time.isnot(None)).all()
-    used = {n for (n,) in db.query(PromotionFlow.alipay_flow_no).filter(
-        PromotionFlow.alipay_flow_no.isnot(None), PromotionFlow.alipay_flow_no != "").all()}
+    """空白号自动配，已有号逐笔复核，错配保留原证据。"""
+    from app.services.promotion_payment_evidence import review, recharge
     count = 0
-    for r in db.query(PromotionFlow).filter(
-        PromotionFlow.flow_type == "充值",
-        (PromotionFlow.alipay_flow_no.is_(None)) | (PromotionFlow.alipay_flow_no == ""),
-    ).all():
-        # 自动配: 同金额、日期 ±10 天内、未被占用的支付宝推广支出
-        amt = _D(str(r.amount or 0))
-        hit = None
-        for pf in promo_flows:
-            if pf.transaction_no in used:
-                continue
-            if abs(_D(str(pf.amount or 0))) == amt and r.transaction_date and \
-                    abs((pf.transaction_time.date() - r.transaction_date).days) <= 10:
-                hit = pf
-                break
-        if hit is not None:
-            r.alipay_flow_no = hit.transaction_no  # 自动填号, 不报异常
-            used.add(hit.transaction_no)
+    for check in review(db, fill=True, correct_return_type=True).values():
+        r = check.row
+        if not recharge(r) or check.verified:
             continue
-        _record(
-            db,
-            source_table="promotion_flows",
-            source_pk=r.id,
-            exception_type="promotion_recharge_unmatched",
-            severity="warning",
-            description=f"推广充值记录 {r.id} (¥{r.amount}, {r.transaction_date}) 缺支付宝流水号, 无法核对充值出账。",
-            suggestion_action="补填该充值对应的支付宝流水号。",
-            context={"id": r.id, "amount": str(r.amount), "date": str(r.transaction_date)},
-        )
+        _record(db, source_table="promotion_flows", source_pk=r.id,
+                exception_type="promotion_recharge_unmatched", severity="warning",
+                description=f"推广充值 {r.id} (¥{r.amount}, {r.transaction_date}) {check.reason}",
+                suggestion_action="按充值时间、金额和阿里妈妈收款记录核对，不要重复计费。",
+                context={"id": r.id, "amount": str(r.amount), "date": str(r.transaction_date),
+                         "reason": check.reason})
         count += 1
     _log.info("scan_promotion_recharge_unmatched: %d", count)
     return count

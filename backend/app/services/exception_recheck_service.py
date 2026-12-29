@@ -128,11 +128,11 @@ def _check_cost_exceeds_paid(db: Session, exc: DataException) -> Optional[str]:
     if o is None:
         return None
     from decimal import Decimal
-    from app.services.data_quality_service import _cost_exceeds_paid_qualifies
-    if not _cost_exceeds_paid_qualifies(o):
+    from app.services.data_quality_service import _cost_exceeds_paid_qualifies, _engine_cost
+    if not _cost_exceeds_paid_qualifies(o, db):
         return None
     paid = Decimal(str(o.paid_amount or 0))
-    cost = Decimal(str(o.actual_cost if o.actual_cost is not None else (o.theoretical_cost or 0)))
+    cost = _engine_cost(o, db)
     return f"订单 {o.order_no} 实付 ¥{paid} 仍背成本 ¥{cost}, 错配未解决"
 
 
@@ -319,16 +319,24 @@ def _check_factory_order_uncovered(db: Session, exc: DataException) -> Optional[
     return f"订单 {o.order_no} 仍无有效工厂下单记录"
 
 
-def _check_promotion_recharge_unmatched(db: Session, exc: DataException) -> Optional[str]:
-    """推广充值缺流水号: 修好 = 已填 alipay_flow_no (或不再是充值)。"""
+def _check_promotion_recharge_unmatched(db: Session, exc: DataException, *, cache=None) -> Optional[str]:
+    """仅唯一的万相台充值出账可消除差异。"""
+    from app.services.promotion_payment_evidence import review, recharge
     from app.models.marketing import PromotionFlow
     try:
         r = db.get(PromotionFlow, int(exc.source_pk))
     except (TypeError, ValueError):
+        r = None
+    if r is None:
+        return "原充值记录缺失，不能确认已核对"
+    if not recharge(r):
         return None
-    if r is None or r.flow_type != "充值" or r.alipay_flow_no:
-        return None
-    return f"推广充值 {exc.source_pk} 仍缺支付宝流水号"
+    if cache is None:
+        cache = {}
+    if "promotion_payments" not in cache:
+        cache["promotion_payments"] = review(db)
+    check = cache["promotion_payments"][r.id]
+    return None if check.verified else f"推广充值 {r.id} {check.reason}"
 
 
 def _check_custom_order_missing_cost_basis(db: Session, exc: DataException) -> Optional[str]:
@@ -417,25 +425,25 @@ def _check_alipay_balance_gap(db: Session, exc: DataException) -> Optional[str]:
     return f"流水 {f.id} 余额断链 (前驱应为 ¥{pred}, 无对应流水)"
 
 
-def _check_reconciliation_diff(db: Session, exc: DataException) -> Optional[str]:
-    """对账差异复核(ledger_check/货款/营收等所有规则): 重算该规则, 看这条 key 的差异是否已消失
-    /已对平 → 可销账。与每日对账自动关闭同口径(severity 不在 ok/not_available 即仍有差)。
-    修(2026-06-23): reconciliation_diff 之前无复核器 → resolve 拦不住未对平的、/recheck-all 不关
-    已修好的(对账 _record_exception 只幂等建、不自动关)。规则已摘除/老异常缺 context → 不拦留人工。"""
+def _check_reconciliation_diff(db: Session, exc: DataException, *, cache=None) -> Optional[str]:
+    """人工与后台重核使用同一判断，错误或未覆盖不能自动视为已核平。"""
+    from app.services.reconciliation_service import RULES, verified_reconciliation_key
     ctx = exc.context or {}
-    rule = ctx.get("rule")
-    key = ctx.get("key")
-    from app.services.reconciliation_service import RULES
-    if not rule or rule not in RULES or not key:
-        return None
+    rule, key = ctx.get("rule"), ctx.get("key")
+    if not rule or rule not in RULES or not key or exc.source_pk != f"{rule}:{key}":
+        return "缺少原对账规则或业务键，待核"
     try:
-        res = RULES[rule](db, record_exceptions=False)
-    except Exception:  # pragma: no cover - 重算故障不拦人工
-        return None
-    for d in res.diffs:
-        if d.key == key and d.severity not in ("ok", "not_available"):
-            return f"对账 {rule} / {key} 仍有差异 ¥{getattr(d, 'diff', '?')}, 未对平"
-    return None
+        if cache is None:
+            cache = {}
+        if rule not in cache:
+            cache[rule] = None
+            cache[rule] = RULES[rule](db, record_exceptions=False)
+        result = cache[rule]
+        if result is not None and verified_reconciliation_key(result, key):
+            return None
+        return f"对账 {rule} / {key} 未取得同一业务键的对平证据"
+    except Exception:
+        return "对账复核执行失败，保留原记录"
 
 
 def _check_duplicate_alipay_cross_account(db: Session, exc: DataException) -> Optional[str]:
@@ -669,8 +677,8 @@ def recheck(db: Session, exc: DataException) -> Optional[str]:
         return None
     try:
         return fn(db, exc)
-    except Exception:  # pragma: no cover - 复核器故障不拦人工操作
-        return None
+    except Exception:
+        return "复核未完成，请保留原异常"
 
 
 def bulk_close_resolved(db: Session, *, types: Optional[list[str]] = None) -> dict[str, int]:
@@ -689,6 +697,7 @@ def bulk_close_resolved(db: Session, *, types: Optional[list[str]] = None) -> di
         )
     ).scalars().all()
     closed: Counter = Counter()
+    rule_results = {}
     now = datetime.now().isoformat(timespec="seconds")
     for exc in rows:
         if exc.exception_type == "order_missing_alipay" and _pending_customer_confirmation(db, exc):
@@ -702,7 +711,13 @@ def bulk_close_resolved(db: Session, *, types: Optional[list[str]] = None) -> di
             exc.suggestion_action = "核对淘宝确认收货状态，或补导含确认收货时间的订单报表；不得视为已收款。"
             exc.context = {**(exc.context or {}), "pending_reason": "missing_buyer_confirmation_date"}
             continue
-        if recheck(db, exc) is None:        # 条件已不成立 = 已修复
+        if exc.exception_type == "reconciliation_diff":
+            pending = _check_reconciliation_diff(db, exc, cache=rule_results)
+        elif exc.exception_type == "promotion_recharge_unmatched":
+            pending = _check_promotion_recharge_unmatched(db, exc, cache=rule_results)
+        else:
+            pending = recheck(db, exc)
+        if pending is None:
             exc.status = "resolved"
             exc.resolved_by = "系统复核(批量)"
             exc.resolved_at = now

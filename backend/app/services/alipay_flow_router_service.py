@@ -3,7 +3,7 @@
 在 smart_matching_service 给流水打完 reconciliation_type 后, 把流水落到对应业务表:
 
   create_aftersales_from_flows  18-售后表   : 非订单售后支出 → 自动建售后记录 (必须最先跑)
-  match_promotion_flows   15-推广记录   : 按金额+日期回填 alipay_flow_no
+  match_promotion_flows   15-推广记录   : 按万相台充值原流水回填 alipay_flow_no
   match_daily_operations  16-日常经营   : 按金额+日期(+备注)回填 alipay_flow_no
   match_outsourcing       17-人员外包   : 按金额+日期回填 (侧重 爱群号 账户)
   create_purchases        7-配件采购    : 无法归类的支出流水 → 新建采购记录 (年份单号)
@@ -181,23 +181,9 @@ def create_aftersales_from_flows(db: Session) -> int:
 
 
 def match_promotion_flows(db: Session) -> int:
-    """15-推广记录: 给缺流水号的推广记录按金额+日期配支付宝流水。"""
-    flows = _all_flows(db)
-    idx = _index_flows_by_amount(flows)
-    from app.services.expense_flow_match_service import _referenced_flow_nos
-    used = _referenced_flow_nos(db)
-    rows = db.execute(
-        select(PromotionFlow).where(PromotionFlow.alipay_flow_no.is_(None))
-    ).scalars().all()
-    n = 0
-    for r in rows:
-        f = _match_flow(r.amount, r.transaction_date, idx, used)
-        if f:
-            r.alipay_flow_no = f.transaction_no
-            used.add(f.transaction_no)
-            n += 1
-    db.flush()
-    return n
+    """推广充值只配同日、同额、收款方和用途明确、两端唯一的原流水。"""
+    from app.services.promotion_payment_evidence import review
+    return sum(int(c.filled) for c in review(db, fill=True).values())
 
 
 def match_daily_operations(db: Session) -> int:
