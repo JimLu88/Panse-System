@@ -265,8 +265,8 @@ export interface AlertSummary {
   critical: number;
 }
 
-export const fetchActiveAlerts = (params: { severity?: string; kind?: string; limit?: number } = {}) =>
-  api.get<AlertItem[]>('/api/alerts/active', { params }).then((r) => r.data);
+export const fetchActiveAlerts = (params: { severity?: string; kind?: string; limit?: number } = {}, signal?: AbortSignal) =>
+  api.get<AlertItem[]>('/api/alerts/active', { params, signal }).then((r) => r.data);
 
 export const fetchAlertSummary = () =>
   api.get<AlertSummary>('/api/alerts/summary').then((r) => r.data);

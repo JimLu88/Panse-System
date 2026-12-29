@@ -367,7 +367,7 @@ def check_refund_pending_orders(db: Session) -> dict:
     flagged = 0
     for o in rows:
         # 简单启发: compensation_fee > 0 视为退款待处理
-        needs = (o.compensation_fee or 0) > 0
+        needs = (o.compensation_fee or 0) > 0 or (o.refund_amount or 0) > 0
         if not needs and o.remark:
             needs = "退款" in (o.remark or "") or "退货" in (o.remark or "")
         if not needs:
@@ -379,13 +379,14 @@ def check_refund_pending_orders(db: Session) -> dict:
             db,
             kind="refund_pending",
             severity="warn",
-            title=f"退款订单待取消: {o.order_no}",
+            title=f"售后订单待核对: {o.order_no}",
             body=(f"订单 {o.order_no} 处于售后状态 24 小时以上, "
-                  f"金额 {o.compensation_fee or 0}, "
-                  f"请确认是否需要取消订单并作废工厂单."),
+                  f"退款额 {o.refund_amount if o.refund_amount is not None else '待查'}，"
+                  f"赔付额 {o.compensation_fee or 0}。请核实售后结果及工厂单状态。"),
             dedupe_key=f"refund_pending:{o.order_no}",
             related_url=f"/orders?q={o.order_no}",
-            context={"order_id": o.id, "compensation_fee": str(o.compensation_fee or 0)},
+            context={"order_id": o.id, "compensation_fee": str(o.compensation_fee or 0),
+                     "refund_amount": str(o.refund_amount) if o.refund_amount is not None else None},
             sticky=False,
             # P0 #5: 24h 后自动过期, 下一次 tick 如订单仍在 aftersales 会重新生成
             auto_resolve_after_minutes=60 * 24,

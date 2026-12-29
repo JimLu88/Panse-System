@@ -57,7 +57,9 @@ export default function NotificationBell() {
   const qc = useQueryClient();
   const { data: alerts = [] } = useQuery({
     queryKey: ['alerts-active'],
-    queryFn: () => fetchActiveAlerts({ limit: 100 }),
+    queryFn: ({ signal }) => fetchActiveAlerts({ limit: 100 }, signal),
+    retry: false,
+    staleTime: 3000,
     // Phase 12: SSE 实时推送替代 30s 轮询. 5 分钟兜底刷一次防万一断开
     refetchInterval: 5 * 60 * 1000,
   });
@@ -68,13 +70,44 @@ export default function NotificationBell() {
     if (!token) return;
     // 浏览器 EventSource 不支持自定义 header, token 作 query 参数传给 nginx 透传后端
     const es = new EventSource(`/api/alerts/stream`);
-    const refresh = () => qc.invalidateQueries({ queryKey: ['alerts-active'] });
+    // 只保留一项待刷新。事务内可能连续发出几百个事件，不能逐次取消并重发。
+    let closed = false;
+    let dirty = false;
+    let busy = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let next = 0;
+    const filter = { queryKey: ['alerts-active'], exact: true };
+    const refresh = () => {
+      dirty = true;
+      if (closed || busy || timer !== undefined) return;
+      timer = setTimeout(async () => {
+        timer = undefined;
+        if (closed) return;
+        if (qc.isFetching(filter)) {
+          next = Date.now() + 1000;
+          refresh();
+          return;
+        }
+        busy = true;
+        dirty = false;
+        try {
+          await qc.invalidateQueries(filter, { cancelRefetch: false, throwOnError: true });
+          next = Date.now() + 3000;
+        } catch {
+          next = Date.now() + 30000;
+          dirty = true;
+        } finally {
+          busy = false;
+          if (dirty && !closed) refresh();
+        }
+      }, Math.max(400, next - Date.now()));
+    };
     es.addEventListener('alert.upserted', refresh);
     es.addEventListener('alert.resolved', refresh);
     es.onerror = () => {
       // 断线时 EventSource 会自动重连, 不需手动处理
     };
-    return () => es.close();
+    return () => { closed = true; clearTimeout(timer); es.close(); };
   }, [qc]);
 
   const [modalShownIds, setModalShownIds] = useState<Set<number>>(loadShownIds);
@@ -108,7 +141,7 @@ export default function NotificationBell() {
     mutationFn: (id: number) => dismissAlert(id),
     onSuccess: (_data, id) => {
       removeModalAlert(id);
-      void qc.invalidateQueries({ queryKey: ['alerts-active'] });
+      void qc.invalidateQueries({ queryKey: ['alerts-active'] }, { cancelRefetch: false });
       message.success('告警已确认');
     },
     onError: (error: any, id) => {
@@ -116,7 +149,7 @@ export default function NotificationBell() {
       // 这类响应等同于成功，弹窗应立即同步到已处理状态。
       if (error?.response?.status === 409 && error?.response?.data?.idempotent) {
         removeModalAlert(id);
-        void qc.invalidateQueries({ queryKey: ['alerts-active'] });
+        void qc.invalidateQueries({ queryKey: ['alerts-active'] }, { cancelRefetch: false });
         message.success('告警已确认');
         return;
       }

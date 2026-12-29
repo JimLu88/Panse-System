@@ -42,6 +42,13 @@ services:
     # 生产: 不暴露 5432 到宿主机
 
   api:
+    logging:
+      driver: json-file
+      options:
+        max-size: "32m"
+        max-file: "5"
+        mode: non-blocking
+        max-buffer-size: "4m"
     build:
       context: .
       dockerfile: backend/Dockerfile

@@ -116,16 +116,45 @@ def _whole(total, mode, note, freight=Decimal(0), install=Decimal(0), **evidence
                 install_component=install, cap_mode=mode, cap_label=note, **evidence)
 
 
+def _child_refunds(db, today):
+    from app.models.finance import AlipayFlow
+    from app.models.marketing import AfterSales
+    from app.models.settlement import OrderSettlement
+    from app.services.unified_finance_settlement_evidence import confirmed_child_returns
+    flows = [_fields(r, "id account transaction_no transaction_time transaction_type reconciliation_type "
+                        "amount balance platform_order_no related_order_no remark")
+             for r in db.scalars(select(AlipayFlow).where(AlipayFlow.account.in_(("企业号", "支付宝-企业账号"))))]
+    candidates = {m for f in flows if f["transaction_type"] == "交易退款"
+                  for m in re.findall(r"T200P([0-9]{15,22})(?![0-9])", str(f["remark"] or ""))}
+    if not candidates:
+        return {}
+    def subset(model, names, field="order_no", values=candidates):
+        return [_fields(r, names) for r in db.scalars(select(model).where(getattr(model, field).in_(values)))]
+    details = subset(OrderDetail, "order_no sub_order_no amount source")
+    subids = {d["sub_order_no"] for d in details if d["sub_order_no"]}
+    if subids:
+        details = subset(OrderDetail, "order_no sub_order_no amount source", "sub_order_no", subids)
+    tables = {"alipay_flows": flows,
+              "orders": subset(Order, "order_no paid_amount refund_amount status is_refill"),
+              "order_details": details,
+              "order_settlements": subset(OrderSettlement, "order_no settle_time pay_no entry_type income expense description remark"),
+              "after_sales": subset(AfterSales, "platform_order_no", "platform_order_no",
+                                    candidates | {"T200P" + x for x in candidates})}
+    return {k: (Decimal(v["amount_cents"]) / 100, Decimal(0))
+            for k, v in confirmed_child_returns(tables, today.isoformat()).items()}
+
+
 def report_refunds(db, *, today=None):
     """Collect exact evidence once per report, never overwrite a stored refund."""
     from app.models.finance import AlipayFlow
     from app.models.marketing import AfterSales
     from app.services.unified_finance_settlement_evidence import margin_order_id, margin_mirrors
 
-    if not _rule_values(db, ("fin_margin_refund_reclassify_on",))["保证金退款归位开关"]:
-        return {}
     tz = timezone(timedelta(hours=8))
     today = today or datetime.now(tz).date()
+    result = _child_refunds(db, today)
+    if not _rule_values(db, ("fin_margin_refund_reclassify_on",))["保证金退款归位开关"]:
+        return result
     rows = db.scalars(select(AlipayFlow).where(
         AlipayFlow.account.in_(("企业号", "支付宝-企业账号")),
         AlipayFlow.transaction_type == "其它", AlipayFlow.amount < 0,
@@ -142,11 +171,10 @@ def report_refunds(db, *, today=None):
         key = (r.transaction_no, r.amount, r.balance, day if r.balance is None else None)
         groups[oid][key] = (str(r.transaction_no), money_cents(-r.amount))
     if not groups:
-        return {}
+        return result
     linked = defaultdict(list)
     for r in db.scalars(select(AfterSales).where(AfterSales.platform_order_no.in_(list(groups)))):
         linked[r.platform_order_no].append(_fields(r, "id payment_link_managed reason alipay_flow_no direct_compensation"))
-    result = {}
     for oid, group in groups.items():
         mirrors = margin_mirrors(group.values(), linked[oid])
         mirror = sum((r["direct_compensation"] for r in linked[oid] if r["id"] in mirrors), Decimal(0))

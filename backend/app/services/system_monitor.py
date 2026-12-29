@@ -179,33 +179,28 @@ def _check_memory() -> HealthCheck:
                        int((time.time() - t0) * 1000))
 
 
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def _migration_heads(directory, entries):
+    from alembic.script import ScriptDirectory
+    return frozenset(ScriptDirectory(str(directory)).get_heads())
+
+
 def _check_migrations(db: Session) -> HealthCheck:
     """检查 alembic_version 是否 = 最新 revision."""
     t0 = time.time()
     try:
-        try:
-            current = db.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        except Exception:
-            current = None
-        # 找最新的 revision 文件
-        import os as _os
-        versions_dir = _os.path.join(_os.path.dirname(_os.path.dirname(__file__)),
-                                     "..", "alembic", "versions")
-        if not _os.path.isdir(versions_dir):
-            versions_dir = "alembic/versions"
-        latest = None
-        if _os.path.isdir(versions_dir):
-            files = sorted(_os.listdir(versions_dir))
-            for f in reversed(files):
-                if f.endswith(".py") and not f.startswith("__"):
-                    # revision id = 文件名前缀直到 _
-                    latest = f.split("_", 1)[0]
-                    break
-        if latest is None:
-            return HealthCheck("migrations", "warn", "找不到迁移文件夹",
-                               int((time.time() - t0) * 1000))
-        status = "ok" if current == latest else "fail"
-        detail = f"current={current} latest={latest}"
+        from pathlib import Path
+        current = set(db.execute(text("SELECT version_num FROM alembic_version")).scalars())
+        directory = Path(__file__).resolve().parents[2] / "alembic"
+        entries = tuple(sorted((p.name, p.stat().st_mtime_ns) for p in (directory / "versions").glob("*.py")))
+        heads = _migration_heads(directory, entries)
+        if not heads:
+            raise ValueError("没有找到迁移版本")
+        status = "ok" if current == heads else "fail"
+        detail = f"current={','.join(sorted(current))} latest={','.join(sorted(heads))}"
         return HealthCheck("migrations", status, detail,
                            int((time.time() - t0) * 1000))
     except Exception as e:

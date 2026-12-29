@@ -130,7 +130,8 @@ docker save "$IMAGE" | gzip | "${SSH[@]}" "gunzip | $NAS_DOCKER load"
 
 echo "[4/7] 起新 api 容器 (用载入的镜像, 不在 NAS 上 build)"
 panse_assert_finance_release_guard
-"${SSH[@]}" "cd $NAS_DIR && $NAS_COMPOSE -p panse-system up -d --no-build api"
+# API 日志写入独立轮转文件，群晖日志读取器阻塞时不占用请求处理线程。
+"${SSH[@]}" "cd $NAS_DIR && $NAS_COMPOSE -p panse-system -f docker-compose.yml -f - up -d --no-build api" < scripts/api-logging.nas.yml
 
 echo "[5/7] 重启 web (nginx 重新解析 api 容器 IP, 防 502) —— 红线步骤"
 panse_assert_finance_release_guard

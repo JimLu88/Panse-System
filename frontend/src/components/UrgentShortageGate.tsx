@@ -13,8 +13,10 @@ const SEEN_KEY = 'panse_shortage_gate_seen';
 
 export default function UrgentShortageGate() {
   const { data: alerts = [] } = useQuery({
-    queryKey: ['alerts-active-shortage-gate'],
-    queryFn: () => fetchActiveAlerts({ limit: 100 }),
+    queryKey: ['alerts-active'],
+    queryFn: ({ signal }) => fetchActiveAlerts({ limit: 100 }, signal),
+    retry: false,
+    staleTime: 3000,
   });
   const shortages = alerts.filter(
     (a) => a.severity === 'critical' && a.kind === 'low_stock_part',

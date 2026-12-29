@@ -165,7 +165,7 @@ def _is_order_settlement_flow(remark: str | None, txn_type: str | None) -> bool:
     return ("软件服务费" in rmk) or ("消费券" in rmk)
 
 
-def route_alipay_flows(db: Session) -> dict:
+def route_alipay_flows(db: Session, *, only_flow_ids: set[int] | None = None) -> dict:
     """把支付宝企业号里订单级结算行(related_order_no 以 T200P 开头)路由进 order_settlements。
 
     只取真结算行(货款收款 + / 软件服务费 − / 消费券代付扣回 −; 排除店铺过户等内部转账)。
@@ -173,9 +173,10 @@ def route_alipay_flows(db: Session) -> dict:
     """
     from app.models.finance import AlipayFlow
 
-    flows = db.execute(
-        select(AlipayFlow).where(AlipayFlow.related_order_no.like(f"{_T200P_PREFIX}%"))
-    ).scalars().all()
+    query = select(AlipayFlow).where(AlipayFlow.related_order_no.like(f"{_T200P_PREFIX}%"))
+    if only_flow_ids is not None:
+        query = query.where(AlipayFlow.account == "企业号", AlipayFlow.id.in_(only_flow_ids))
+    flows = db.execute(query).scalars().all()
     existing = {p for (p,) in db.execute(select(OrderSettlement.pay_no)).all()}
     seen: set[str] = set()
     inserted = updated = 0
@@ -192,6 +193,8 @@ def route_alipay_flows(db: Session) -> dict:
             continue
         seen.add(pay_no)
         if pay_no in existing:
+            if only_flow_ids is not None:
+                continue  # 窄范围原件补录：绝不改写任何既有结算行
             rec = db.execute(
                 select(OrderSettlement).where(OrderSettlement.pay_no == pay_no)
             ).scalar_one()

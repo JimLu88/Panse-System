@@ -7,7 +7,7 @@ than manufacture an expense in the payment month.
 import re
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 
@@ -19,6 +19,103 @@ def cents(value):
         return money_cents(value)
     except (ValueError, TypeError):
         return None
+
+
+def confirmed_child_returns(tables, as_of):
+    """Join actual payments, child receipts, the original settlement and refund debits.
+
+    One payment ID can cover many children. No estimates, partial matches, duplicate
+    postings, unexplained deductions or transfers. Existing order refunds win.
+    """
+    def stamp(row, field="transaction_time"):
+        try:
+            d = datetime.fromisoformat(str(row.get(field)))
+            tz = timezone(timedelta(hours=8))
+            return (d.astimezone(tz) if d.tzinfo else d).replace(tzinfo=None)
+        except (ValueError, TypeError):
+            return None
+
+    child, owners, paid, returned, settlements = (defaultdict(list) for _ in range(5))
+    other, debit_counts, paid_counts = set(), Counter(), Counter()
+    for row in tables.get("order_details", []):
+        oid, sub = row.get("order_no"), row.get("sub_order_no")
+        if sub and sub != oid:
+            owners[sub].append(oid)
+            child[oid].append(row)
+    for row in tables.get("alipay_flows", []):
+        if row.get("account") not in ("企业号", "支付宝-企业账号"):
+            continue
+        tx, kind = row.get("transaction_no"), row.get("transaction_type")
+        ref = str(row.get("related_order_no") or "")
+        oid = ref[5:] if ref.startswith("T200P") else row.get("platform_order_no")
+        note = str(row.get("remark") or "")
+        refs = set(re.findall(r"T200P(\d{15,22})(?!\d)", note))
+        if kind == "交易付款":
+            paid[oid].append(row)
+            paid_counts[tx] += 1
+        elif kind == "交易退款":
+            debit_counts[tx] += 1
+            sub = ref.partition("_")[0]
+            if (not oid and len(refs) == 1 and owners.get(sub) == list(refs)
+                    and row.get("reconciliation_type") in {"refund", "refund_out"}
+                    and tx and "售后退款-" + tx + "-T200P" in note):
+                returned[next(iter(refs))].append(row)
+            else:
+                other.update(refs | {oid} | set(owners.get(sub, ())))
+        elif "退款" in note or row.get("reconciliation_type") in {"refund", "refund_out"}:
+            other.update(refs | {oid})
+    for r in tables.get("order_settlements", []):
+        settlements[r.get("order_no")].append(r)
+    for r in tables.get("after_sales", []):
+        other.add(str(r.get("platform_order_no") or "").removeprefix("T200P"))
+    proofs = {}
+    for order in tables.get("orders", []):
+        oid = order.get("order_no")
+        if oid not in returned or oid in other or len(paid[oid]) != 1:
+            continue
+        gross = cents(order.get("paid_amount"))
+        original = paid[oid][0]
+        tx, start = original.get("transaction_no"), stamp(original)
+        if (not gross or gross <= 0 or order.get("is_refill") or not tx or paid_counts[tx] != 1 or not start
+                or order.get("status") not in {"signed", "shipped", "completed", "paid"}
+                or original.get("reconciliation_type") != "customer_payment"
+                or original.get("platform_order_no") not in (None, "", oid)
+                or original.get("related_order_no") != "T200P" + oid
+                or cents(original.get("amount")) != gross):
+            continue
+        s = settlements[oid]
+        income = [r for r in s if r.get("entry_type") == "交易付款"]
+        if (len(income) != 1 or cents(income[0].get("income")) != gross
+                or stamp(income[0], "settle_time") != start
+                or cents(income[0].get("expense")) != 0
+                or len({r.get("pay_no") for r in s}) != len(s)
+                or any(r.get("entry_type") not in {"交易付款", "交易分账", "分账"}
+                       or "退款" in str(r.get("remark") or "") + str(r.get("description") or "")
+                       or not r.get("pay_no") or r.get("pay_no") == tx
+                       for r in s)):
+            continue
+        amounts = {r["sub_order_no"]: cents(r.get("amount")) for r in child[oid]}
+        rows = returned[oid]
+        if (len(rows) < 2 or len(amounts) != len(rows) or debit_counts[tx] != len(rows)
+                or len(child[oid]) != len(rows)
+                or any(r.get("source") != "import" for r in child[oid])
+                or any(not n or n <= 0 for n in amounts.values()) or sum(amounts.values()) != gross
+                or len({r.get("id") for r in rows}) != len(rows)
+                or len({stamp(r) for r in rows}) != len(rows)
+                or len({cents(r.get("balance")) for r in rows}) != len(rows)):
+            continue
+        if any(not r.get("id") or r.get("transaction_no") != tx or not stamp(r) or stamp(r) < start
+               or stamp(r).date().isoformat() > as_of or cents(r.get("balance")) is None
+               or (cents(r.get("amount")) or 0) >= 0 for r in rows):
+            continue
+        if {r["related_order_no"].partition("_")[0]: -cents(r["amount"]) for r in rows} != amounts:
+            continue
+        if cents(order.get("refund_amount")) not in (0, gross):
+            continue
+        proofs[oid] = {"amount_cents": gross, "date": max(stamp(r) for r in rows).date().isoformat(),
+                       "receipt_id": original["id"], "flow_ids": sorted(r["id"] for r in rows),
+                       "child_ids": sorted(amounts)}
+    return proofs
 
 
 def margin_order_id(flow):

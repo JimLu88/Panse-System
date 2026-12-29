@@ -15,7 +15,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import case, and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.alert import Alert
@@ -56,7 +56,16 @@ def upsert(
         ).scalar_one_or_none()
 
     if existing is not None:
-        # 仅刷新 body / context / severity (允许升级)
+        changed = (
+            existing.title != title or existing.body != body
+            or existing.context_json != context or existing.related_url != related_url
+            or (severity == "critical" and existing.severity != "critical")
+            or (auto_resolve_after_minutes and existing.auto_resolve_until is not None
+                and existing.auto_resolve_until.replace(tzinfo=existing.auto_resolve_until.tzinfo or timezone.utc)
+                <= datetime.now(timezone.utc))
+        )
+        existing.title = title
+        existing.related_url = related_url
         existing.body = body
         existing.context_json = context
         if severity == "critical" and existing.severity != "critical":
@@ -96,6 +105,9 @@ def upsert(
                 db.flush()
         except Exception as e:  # pragma: no cover
             _logger.warning("alert push 失败 (不影响落库): %s", e)
+
+    if existing is not None and not changed:
+        return alert
 
     # Phase 12: 通过 SSE 推到所有在线 client (替代 30s 轮询)
     try:
@@ -218,7 +230,10 @@ def list_active(
         Alert.resolved_at.is_(None),
         or_(Alert.auto_resolve_until.is_(None),
             Alert.auto_resolve_until > now),
-    ).order_by(Alert.severity.desc(), Alert.id.desc()).limit(limit)
+    ).order_by(case(
+        (Alert.severity == "critical", 0), (Alert.kind == "refund_pending", 1),
+        (Alert.severity == "warn", 2), else_=3,
+    ), Alert.id.desc()).limit(limit)
     if severity:
         q = q.where(Alert.severity == severity)
     if kind:

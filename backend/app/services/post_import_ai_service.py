@@ -47,6 +47,30 @@ def _f(v: Any) -> Optional[float]:
         return None
 
 
+def quantity_issue(db: Session, order) -> str | None:
+    """仅判定母单零数量是否还需追查，不写订单、工厂或费用。"""
+    from app.models.order import FactoryOrder, OrderDetail
+    if order.qty > 0:
+        return None
+    if order.qty == 0:
+        if (order.status == "cancelled" and order.paid_amount == 0
+                and not order.shop_received_amount and not order.refund_amount
+                and db.scalar(select(FactoryOrder.id).where(
+                    FactoryOrder.platform_order_no == order.order_no,
+                    FactoryOrder.voided_at.is_(None)).limit(1)) is None):
+            return None
+        details = list(db.scalars(select(OrderDetail).where(OrderDetail.order_no == order.order_no)))
+        if len(details) == 1:
+            d = details[0]
+            if (order.status in {"paid", "shipped", "signed", "completed"}
+                    and d.source == "import" and d.line_status in {"paid", "shipped", "signed", "completed"}
+                    and d.qty and d.qty > 0 and d.factory_no and d.factory_delivery_sent_at
+                    and d.amount == order.paid_amount and d.amount and d.amount > 0
+                    and not d.refund_amount and not order.refund_amount):
+                return "主单数量为零，实际发单明细数量为%s，需核对主单" % d.qty
+    return f"订单数量异常: {order.qty}"
+
+
 def _gather_candidates(db: Session) -> dict:
     """廉价撒网: 捞出可能有逻辑问题的行 (有上限, 不拖慢导入)。"""
     cands: dict[str, list] = {}
@@ -84,11 +108,14 @@ def _gather_candidates(db: Session) -> dict:
     # 3. 订单: 数量 <= 0
     from app.models.order import Order
     order_bad = []
-    for o in db.execute(select(Order).where(Order.qty <= 0).limit(30)).scalars():
-        order_bad.append({"order_no": o.order_no, "qty": o.qty})
+    for o in db.execute(select(Order).where(Order.qty <= 0).order_by(Order.id)).scalars():
+        issue = quantity_issue(db, o)
+        if issue:
+            order_bad.append({"order_no": o.order_no, "qty": o.qty, "reason": issue})
+            if len(order_bad) == 30:
+                break
     if order_bad:
         cands["order_qty_invalid"] = order_bad
-
     return cands
 
 
@@ -112,10 +139,18 @@ def _write_deterministic(db: Session, cands: dict) -> int:
         )
         n += 1
     for o in cands.get("order_qty_invalid", []):
+        from app.models.exception import DataException
+        from app.models.order import Order
+        # 并发导入按订单串行判重，不用 AI 返回的自由文本作业务键。
+        db.execute(select(Order.id).where(Order.order_no == o["order_no"]).with_for_update()).first()
+        if db.scalar(select(DataException.id).where(
+                DataException.source_table == "orders", DataException.source_pk == o["order_no"],
+                DataException.exception_type == "order_qty_invalid", DataException.status == "open").limit(1)):
+            continue
         exception_service.record(
             db, source_table="orders", source_pk=o["order_no"],
             exception_type="order_qty_invalid", severity="warning",
-            description=f"订单数量异常: {o['qty']}", suggestion_action="view", context=o,
+            description=o.get("reason") or f"订单数量异常: {o['qty']}", suggestion_action="view", context=o,
         )
         n += 1
     return n
@@ -164,18 +199,20 @@ def run_after_import(db: Session, *, summary: Optional[dict] = None) -> dict:
         _logger.warning("候选异常采集失败: %s", e)
         cands = {}
 
+    if "order_qty_invalid" in cands:
+        result["logic_issues"] = _write_deterministic(db, {"order_qty_invalid": cands.pop("order_qty_invalid")})
     configured = ai_assistant.is_configured(db)
     if configured and cands:
         try:
-            result["logic_issues"] = _ai_logic_check(db, cands, summary)
+            result["logic_issues"] += _ai_logic_check(db, cands, summary)
             result["ai_used"] = True
         except AiUnavailable:
-            result["logic_issues"] = _write_deterministic(db, cands)
+            result["logic_issues"] += _write_deterministic(db, cands)
         except Exception as e:  # pragma: no cover
             _logger.warning("AI 逻辑核查失败, 退回确定性写入: %s", e)
-            result["logic_issues"] = _write_deterministic(db, cands)
+            result["logic_issues"] += _write_deterministic(db, cands)
     elif cands:
-        result["logic_issues"] = _write_deterministic(db, cands)
+        result["logic_issues"] += _write_deterministic(db, cands)
 
     # 运营分析 (复用每日简报生成器, 不推群)
     if configured:

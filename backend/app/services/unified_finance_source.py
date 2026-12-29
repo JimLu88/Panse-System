@@ -603,6 +603,8 @@ class _Normalizer:
         return net_body, total_loss, saved_c
 
     def normalize_orders(self):
+        from app.services.unified_finance_settlement_evidence import confirmed_child_returns
+        self.child_returns = confirmed_child_returns(self.tables, self.as_of)
         returned = {str(a.get("platform_order_no")) for a in self.tables.get("after_sales", [])
                     if a.get("second_inbound_confirmed") == "已确认"}
         aftersales_by_oid = defaultdict(list)
@@ -687,6 +689,17 @@ class _Normalizer:
             if margin_refund > 0:
                 self.margin_refund_by_oid[oid] = margin_refund
             refund = (stored_refund or 0) + margin_refund if (stored_refund is not None or margin_refund > 0) else None
+            proof = self.child_returns.get(oid)
+            if proof and proof["amount_cents"] == gross and not refund:
+                refund = gross
+                self.n["refunds"].append({"id": f"order:{oid}:refund", "order_id": oid,
+                    "month": month, "amount_cents": refund, "event_date": proof["date"],
+                    "source_basis": "verified_child_debits_with_parent_payment_and_settlement"})
+                self.n["manual_decisions"].append({"order_id": oid, "decision": "confirmed_child_returns",
+                    "legacy_write": False, **proof})
+                if o.get("ship_date"):
+                    self.gap("child_return_disposition", "已全额退款，保留发货成本，核实退货去向",
+                        key=oid, month=month, blocking=True, action="按退回、报废或工厂分担凭证核实成本")
             self.effective_refund_by_oid[oid] = refund or 0
             self.active_orders[oid] = o
             self.n["orders"].append({"id": oid, "month": month, "gross_cents": gross,
@@ -974,6 +987,8 @@ class _Normalizer:
         if (
             gross is not None and gross > 0 and refund is not None
             and refund >= gross
+            # 已发货的多子单退款没有回收入库证据，仍按原商品参数保留履约成本。
+            and not (oid in getattr(self, "child_returns", {}) and o.get("ship_date"))
             and not parent_match
             and BARTER_MARKER not in note
             and not (str(o.get("sku") or "").strip() in CUSTOM_SPECS and "开始制作" in full_note and "抵消" not in note)
@@ -2419,6 +2434,9 @@ class _Normalizer:
         # categories. Pending personal-card purchases remain a named reserve.
         from app.services.unified_finance_settlement_evidence import refund_covered_aftersales, fully_refunded_pending_purchases
         refund_covered = refund_covered_aftersales(self.tables, self.n['cash_events'])
+        for oid, proof in getattr(self, "child_returns", {}).items():
+            if self.effective_refund_by_oid.get(oid) == proof["amount_cents"]:
+                refund_covered.update(f"alipay:{i}" for i in proof["flow_ids"])
         returned_purchases = fully_refunded_pending_purchases(self.tables, self.n['cash_events'])
         used_cash = {key for payment in self.n['payments'] for key in
             [payment.get('cash_event_id'), *payment.get('refund_cash_event_ids', [])]}
@@ -2662,7 +2680,10 @@ class _Normalizer:
                 extras = candidates.get(oid, [])
                 if extras:
                     txs = [r["transaction_no"] for r,e in extras]
-                    confirmed = (not guarantee_refunds and len(set(txs)) == len(txs)
+                    proof = getattr(self, "child_returns", {}).get(oid)
+                    split = (proof and sorted(r["id"] for r, _ in extras) == proof["flow_ids"]
+                             and not cash_refunds and proof["amount_cents"] == expected_refund)
+                    confirmed = (not guarantee_refunds and (split or len(set(txs)) == len(txs))
                         and not set(txs).intersection(r.get("pay_no") for r in rows)
                         and not any(r["is_refund"] and not (r["is_fee"] or r["is_coupon_advance"]) for r in rows)
                         and sum(r["income"] or 0 for r in rows if r["entry_type"] == "交易付款") == order["gross_cents"]

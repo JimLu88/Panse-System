@@ -1023,6 +1023,14 @@ def scan_misclassified_purchase(db: Session) -> int:
     return count
 
 
+def distinct_enterprise_postings(rows) -> bool:
+    return (len(rows) > 1 and all(
+        r.account == "企业号" and r.balance is not None and r.transaction_time is not None
+        for r in rows
+    ) and len({r.balance for r in rows}) == len(rows)
+      and len({r.transaction_time for r in rows}) == len(rows))
+
+
 def scan_alipay_duplicate_flow(db: Session) -> int:
     """支付宝重复流水检测 (智能判重)。
 
@@ -1052,6 +1060,9 @@ def scan_alipay_duplicate_flow(db: Session) -> int:
     count = 0
     for (account, tx_no, tx_type, _amt), rows in groups.items():
         if len(rows) < 2:
+            continue
+        # 同一笔平台支付可以逐子单退款、分账。必须每笔均有不同余额和时间证据。
+        if distinct_enterprise_postings(rows):
             continue
         rows_sorted = sorted(rows, key=lambda r: r.id)
         amounts = [str(r.amount) for r in rows_sorted]

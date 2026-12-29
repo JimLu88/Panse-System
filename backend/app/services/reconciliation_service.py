@@ -2038,6 +2038,12 @@ def run_ledger_check(
         #   窗口末笔余额, 漏导/重复分厘必现; 快照与链尾的差 = 未导天数+冻结, 只作提示不硬判。
         # · 主力号: 流水不带 balance(1/466)、历史锚点曾被误读企业账户污染 → 只能滚动对快照; 流水没
         #   补到快照日(个人号扫码停更)→ not_available 如实暂缓, 不拿半截流水硬判假差。
+        if "余利宝" in (r.account_name or ""):
+            diffs.append(ReconciliationDiff(
+                key=key, expected=None, actual=r.closing_balance, diff=None,
+                severity="not_available", message=f"{key}: 余利宝是独立账户，须按其自身流水核对",
+            ))
+            continue
         if ("企业" in (r.account_name or "")) or ("主力" in (r.account_name or "")):
             _flow_acct = "企业号" if "企业" in (r.account_name or "") else "主力号"
             _prev = _prev_map.get(id(r))
