@@ -254,6 +254,8 @@ def parse_logi_bill_filename(name: str):
 def _detect_carrier(name: str) -> str:
     """按文件名识别承运商。李爱群账户付的快递走壹米滴答; 默认壹米滴答(月结快递)。"""
     n = name or ""
+    if "中通" in n:
+        return "中通"
     if "德邦" in n:
         return "德邦"
     if "顺丰" in n:
@@ -333,11 +335,52 @@ def import_logistics_xlsx(db: Session, wb, *, source_name: str = "",
     )
 
     if has_per_order:
+        # 不把附加费、月结抵扣当成空行。无法用原表合计反查时整表退回，避免部分入账。
+        surcharge = col("上楼拆包")
+        if surcharge is not None and any(_cell(r, surcharge) not in (None, "", 0) for r in body):
+            rep.errors.append(f"{source_name}: 上楼拆包含独立金额，须核对附加费、赔付及原表应收后导入，未写入")
+            return rep
+        credit_ids = set()
+        credits = [r for r in body if not import_clean.clean_no(_cell(r, c_track))
+                   and not str(_cell(r, c_to) or "").strip()
+                   and (_decimal(_cell(r, c_fee)) or 0) < 0]
+        if credits:
+            totals = [r for r in body if not import_clean.clean_no(_cell(r, c_track))
+                      and any(str(c).strip() in ("合计", "总计") for c in r)]
+            details = [r for r in body if import_clean.clean_no(_cell(r, c_track))
+                       or str(_cell(r, c_to) or "").strip()]
+            dates = {_date(_cell(r, c_date)) for r in details if _cell(r, c_date)}
+            # 历年账单可能只有“7月”而无年份，按同一批运单明示日期取年。
+            if dates and None not in dates and len({d.year for d in dates}) == 1 and month:
+                detail_year = next(iter(dates)).year
+                if not re.search(r"20\d{2}\s*年", source_name or ""):
+                    year = detail_year
+                    month_end = date(year, month, calendar.monthrange(year, month)[1])
+            values = [_decimal(_cell(r, c_fee)) for r in details + credits]
+            keys = {(_date(_cell(r, c_date)) or month_end, import_clean.clean_no(_cell(r, c_track)) or "",
+                     str(_cell(r, c_to) or "").strip(), _qf(_cell(r, c_fee))) for r in details}
+            amounts = [_qf(_cell(r, c_fee)) for r in credits]
+            labels_ok = all(any(str(c).strip() == "退货售后" for c in r) for r in credits)
+            if (carrier != "德邦" or not labels_ok or not month_end or not dates
+                    or len(keys) != len(details)
+                    or any(not d or (d.year, d.month) != (year, month) for d in dates)
+                    or any(_cell(r, c_date) and _date(_cell(r, c_date)) not in dates for r in credits)
+                    or any(_cell(r, c_order) for r in credits)
+                    or any(not _date(_cell(r, c_date)) for r in details if _cell(r, c_track))
+                    or any(v is None or v != _qf(v) for v in values)
+                    or len(set(amounts)) != len(credits) or len(totals) != 1
+                    or any(r in totals for r in credits)
+                    or sum(values) != _decimal(_cell(totals[0], c_fee))
+                    or any(not import_clean.clean_no(_cell(r, c_track)) and not str(_cell(r, c_to) or "").strip()
+                           and r not in totals + credits and _decimal(_cell(r, c_fee)) for r in body)):
+                rep.errors.append(f"{source_name}: 无运单号抵扣缺用途、月份或合计不符，未写入")
+                return rep
+            credit_ids = {id(r) for r in credits}
         for r in body:
             track = import_clean.clean_no(_cell(r, c_track))
             fee = _decimal(_cell(r, c_fee))
             to = str(_cell(r, c_to)).strip() if _cell(r, c_to) else ""
-            if fee is None or (not track and not to):   # 合计行/空行
+            if fee is None or (not track and not to and id(r) not in credit_ids):   # 合计行/空行
                 rep.skipped_invalid += 1
                 continue
             dest = str(_cell(r, c_dest)).strip() if _cell(r, c_dest) else ""
@@ -345,6 +388,8 @@ def import_logistics_xlsx(db: Session, wb, *, source_name: str = "",
             o_cell = _cell(r, c_order)
             o_manual = (import_clean.clean_no(o_cell) or str(o_cell).strip()) if o_cell not in (None, "") else None
             bdate = _date(_cell(r, c_date)) or month_end
+            if id(r) in credit_ids:
+                bdate, o_manual = month_end, None
             key = (carrier, bdate, (track or "").strip(), to, _qf(fee))
             if key in ex_line or key in seen_line:
                 # 历史账单已入库时，重导只补原先未保存的包裹实重/体积/件数，不重复建行、也不覆盖已有值。
@@ -372,7 +417,8 @@ def import_logistics_xlsx(db: Session, wb, *, source_name: str = "",
                 actual_weight_kg=_decimal(_cell(r, c_actual_wt)),
                 volume_m3=_decimal(_cell(r, c_volume)),
                 package_count=_positive_int(_cell(r, c_packages)),
-                freight_amount=fee, remark=f"{carrier} 收货:{to} 目的:{dest}".strip(),
+                freight_amount=fee, remark=(f"{carrier} 月结退货售后抵扣" if id(r) in credit_ids
+                                            else f"{carrier} 收货:{to} 目的:{dest}".strip()),
                 recipient_name=(to or None), destination=(dest or None), row_type="line",
                 import_job_id=import_job_id,
             ))

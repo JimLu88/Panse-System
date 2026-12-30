@@ -1110,78 +1110,89 @@ def run_logistics_fee(
     period_end: Optional[date] = None,
     record_exceptions: bool = True,
 ) -> ReconciliationResult:
-    """物流费对账: 物流公司账单 (按月) ↔ 支付宝 logistics 支出 (按月)。
-
-    优先用 logistics_bills (导入的物流月结账单); 若该表为空, 回退到
-    订单表 orders.actual_freight (按 order_date) 作为应付口径。
-    """
-    has_bills = db.execute(select(func.count(LogisticsBill.id))).scalar_one() > 0
-    if has_bills:
-        # 应付 = 逐单行(line)相加; 月结汇总行(summary)是"文件名声明总额"仅供互核, 不参与求和
-        # (否则 line+summary 双算 → 应付翻倍, 实测 1月 14540 被算成 29080)。某月若只有汇总
-        # 行、无逐单明细 → 用汇总兜底(setdefault)。
-        _w = []
-        if period_start:
-            _w.append(LogisticsBill.bill_date >= period_start)
-        if period_end:
-            _w.append(LogisticsBill.bill_date <= period_end)
-        line_rows = db.execute(select(LogisticsBill.bill_date, LogisticsBill.freight_amount)
-                               .where(LogisticsBill.row_type == "line", *_w)).all()
-        sum_rows = db.execute(select(LogisticsBill.bill_date, LogisticsBill.freight_amount)
-                              .where(LogisticsBill.row_type == "summary", *_w)).all()
-        billed = _sum_by_month(line_rows)
-        for _m, _s in _sum_by_month(sum_rows).items():
-            billed.setdefault(_m, _s)   # 仅当该月无逐单时, 用月结汇总兜底
-        source = "物流公司账单"
-    else:
-        # 对账建议 6: 物流账单未导入时不再用订单 actual_freight 做"假对比"
-        # (该字段大量为空, 回退结果系统性偏小), 直接提示导账单后启用。
+    """按承运商和账期选择明细或汇总。缺原件、跨月未拆分均不作已核平。"""
+    stmt = select(LogisticsBill.carrier, LogisticsBill.bill_date, LogisticsBill.freight_amount,
+                  LogisticsBill.row_type).where(LogisticsBill.row_type.in_(("line", "summary")))
+    if period_start:
+        stmt = stmt.where(LogisticsBill.bill_date >= period_start)
+    if period_end:
+        stmt = stmt.where(LogisticsBill.bill_date <= period_end)
+    by_carrier = {}
+    incomplete = set()
+    for carrier, day, amount, kind in db.execute(stmt):
+        k = (carrier, _month_key(day) or "(无日期)")
+        if amount is None or day is None:
+            incomplete.add(k[1])
+            continue
+        group = by_carrier.setdefault(k, {})
+        group[kind] = group.get(kind, Decimal("0")) + Decimal(amount or 0)
+    if not by_carrier and not db.execute(select(LogisticsBill.id).limit(1)).first():
         return _result("logistics_fee", period_start, period_end, [ReconciliationDiff(
             key="all", expected=None, actual=None, diff=None, severity="not_available",
             message="物流账单未导入, 暂不对比 (到 物流→物流账单 导入后自动启用)",
         )], db)
-        o_stmt = select(Order.order_date, Order.actual_freight).where(  # 旧回退口径保留备查
-            Order.actual_freight.isnot(None),
-        )
-        if period_start:
-            o_stmt = o_stmt.where(Order.order_date >= period_start)
-        if period_end:
-            o_stmt = o_stmt.where(Order.order_date <= period_end)
-        billed = _sum_by_month(db.execute(o_stmt).all())
-        source = "订单实际运费 (账单未导入, 回退口径)"
+    billed = {}
+    for (_, key), group in by_carrier.items():
+        if "line" in group and "summary" in group and group["line"] != group["summary"]:
+            incomplete.add(key)
+        billed[key] = billed.get(key, Decimal("0")) + group.get("line", group.get("summary"))
+    source = "物流公司账单"
 
     # 运费月份标签 (2026-07-10): 物流费常"攒几个月一起付"(实测 06-27 一天四笔"挚乐2/3/4/5月运费"),
     # 按交易月分桶会全堆到付款月、账单月全空。备注带「X月」标签的 → 记到标签月(跨年按 refill 同法推),
     # 无标签才落交易月。
     import re as _re
-    af_stmt = select(AlipayFlow.transaction_time, -AlipayFlow.amount, AlipayFlow.remark).where(
+    af_stmt = select(AlipayFlow.id, AlipayFlow.transaction_time, -AlipayFlow.amount, AlipayFlow.remark).where(
         AlipayFlow.reconciliation_type == "logistics",
     )
-    if period_start:
-        af_stmt = af_stmt.where(AlipayFlow.transaction_time >= period_start)
-    if period_end:
-        af_stmt = af_stmt.where(AlipayFlow.transaction_time <= period_end)
+    # 先取款项归属月再过滤，避免月末当天及次月付款遗漏。
+    def included(day):
+        if not day:
+            return not period_start and not period_end
+        return (not period_start or day >= period_start) and (not period_end or day <= period_end)
+
+    pending = {}
     def _bucket_rows():
-        for t, a, rk in db.execute(af_stmt).all():
+        for fid, t, a, rk in db.execute(af_stmt):
             d = t.date() if hasattr(t, "date") else t
-            m = _re.search(r"(\d{1,2})\s*月", str(rk or ""))
-            if m and d is not None:
-                mo = int(m.group(1))
-                if 1 <= mo <= 12:
-                    yr = d.year - 1 if mo > d.month + 1 else d.year   # 标签月超前交易月 → 上一年
-                    d = date(yr, mo, 1)
-            yield d, a
+            text = str(rk or "")
+            tags = _re.findall(r"(?<!\d)(\d{1,2})\s*月", text)
+            spans = _re.findall(r"(?<!\d)(\d{1,2})\s*月?\s*[.、,，/至及和到\-~～]\s*(\d{1,2})\s*月", text)
+            months = {int(v) for v in tags} | {int(v) for pair in spans for v in pair}
+            if d and months and all(1 <= mo <= 12 for mo in months):
+                dates = {date(d.year - (mo > d.month + 1), mo, 1) for mo in months}
+                if len(dates) > 1:
+                    for dt in dates:
+                        if included(dt):
+                            pending.setdefault(_month_key(dt), []).append(f"#{fid}")
+                    continue
+                d = dates.pop()
+            if included(d):
+                yield d, a
     paid = _sum_by_month(_bucket_rows())
 
-    if not billed and not paid:
+    if not billed and not paid and not pending and not incomplete:
         return _result("logistics_fee", period_start, period_end, [ReconciliationDiff(
             key="all", expected=None, actual=None, diff=None, severity="not_available",
             message="无物流账单 / 订单运费 / logistics 流水可对账 (空数据)",
         )], db)
 
     diffs: list[ReconciliationDiff] = []
-    for key in sorted(set(billed) | set(paid)):
-        exp = billed.get(key, Decimal("0"))
+    for key in sorted(set(billed) | set(paid) | set(pending) | incomplete):
+        if key not in billed or key in pending or key in incomplete:
+            refs = sorted(pending.get(key, []))
+            note = "物流账单未导入，" if key not in billed else ""
+            if key in incomplete:
+                note = "物流账单缺字段或同承运商明细与合计不符，"
+            if refs:
+                note += "跨月付款" + "、".join(refs) + "待分配，"
+            diffs.append(ReconciliationDiff(
+                key=key, expected=None if key in incomplete else billed.get(key), actual=paid.get(key), diff=None,
+                severity="not_available", related_records=refs,
+                message=f"{key}: {note}已归属付款 {paid.get(key, 0)} 元，暂不计算差额",
+            ))
+            continue
+        exp = billed[key]
         act = paid.get(key, Decimal("0"))
         diff = act - exp
         # 未结款 (用户拍板 2026-06-24): 账单已出但还没付款(无支付宝实付记录) → 不算异常,
