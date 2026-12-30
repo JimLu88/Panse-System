@@ -163,7 +163,7 @@ NODES = [
     node('finance.freight','整单运装费用','finance','LogisticsBill / installation bills','models/finance.py'),
     node('finance.installation_lines','安装订单全部商品明细','finance','WanshifuOrder product_category / product_model / remark','services/wanshifu_order_service.py','def _coalesce_order_records','一个安装订单可有多行商品；保留全部类别型号，整单服务费不重复累加；订单级字段冲突在写入前阻断'),
     node('finance.installation_review','安装匹配证据复核','finance','WanshifuOrder.match_method / matched_order_no / match_review',
-         'services/wanshifu_order_service.py','def review_match','自动匹配核日期、订单状态、品类、电话和详细地址；旧绑定不自动改绑。人工指定保留，未记方式的历史绑定明确未重核。'),
+         'services/wanshifu_order_service.py','def review_match','自动匹配核日期、订单状态、品类、电话和详细地址。仅合并地址开头重复的同一直辖市名，省市冲突仍待核。旧绑定不自动改绑。人工指定保留，未记方式的历史绑定明确未重核。'),
     node('finance.installation_review_api','安装待核列表与原因','finance','review_only / match_review',
          'api/finance.py','def list_wanshifu_orders','分页前只读复核；不触发重新匹配或修改费用。'),
     node('finance.agg_settlement','聚合结算逐笔收支','finance','OrderSettlement.pay_no / order_no / income / expense','services/settlement_import_service.py','def import_bill','新旧账单订单列均须识别；按支付流水号幂等，非订单流水不得编造订单关联'),
