@@ -202,6 +202,40 @@ def import_alipay_bill(
                              enterprise_bill=account == "企业号")
 
 
+def _personal_existing(db, account, rows, report):
+    """Personal transaction IDs survive changes of export category. Never collapse split enterprise entries."""
+    seen = {}
+    for row in rows:
+        number = row["transaction_no"]
+        if number in seen and seen[number] != row:
+            report.errors.append("个人账单中同一交易号有不同记录，未导入")
+            return set()
+        seen[number] = row
+    if not seen:
+        return set()
+    prior = set()
+    pending = [f for f in getattr(db, 'new', ()) if isinstance(f, AlipayFlow)
+               and f.account == account and f.transaction_no in seen]
+    numbers = list(seen)
+    with db.no_autoflush:
+        for start in range(0, len(numbers), 500):
+            pending.extend(db.scalars(select(AlipayFlow).where(
+                AlipayFlow.account == account,
+                AlipayFlow.transaction_no.in_(numbers[start:start+500]))))
+    for flow in pending:
+        number = flow.transaction_no
+        row = seen[number]
+        old = (flow.related_order_no or '').strip()
+        new = (row.get("related_order_no") or '').strip()
+        if (number in prior or flow.amount != row["amount"] or (old and new and old != new)):
+            report.errors.append("个人账单同号多笔或金额、方向、商家单号冲突，未导入")
+            return set()
+        # Skipping a repeated transaction does not approve its old posting date.
+        # The daily control still compares the unmodified source and ledger.
+        prior.add(number)
+    return prior
+
+
 def import_alipay_personal_csv(
     db: Session, csv_text: str, *, account: str, commit: bool = True,
 ) -> AlipayImportReport:
@@ -250,6 +284,7 @@ def import_alipay_personal_csv(
         ci["商品名称"] = col("商品说明")
     _SKIP_PREFIXES = ("---", "已收入", "待收入", "已支出", "待支出", "导出时间", "用户:", "合计")
     rows: list[dict[str, Any]] = []
+    unconfirmed_mobile = set()
     withdrawals = {}
     prior = set()
     china = timezone(timedelta(hours=8))
@@ -278,6 +313,14 @@ def import_alipay_personal_csv(
                 report.errors.append("余额提现原件字段不完整，停止导入并核对")
                 return report
             withdrawals[no] = (mag, g("商家订单号"), timestamp)
+        if mobile and not withdrawal:
+            original = dict(zip(header, cells))
+            # Mobile exports can include card reversals and investment events
+            # under 不计收支. A positive magnitude does not prove wallet income.
+            if (direction not in ("收入", "支出") or original.get("交易状态") not in
+                    ("交易成功", "代付成功") or not mag.is_finite() or mag <= 0
+                    or mag >= Decimal("1e12") or mag % Decimal("0.01")):
+                unconfirmed_mobile.add(no)
         amount = -mag if direction == "支出" or withdrawal else mag
         rows.append({
             "transaction_no": no,
@@ -317,6 +360,13 @@ def import_alipay_personal_csv(
         for row in rows:
             if row['transaction_no'] in withdrawals:
                 row['transaction_time'] = withdrawals[row['transaction_no']][2].replace(tzinfo=china)
+    if account == "主力号":
+        prior.update(_personal_existing(db, account, rows, report))
+        if report.errors:
+            return report
+        if unconfirmed_mobile - prior:
+            report.errors.append(f"手机账单有{len(unconfirmed_mobile-prior)}笔新增记录需核实状态、金额或资金方向，整批未写入")
+            return report
     incoming = [r for r in rows if r['transaction_no'] not in prior]
     report.skipped_duplicate += len(rows) - len(incoming)
     report = import_alipay_rows(db, incoming, account=account, report=report, commit=commit)
