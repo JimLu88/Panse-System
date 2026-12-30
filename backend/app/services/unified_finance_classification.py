@@ -404,6 +404,8 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             parts.append('付款性质已确认，逐单核销待完成')
         if identity in unverified_budgets:
             parts.append('预算发放及退回明细待核')
+        if pending == amount and not paired and event.get('possible_transfer') and not event.get('source_category'):
+            parts.append('疑似转给主力号。收款信息已打码，需核对主力号同一流水号收款，尚未划平')
         if pending and not paired and event.get('transaction_no'):
             matches=[r for r in opposite[event['transaction_no'],event.get('date'),amount]
                      if r.get('account_id')!=event.get('account_id')]

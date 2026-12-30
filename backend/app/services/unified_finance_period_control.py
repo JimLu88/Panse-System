@@ -168,6 +168,15 @@ No control is inferred from transaction rows. Missing controls are reported.
             return cells[col - 1]
         try:
             number = str(get('transaction_no')).strip()
+            # An account-opening record is counted in the official row total.
+            # Its unique ledger ID is not a business transaction number.
+            opening = (not number and account == '企业号' and row_number == start
+                       and 'ledger_id' in columns and 'amount' not in columns
+                       and str(get('kind')).strip() == '账户开户'
+                       and re.fullmatch('[0-9]{15,24}', str(get('ledger_id')).strip())
+                       and all(_cents(get(k)) == 0 for k in ('income', 'expense', 'balance')))
+            if opening:
+                number = 'opening:' + str(get('ledger_id')).strip()
             if not number or number.startswith('='):
                 raise ValueError('invalid_transaction_identity')
             when = _stamp(get('date')).isoformat()
@@ -217,7 +226,9 @@ No control is inferred from transaction rows. Missing controls are reported.
             rows.append({'transaction_no': number, 'kind': _kind(get('kind')),
                 'timestamp': when, 'amount_cents': amount, 'balance_cents': balance,
                 'original_row': row_number})
-        except (ValueError, TypeError):
+            if opening:
+                rows[-1]['opening_marker'] = True
+        except (ValueError, TypeError, KeyError):
             issues.append('invalid_original_row:' + str(row_number))
     measured = {'row_count': len(rows),
         'income_cents': sum(r['statistics_income_cents'] if statistics else max(r['amount_cents'], 0) for r in rows),
@@ -302,6 +313,8 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
                         for k in ('row_count','income_cents','expense_cents'))
                 and c['row_count'] == len(document.get('rows',[]))):
             for r in document['rows']:
+                if r.get('opening_marker'):
+                    continue
                 when = _stamp(r['timestamp'])
                 if (begin <= when <= min(end,target) and when.date() >= first
                         and type(r.get('amount_cents')) is int and r.get('transaction_no')):
@@ -315,10 +328,10 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
             continue
         if not document.get('ok') or document.get('issues'):
             issues.extend(document.get('issues') or ['statement_not_verified'])
-        signature = [(r['transaction_no'], r['kind'], r['timestamp'], r['amount_cents'], r['balance_cents']) for r in document['rows']]
+        signature = [(r['transaction_no'], r['kind'], r['timestamp'], r['amount_cents'], r['balance_cents']) for r in document['rows'] if not r.get('opening_marker')]
         if len(set(signature)) != len(signature):
             issues.append('duplicate_rows_inside_original')
-        current = {'rows': sorted(signature), 'controls': c}
+        current = {'rows': sorted(signature), 'controls': c, 'opening_markers':len(document['rows'])-len(signature)}
         if source is not None and source != current:
             issues.append('conflicting_full_month_statements')
         source = current
@@ -357,6 +370,8 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
         'expense_cents': sum(max(-r[3],0) for r in observed)}
     c = source['controls'] if source else {}
     for key, value in totals.items():
+        if key == 'row_count' and source:
+            value += source['opening_markers']
         if key in c and c[key] is not None and c[key] != value:
             issues.append('erp_control_mismatch:' + key)
     result = {'account': account, 'month': month, 'as_of':target.isoformat(),
@@ -427,7 +442,10 @@ inserted into absent official summary cells to manufacture a successful control.
         for label in labels:
             candidates=[i+1 for i,h in enumerate(header) if h==label or h.startswith(label+'(') or h.startswith(label+'（')]
             if len(candidates)==1:columns[key]=candidates[0];break
-    if enterprise:columns.pop('amount',None)
+    if enterprise:
+        columns.pop('amount',None)
+        if header.count('账务流水号') == 1:
+            columns['ledger_id'] = header.index('账务流水号') + 1
     for key in ('transaction_no','date','kind'):
         if key not in columns:raise ValueError('original_required_column_missing:'+key)
     data_indices=[]
@@ -525,6 +543,125 @@ inserted into absent official summary cells to manufacture a successful control.
     return result
 
 
+def legacy_enterprise_archives(tables, read_archive=None):
+    """Re-bind unlabeled Alipay originals by exact header, never by file name alone.
+
+    Store archive hashes and ERP row references only. Never publish the account.
+    """
+    from app.services import tabular
+    from collections import defaultdict
+    from zipfile import BadZipFile
+    records = [f for f in tables.get('imported_files', []) if f.get('kind') == 'alipay'
+               and re.fullmatch(r'账单_signcustomer_\d{4}-\d{2}(?:-\d{2})?\.zip|企业号_资金明细_\d{4}-\d{2}\.csv',
+                                f.get('original_filename') or '')]
+    def label(f):
+        s = f.get('row_summary')
+        return s.get('account') if isinstance(s, dict) else None
+    if not any(not label(f) for f in records):
+        return {}
+    if read_archive is None:
+        from app.services.import_storage import read as read_archive
+    anchors, unbound = defaultdict(list), []
+    for f in records:
+        try:
+            payload = read_archive(f['stored_path'])
+            if hashlib.sha256(payload).hexdigest() != f['file_hash']:
+                continue
+            lines = tabular.to_csv_text(payload, f['original_filename']).splitlines()
+            tags = [v.strip() for v in lines if v.strip().startswith('#账号')]
+            if (not lines or lines[0].strip() != '#支付宝账务明细查询' or len(tags) != 1
+                    or not re.fullmatch(r'#账号：\[[0-9]{20}\]', tags[0])):
+                continue
+            if label(f):
+                anchors[tags[0]].append(f)
+            else:
+                unbound.append((tags[0], f, payload))
+        except (KeyError, OSError, ValueError, TypeError, BadZipFile):
+            continue
+    bound, originals = [], defaultdict(list)
+    for tag, f, payload in unbound:
+        if {label(a) for a in anchors[tag]} != {'企业号'}:
+            continue
+        anchor = min(anchors[tag], key=lambda a: a['id'])
+        try:
+            doc = auto_statement_evidence(payload, filename=f['original_filename'],
+                expected_sha256=f['file_hash'], account='企业号')
+        except (KeyError, OSError, ValueError, TypeError, BadZipFile):
+            continue
+        c = doc['controls']
+        if (doc.get('basis') == 'transaction_statistics' or
+                set(doc['issues']) - {'missing_or_invalid_control:opening_cents','missing_or_invalid_control:closing_cents'}
+                or c.get('row_count') != len(doc['rows'])
+                or any(type(c.get(k)) is not int or c[k] != doc['measured'].get(k) for k in CONTROL_FIELDS[:3])):
+            continue
+        bound.append([f['id'], f['file_hash'], anchor['id'], anchor['file_hash']])
+        for r in doc['rows']:
+            stamp = _stamp(r['timestamp'])
+            if (r.get('transaction_no') and type(r.get('balance_cents')) is int
+                    and _stamp(c['coverage_start']) <= stamp < _stamp(c['coverage_end'])):
+                key = (r['transaction_no'], r['kind'], r['amount_cents'], r['balance_cents'])
+                originals[key].append([stamp.isoformat(), f['id'], r['original_row']])
+    if not bound:
+        return {}
+    dates = []
+    for key, rows in _enterprise_keys(tables).items():
+        candidates = originals.get(key, [])
+        # Identical overlapping exports repeat a line, not the movement.
+        if (len(rows) != 1 or len({a[0] for a in candidates}) != 1
+                or len({a[1] for a in candidates}) != len(candidates)):
+            continue
+        original, fid, pos = min(candidates)
+        r = rows[0]
+        if r.get('transaction_time') and _stamp(r['transaction_time']) == _stamp(original) + timedelta(hours=8):
+            dates.append([r['id'], digest(key), r['transaction_time'], original, fid, pos])
+    receipt = dict(bindings=sorted(bound), dates=sorted(dates))
+    return dict(receipt, digest=digest(receipt))
+
+
+def _enterprise_keys(tables):
+    from collections import defaultdict
+    keys = defaultdict(list)
+    for r in tables.get('alipay_flows', []):
+        if r.get('account') != '企业号' or not r.get('transaction_no') or r.get('balance') is None:
+            continue
+        try:
+            key = (r['transaction_no'], _kind(r['transaction_type']), _cents(r['amount']), _cents(r['balance']))
+        except (KeyError, TypeError, ValueError):
+            continue
+        keys[key].append(r)
+    return keys
+
+
+def archive_time_facts(tables, evidence):
+    proof = (evidence or {}).get('enterprise_archive')
+    if proof is None:
+        return {}, {}
+    if proof.get('digest') != digest({k:v for k,v in proof.items() if k != 'digest'}):
+        raise ValueError('enterprise_archive_digest')
+    docs = {f['id']: f for f in tables['imported_files'] if f.get('kind') == 'alipay'}
+    aliases, dates, positions = {}, {}, set()
+    for fid, sha, aid, anchor in proof['bindings']:
+        if (fid in aliases or fid == aid or not re.fullmatch('[0-9a-f]{64}', sha)
+                or not re.fullmatch('[0-9a-f]{64}', anchor) or sha == anchor
+                or docs.get(fid, {}).get('file_hash') != sha or docs.get(aid, {}).get('file_hash') != anchor
+                or (docs[fid].get('row_summary') or {}).get('account')
+                or (docs[aid].get('row_summary') or {}).get('account') != '企业号'):
+            raise ValueError('enterprise_archive_binding')
+        aliases[fid] = sha
+    unique = {digest(k):rows[0] for k,rows in _enterprise_keys(tables).items() if len(rows) == 1}
+    for key, identity, stamp, corrected, fid, pos in proof['dates']:
+        row = unique.get(identity, {})
+        if (key in dates or fid not in aliases or (fid, pos) in positions or row.get('id') != key
+                or not stamp or row.get('transaction_time') != stamp or type(pos) is not int or pos < 1
+                or _stamp(stamp) != _stamp(corrected) + timedelta(hours=8)):
+            raise ValueError('enterprise_archive_time_conflict')
+        positions.add((fid, pos))
+        dates[key] = dict(row=pos, original_erp_transaction_time=stamp, transaction_time=corrected[:10],
+            original_timestamp=corrected, document_sha256=aliases[fid], archive_id=fid,
+            scope='enterprise_original_beijing_time')
+    return aliases, dates
+
+
 def recover_statement_rows(documents, cash, cutoff):
     """Project only provably distinct legacy four-key collisions. No ERP inserts.
 
@@ -600,11 +737,14 @@ proofs based on import counters or account_balances' legacy default zeros.
         from app.services.unified_finance_source import ACCOUNT_ALIASES
         account_aliases=ACCOUNT_ALIASES
     documents,archive_issues=[],[]
+    aliases, archive_dates = archive_time_facts(tables, source.get('cash_direction_evidence'))
     for record in tables.get('imported_files',[]):
         if record.get('kind')!='alipay':continue
         summary=record.get('row_summary') or {}
         account=summary.get('account') if isinstance(summary,dict) else None
         filename=record.get('original_filename') or ''
+        if not account and record.get('id') in aliases:
+            account='企业号'
         if not account and filename.startswith('alipay_main_'):account='主力号'
         if not account:
             archive_issues.append({'file_id':record.get('id'),'code':'archive_account_binding_missing'});continue
@@ -629,6 +769,28 @@ proofs based on import counters or account_balances' legacy default zeros.
     corrections, _ = repayment_corrections(tables, source.get('cash_direction_evidence'))
     from app.services.unified_finance_cash_direction import migration_facts
     credits, dates, mirrors = migration_facts(tables,source.get("cash_direction_evidence"),source.get("date_evidence"))
+    if archive_dates:
+        # Match each frozen correction back to its physical source row.
+        parsed = {(d['archive_id'], r['original_row']): r for d in documents
+                  if d['archive_id'] in aliases for r in d['rows']}
+        cash_by_id = {r['id']:r for r in cash}
+        for key, item in archive_dates.items():
+            line = parsed.get((item["archive_id"], item["row"]))
+            if (not line or line['timestamp'] != item['original_timestamp']
+                    or (line['transaction_no'], line['kind'], line['amount_cents'], line['balance_cents'])
+                    != (cash_by_id[key]['transaction_no'], _kind(cash_by_id[key]['transaction_type']),
+                        _cents(cash_by_id[key]['amount']), _cents(cash_by_id[key]['balance']))):
+                raise ValueError('enterprise_archive_row_changed')
+    # Earlier migration documents verified the day but had no clock.
+    # Require the same date, transaction, type, amount and posted balance.
+    day_only = {}
+    for doc in documents:
+        if doc['archive_id'] not in aliases:
+            continue
+        for line in doc['rows']:
+            k = (line['transaction_no'], line['kind'], line['amount_cents'], line['balance_cents'], line['timestamp'][:10])
+            day_only.setdefault(k, set()).add(line['timestamp'])
+    dates.update(archive_dates)
     corrections.update({str(k):v for k,v in credits.items()})
     for excluded, retained in mirrors.items():
         if ("alipay_flows:"+str(excluded) in canonical_by_id or "alipay_flows:"+str(retained) not in canonical_by_id):
@@ -672,7 +834,16 @@ proofs based on import counters or account_balances' legacy default zeros.
             elif row.get("id") in dates and event.get("date_basis")==dates[row["id"]] and event.get("date")==dates[row["id"]]["transaction_time"]:
                 recovered.setdefault(account,[]).append({"source_id":event["source_id"],
                     "original_erp_transaction_time":row["transaction_time"],"date_basis":copy.deepcopy(event["date_basis"])})
-                row["transaction_time"]=event["date"]
+                row["transaction_time"]=dates[row["id"]].get("original_timestamp",event["date"])
+                if account == '企业号' and event['date_basis'].get('scope') == 'statement_day_only':
+                    kind = _kind(row['transaction_type'])
+                    if kind == '退款（交易 退款）':
+                        kind = '交易退款'
+                    key = (row['transaction_no'], kind, _cents(row['amount']), _cents(row['balance']), event['date'])
+                    times = day_only.get(key, set())
+                    if len(times) == 1:
+                        row['transaction_time'] = next(iter(times))
+                        row['transaction_type'] = kind
             elif _stamp(row['transaction_time']).date().isoformat()!=event.get('date'):
                 problem('raw_normalized_cash_date_conflict')
         except (ValueError,TypeError):problem('raw_normalized_cash_unverified')

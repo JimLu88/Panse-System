@@ -105,6 +105,49 @@ def _load(path: str | Path | None) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8-sig")) if path else {}
 
 
+def _pending_owned_transfers(rows, recipients):
+    """Masked recipient similarities are review hints, never evidence of receipt."""
+    by_reference, groups = defaultdict(list), defaultdict(list)
+    for r in rows:
+        if r.get("transaction_no"):
+            by_reference[r["transaction_no"]].append(r)
+        recipient = recipients.get(r["id"])
+        if r.get("account") == "企业号" and re.fullmatch(r"[^\s]{2,}\([0-9]{3}\*+[0-9]{2}\)", recipient or ""):
+            groups[recipient].append(r)
+    result = {}
+    for group in groups.values():
+        witnesses, missing = [], []
+        for debit in group:
+            number = debit.get("transaction_no")
+            if (not re.fullmatch(r"[0-9]{32}", number or "") or debit.get("transaction_type") != "其它"
+                    or debit.get("remark") != "转账" or debit.get("reconciliation_type")
+                    or debit.get("related_order_no") or debit.get("platform_order_no")
+                    or not debit.get("transaction_time") or debit.get("balance") is None):
+                break
+            value = money_cents(debit.get("amount"))
+            if not value or value >= 0:
+                break
+            peers = [r for r in by_reference[number] if r["id"] != debit["id"]]
+            if not peers:
+                missing.append(debit)
+                continue
+            peer = peers[0]
+            if (len(peers) != 1 or peer.get("account") != "主力号" or peer.get("platform_order_no")
+                    or peer.get("reconciliation_type") != "internal_transfer"
+                    or money_cents(peer.get("amount")) != -value or not peer.get("transaction_time")):
+                break
+            witnesses.append((max(str(debit['transaction_time']), str(peer['transaction_time'])),
+                              debit['id'], peer['id']))
+        else:
+            if witnesses:
+                when, outgoing, incoming = min(witnesses)
+                for r in missing:
+                    if str(r['transaction_time']) > when:
+                        result[r['id']] = {'candidate': '主力号', 'prior_debit_id': outgoing,
+                                           'prior_credit_id': incoming, 'matched_references': len(witnesses)}
+    return result
+
+
 def snapshot_from_session(db) -> dict:
     from sqlalchemy import inspect, select, text
     from app.models import Base
@@ -170,6 +213,16 @@ def snapshot_from_session(db) -> dict:
                             item["bigger_main_order_no"] = sorted(bigger)[0]
                     sanitized_orders.append(item)
                 tables[name] = sanitized_orders
+            elif name == 'alipay_flows' and 'counterparty_account' in table.c:
+                flows, recipients = [], {}
+                for row in db.execute(query.add_columns(table.c.counterparty_account)).mappings():
+                    recipients[row['id']] = row['counterparty_account']
+                    flows.append(_jsonable(dict(row)))
+                hints = _pending_owned_transfers(flows, recipients)
+                for flow in flows:
+                    if flow['id'] in hints:
+                        flow['possible_transfer'] = hints[flow['id']]
+                tables[name] = flows
             else:
                 tables[name] = [_jsonable(dict(row)) for row in db.execute(query).mappings()]
         setting = Base.metadata.tables.get("system_settings")
@@ -365,6 +418,11 @@ class _Normalizer:
         from app.services.unified_finance_cash_direction import migration_facts
         credits, self.statement_dates, self.statement_mirrors = migration_facts(
             self.tables, source.get("cash_direction_evidence"), self.date_evidence)
+        from app.services.unified_finance_period_control import archive_time_facts
+        _, original_dates = archive_time_facts(self.tables, source.get("cash_direction_evidence"))
+        if original_dates.keys() & (self.statement_dates.keys() | self.statement_mirrors.keys() | self.cash_date_overrides.keys()):
+            raise ValueError("enterprise_date_overlap")
+        self.statement_dates.update(original_dates)
         if any(k not in self.cash_date_overrides or str(k) in self.cash_direction_overrides for k in credits):
             raise ValueError("migration_credit_conflict")
         self.cash_direction_overrides.update({str(k):v for k,v in credits.items()})
@@ -485,7 +543,8 @@ class _Normalizer:
         if direction.get("basis") == "balance_withdrawal":
             return direction["transaction_time"]
         if row.get("id") in self.statement_dates:
-            return self.statement_dates[row["id"]]["transaction_time"]
+            original = self.statement_dates[row["id"]]
+            return original.get("original_timestamp", original["transaction_time"])
         return (row.get("transaction_time") if iso_day(row.get("transaction_time")) else
                 self.cash_date_overrides.get(row.get("id"), {}).get("transaction_time"))
 
@@ -2026,6 +2085,9 @@ class _Normalizer:
                 "account_id": f"account:{account}", "date": day,
                 "amount_cents": amount, "kind": kind, "source_category": recon or None,
                 "source_id": f"alipay_flows:{row.get('id')}", "related_order_id": row.get("related_order_no")}
+            destination = row.get("possible_transfer")
+            if destination and kind == "unclassified" and not recon and amount < 0:
+                event["possible_transfer"] = copy.deepcopy(destination)
             if row.get("id") in self.statement_dates:
                 event["date_basis"] = copy.deepcopy(self.statement_dates[row["id"]])
             if row.get("id") in self.cash_date_overrides:
@@ -3087,6 +3149,12 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
     year = int(cutoff[:4]) if year is None else year
     if not isinstance(year, int) or isinstance(year, bool) or not 2000 <= year <= 2100:
         raise ValueError("invalid replay year")
+    if db is not None:
+        from app.services.unified_finance_period_control import legacy_enterprise_archives
+        archive = legacy_enterprise_archives(raw["tables"])
+        if archive:
+            evidence = raw.get("cash_direction_evidence") or {"schema": "panse.phone-repayment-evidence.v1"}
+            raw["cash_direction_evidence"] = dict(evidence, enterprise_archive=archive)
     supplied_rules = fixed_cost_rules if fixed_cost_rules is not None else raw.get("fixed_cost_rules")
     normalizer = _Normalizer(raw, cutoff, year, fixed_cost_rules=supplied_rules,
                             financial_history_start_year=financial_history_start_year,
