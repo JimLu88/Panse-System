@@ -124,3 +124,52 @@ def test_reclassify_preserves_existing_ledger_owner(db_session):
     result = mixed.reclassify(db_session, apply=True)
     assert f.id in result['protected_ids']
     assert f.reconciliation_type == 'boguan_payment'
+
+
+def _two_exports(db):
+    from datetime import datetime
+    from app.services import account_registry_service
+    account_registry_service.invalidate()
+    a = flow(db, 'mirror', '-613.36', '货款')
+    a.transaction_type = '手机账单支出'
+    a.reconciliation_type = 'boguan_payment'
+    b = flow(db, 'mirror', '613.36', account='佳宝号')
+    b.transaction_type = '转账'
+    b.balance = D('1300')
+    b.transaction_time = datetime(2025, 1, 7, 8)
+    c = flow(db, 'mirror', '613.36', account='佳宝号')
+    c.transaction_type = '转账红包'
+    a.transaction_time = c.transaction_time = datetime(2025, 1, 7, 13, 42, 21)
+    db.flush()
+    return a, b, c
+
+
+def test_mobile_debit_excludes_duplicate_wallet_credit(db_session):
+    a, b, c = _two_exports(db_session)
+    assert mixed.classify(db_session, a) == 'internal_transfer'
+    assert mixed.reclassify(db_session, apply=True)['changes'][0]['id'] == a.id
+    assert a.reconciliation_type == 'internal_transfer'
+    assert b.reconciliation_type is c.reconciliation_type is None
+    assert not mixed.reclassify(db_session)['changes']
+
+
+def test_mobile_debit_rejects_ambiguous_or_owned_receipt(db_session):
+    from datetime import timedelta
+    a, b, c = _two_exports(db_session)
+    for row, attr, value in [
+        (a, 'platform_order_no', 'other'), (a, 'reconciliation_type', 'refund'),
+        (a, 'transaction_time', c.transaction_time + timedelta(seconds=1)),
+        (c, 'amount', D('613.37')), (c, 'account', '其他账户'),
+        (b, 'balance', None), (b, 'transaction_time', b.transaction_time + timedelta(days=1)),
+        (c, 'reconciliation_type', 'customer_payment'), (c, 'related_order_no', 'other'),
+        (b, 'reconciliation_status', 'matched')
+    ]:
+        previous = getattr(row, attr)
+        setattr(row, attr, value)
+        db_session.flush()
+        assert not mixed.paired_transfer(db_session, a), attr
+        setattr(row, attr, previous)
+    db_session.flush()
+    assert mixed.paired_transfer(db_session, a)
+    flow(db_session, 'mirror', '-1.01', account='企业号')
+    assert not mixed.paired_transfer(db_session, a)

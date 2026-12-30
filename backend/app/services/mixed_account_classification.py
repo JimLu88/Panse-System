@@ -23,6 +23,41 @@ def paired_transfer(db, flow):
         AlipayFlow.account != flow.account,
         AlipayFlow.amount == -flow.amount,
     )).all()
+    mobile = flow.amount < 0 and flow.transaction_type == '手机账单支出'
+    if mobile and len(rows) == 1 and db.scalar(select(AlipayFlow.id).where(
+            AlipayFlow.transaction_no == flow.transaction_no,
+            AlipayFlow.id.notin_([flow.id, rows[0].id]))) is not None:
+        return False
+    if mobile and len(rows) == 2:
+        # One balance export and one wallet export can describe a single credit.
+        # Use the same evidence as the shadow ledger and never edit the credits.
+        from datetime import datetime, timezone, timedelta
+        from app.services import account_registry_service as registry
+        from app.services.unified_finance_source import transfer_pairs
+
+        if (flow.reconciliation_type not in (None, 'boguan_payment', 'internal_transfer')
+                or flow.platform_order_no or flow.related_order_no or flow.balance is not None
+                or not registry.roles_of(db, flow.account) or not flow.transaction_no.strip()
+                or not registry.has_role(db, rows[0].account, 'internal')
+                or any(r.related_order_no or r.reconciliation_status != 'open' for r in rows)
+                or db.scalar(select(AlipayFlow.id).where(
+                    AlipayFlow.transaction_no == flow.transaction_no,
+                    AlipayFlow.id.notin_([flow.id, rows[0].id, rows[1].id]))) is not None):
+            return False
+        local = timezone(timedelta(hours=8))
+        data = []
+        for item in (flow, *rows):
+            stamp = item.transaction_time
+            if not isinstance(stamp, datetime):
+                return False
+            if stamp.tzinfo:
+                stamp = stamp.astimezone(local).replace(tzinfo=None)
+            data.append({**{k: getattr(item, k) for k in (
+                'id', 'transaction_no', 'transaction_type', 'account', 'balance', 'amount',
+                'reconciliation_type', 'platform_order_no')}, 'time': stamp.isoformat()})
+        mirrors, _ = transfer_pairs(data, datetime.now(local).date().isoformat(),
+                                    lambda x: x['time'], {}, {}, lambda *args, **kwargs: None)
+        return len(mirrors) == 1 and (set(mirrors) | set(mirrors.values())) == {r.id for r in rows}
     if len(rows) != 1:
         return False
     # Both sides must be unique; two debits cannot share one credit.
