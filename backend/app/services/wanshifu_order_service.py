@@ -341,6 +341,12 @@ def _detail_address(w, order):
 
 def _region_conflict(w, order):
     address = _compact(order.customer_address).removeprefix("中国")
+    # 淘宝可能分两列导出直辖市，例如“重庆 重庆市”。只合并开头重复的同一市名。
+    repeated = re.match(r"^(北京|上海|天津|重庆)\1市", address)
+    if repeated:
+        if w.province and w.province.removesuffix("市") != repeated[1]:
+            return True
+        address = address[len(repeated[1]):]
     province = re.match(r"^([\u4e00-\u9fff]{2,3})省", address)
     if province:
         if w.province and w.province.removesuffix("省") != province[1]:
