@@ -13,7 +13,6 @@
 """
 from __future__ import annotations
 
-import difflib
 import logging
 from dataclasses import dataclass, field
 from datetime import date
@@ -79,7 +78,6 @@ _AFTERSALES_RECON_TYPES = frozenset({
     "aftersales", "refund", "compensation", "return", "售后", "退款", "赔付",
 })
 
-_MATERIAL_GUESS_THRESHOLD = 0.55   # difflib 相似度阈值
 
 
 @dataclass
@@ -242,26 +240,10 @@ def _next_purchase_no_yearly(db: Session, year: int) -> str:
 
 
 def _guess_material(db: Session, name: str) -> tuple[Optional[str], Optional[str]]:
-    """用 difflib 对 Material.name 模糊匹配, 返回 (material_code, hint_suffix).
-
-    hint_suffix 形如 "(疑似 72%)" 用于拼接到 material_name。
-    相似度低于阈值时返回 (None, None)。
-    """
+    """A payment memo must identify one complete material. Never persist guesses."""
     from app.models.material import Material
-    materials = db.execute(select(Material.code, Material.name)).all()
-    best_code: Optional[str] = None
-    best_ratio = 0.0
-    for code, mname in materials:
-        if not mname:
-            continue
-        ratio = difflib.SequenceMatcher(None, name.lower(), mname.lower()).ratio()
-        if ratio > best_ratio:
-            best_ratio = ratio
-            best_code = code
-    if best_ratio >= _MATERIAL_GUESS_THRESHOLD and best_code:
-        pct = int(best_ratio * 100)
-        return best_code, f"(疑似 {pct}%)"
-    return None, None
+    from app.services.accessory_capture_service import receipt_material
+    return receipt_material(name, db.execute(select(Material.name, Material.code))), None
 
 
 # 非采购支出关键字: 平台代扣/代付/服务费、理财/余额宝转入、退款/转账等 —— 不当成"配件采购"。
@@ -377,6 +359,9 @@ def create_purchases_from_unclassified(db: Session) -> int:
         when = f.transaction_time.date() if f.transaction_time else date.today()
         amount = _q2(f.amount)
         raw_name = f.remark or f.transaction_type or "未分类支出"
+        from app.services.accessory_capture_service import service_payment
+        if service_payment(raw_name):
+            continue  # keep payment visible for finance without creating a second materials cost
         mat_code, hint = _guess_material(db, raw_name)
         mat_name = raw_name + (hint or "")
         # 员工代购: 对手方内部人员 + 真实货品备注 → 保留为采购但专门标记

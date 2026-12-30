@@ -33,6 +33,23 @@ def _purchase_text(p: PartPurchase) -> str:
     return f"{p.material_name or ''} {p.remark or ''} {p.spec or ''}"
 
 
+def service_payment(name: str) -> bool:
+    """An installation or delivery description is not a material identity."""
+    return any(k in name for k in ("送装", "拆装", "返货", "叉车费", "安装费", "物流费", "运费", "配送费"))
+
+
+def receipt_material(name: str, materials) -> str | None:
+    text = (name or "").strip()
+    if len(text) < 2 or service_payment(text):
+        return None
+    matches = {code for label, code in materials if code and (label or "").strip() == text}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def reviewed_service(p: PartPurchase) -> bool:
+    return (p.purchase_type or "").startswith("非物料服务·")
+
+
 def link_orders_from_remark(db: Session, *, apply: bool = False) -> dict:
     """从配件采购备注解析订单号 → 填 related_order_no(只填空, 幂等)。返回匹配明细。"""
     valid = {o for (o,) in db.execute(select(Order.order_no)).all() if o}
@@ -43,6 +60,8 @@ def link_orders_from_remark(db: Session, *, apply: bool = False) -> dict:
     ).scalars().all()
     linked: list[dict] = []
     for p in rows:
+        if reviewed_service(p) or service_payment(p.material_name or ""):
+            continue
         for cand in _ORDER_NO_RE.findall(_purchase_text(p)):
             if cand in valid:
                 if apply:
@@ -85,6 +104,8 @@ def relabel_supplier_from_remark(db: Session, *, apply: bool = False) -> dict:
 def match_material_code(db: Session, *, apply: bool = False) -> dict:
     """给没料号的配件采购匹配 material_code(→分类), 让它进大宗对账"零星实际"按分类汇总。
 
+    支付宝付款和财务核查记录只认唯一准确料名；送装等服务不认材料。
+    其余历史手工表沿用原分类汇总规则：
     ① 物料名子串命中某 Material 名 → 用该料号;
     ② 否则按类别关键词(复用配件库归类规则)推出分类 → 取该分类一个代表料号。
     只填空、幂等。
@@ -116,7 +137,15 @@ def match_material_code(db: Session, *, apply: bool = False) -> dict:
     matched: list[dict] = []
     for p in rows:
         name = (p.material_name or "").strip()
-        if not name:
+        if not name or reviewed_service(p) or service_payment(name):
+            continue
+        if p.alipay_flow_no or (p.purchase_type or "").startswith(("存疑(", "已核物料·")):
+            code = receipt_material(name, by_name)
+            if code:
+                if apply:
+                    p.material_code = code
+                matched.append({"purchase_no": p.purchase_no, "material_name": name,
+                                "material_code": code, "by": "付款唯一全名"})
             continue
         code = how = None
         for mname, mcode in by_name:
