@@ -205,6 +205,10 @@ def snapshot_from_session(db) -> dict:
             "catalog_status_aggregates": status_evidence,
             "consistency": "repeatable_read_read_only" if dialect == "postgresql" else "caller_transaction",
             "version": {"source": "sqlalchemy_read_only"}}
+    from app.services.promotion_statement import capture, posted_scope
+    if any(posted_scope(r) for r in tables.get("account_balances", [])):
+        out_raw["promotion_statement_evidence"] = capture(
+            tables.get("imported_files", []), tables.get("promotion_flows", []))
     if supplier_monthly_bills:
         out_raw["supplier_monthly_bill_evidence"] = supplier_monthly_bills
     return out_raw
@@ -1925,7 +1929,10 @@ class _Normalizer:
 
     def normalize_cash(self):
         from app.services.unified_finance_classification import RULES, rule_for
+        from app.services.promotion_statement import windows, posted_scope
         balances = defaultdict(list)
+        posted = windows(self.source.get("promotion_statement_evidence", {}),
+                         self.tables.get("account_balances", []), self.tables.get("promotion_flows", []))
         for row in self.tables.get("account_balances", []):
             account = ACCOUNT_ALIASES.get(row.get("account_name"), row.get("account_name"))
             day = iso_day(row.get("as_of_date"))
@@ -1935,6 +1942,17 @@ class _Normalizer:
                     "restricted" if any(w in str(account) for w in ("保证金", "推广", "聚合")) else "cash",
                 "source_id": f"account_balances:{row.get('id')}",
                 "period": f"{row.get('period_year')}-{int(row.get('period_month') or 0):02d}"}
+            if posted_scope(row):
+                if not day or day > self.as_of:
+                    continue
+                if day not in posted:
+                    self.gap("promotion_balance_unproven", "推广子账户不能代表万相台总余额，缺完整账单",
+                             key=candidate["source_id"], blocking=True, action="核同日万相台记账记录及前序余额")
+                    continue
+                endpoint = posted[day]["end"]
+                amount = endpoint["balance"]
+                candidate.update(balance_cents=amount, source_id=f"promotion_flows:{endpoint['id']}",
+                                 name=f"万相台记账余额 {endpoint['ts']} 原件#{endpoint['archive']}")
             self.n["balance_sources"].append({**candidate, "id": candidate["source_id"],
                                                 "account_id": candidate["id"]})
             if day and day <= self.as_of and amount is not None:
@@ -2274,12 +2292,30 @@ class _Normalizer:
         from app.services.unified_finance_settlement_evidence import tax_cash_evidence
         self.record_settlement_clearing(tax_cash_evidence(self.tables, self.n["cash_events"], self.n["components"]))
         # Promotion consumption is not the top-up that funded the platform.
+        from app.services.promotion_statement import card_returns
+        card_credits, pending = card_returns(self.tables.get("promotion_flows", []), self.as_of)
+        for r in self.tables.get("promotion_flows", []):
+            if r.get("id") in pending and self.month(r.get("transaction_date")):
+                self.gap("promotion_return_unverified", "推广退余额缺唯一同单付款证据，保留原费用",
+                         key=f"promotion:{r['id']}", action="核原金卡订单和付款退回流水，不抵充值")
         for row in self.tables.get("promotion_flows", []):
             month = self.month(row.get("transaction_date"))
             if not month or row.get("flow_type") != "支出":
                 continue
             amount = self.amount(row, "amount", f"promotion:{row.get('id')}")
             if amount is not None:
+                credit = card_credits.get(row.get("id"))
+                if credit:
+                    net = credit["gross_cents"] - credit["returned_cents"]
+                    self.component(None, month, "营销推广", net, key=f"promotion:{row['id']}", actual=net,
+                        evidence={"source_id": f"promotion_flows:{row['id']}",
+                                  "refund_source_id": f"promotion_flows:{credit['refund_id']}"},
+                        source_basis={"source": "promotion_flows", "kind": "card_net",
+                                      "card_refund": credit,
+                                      "review": {"target_cents": credit["gross_cents"],
+                                                 "included_cents": credit["returned_cents"],
+                                                 "original_estimate_cents": credit["gross_cents"]}})
+                    continue
                 self.component(None, month, "营销推广", abs(amount),
                     key=f"promotion:{row.get('id')}", actual=abs(amount),
                     evidence={"source_id": f"promotion_flows:{row.get('id')}"},
@@ -3041,6 +3077,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
                            "purchase_cost_evidence": raw.get('purchase_cost_evidence', []),
                            "date_evidence": normalizer.date_evidence,
                            "product_lineage_evidence":normalizer.product_lineage_evidence}
+    if raw.get("promotion_statement_evidence"):
+        source_identity["promotion_statement_evidence"] = raw["promotion_statement_evidence"]
     if monthly_bill_evidence:
         source_identity['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     if status_evidence:
@@ -3053,6 +3091,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
               "settings": raw["settings"], "fixed_cost_rules": normalizer.fixed_cost_rules,
               "date_evidence": normalizer.date_evidence,
               "product_lineage_evidence":normalizer.product_lineage_evidence}
+    if raw.get("promotion_statement_evidence"):
+        fin_id["promotion_statement_evidence"] = raw["promotion_statement_evidence"]
     if monthly_bill_evidence:
         fin_id['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     financial_fingerprint = _digest(fin_id)
@@ -3075,6 +3115,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
             "source_counts": catalog_record_counts(raw),
             "consistency": raw.get("consistency", "frozen_files"),
             "supplement_observed_at": extra.get("observed_at")}
+    if raw.get("promotion_statement_evidence"):
+        result["promotion_statement_evidence"] = raw["promotion_statement_evidence"]
     if monthly_bill_evidence:
         result['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     if status_evidence:

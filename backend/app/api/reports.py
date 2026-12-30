@@ -914,11 +914,8 @@ def per_order_reconcile(
         for k in BSUM_KEYS:
             bsum[k] += row[k] or 0
 
-    promo = float(db.execute(
-        select(func.coalesce(func.sum(PromotionFlow.amount), 0)).where(
-            PromotionFlow.flow_type == "支出",
-            PromotionFlow.transaction_date >= start, PromotionFlow.transaction_date <= end)
-    ).scalar() or 0)
+    from app.services.promotion_statement import period_cost
+    promo = float(period_cost(db, start, end))
     _os, os_est = _ofin.outsourcing_for_range(db, start, end, coef)
     outsourcing = float(_os)
     fixed_costs = float(_ofin.fixed_costs_monthly(db))            # 固定成本/管理费用 (房租等, 年度÷12)

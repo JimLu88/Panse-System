@@ -343,8 +343,8 @@ def run_promotion(
     record_exceptions: bool = True,
 ) -> ReconciliationResult:
     """推广账户充值与支付宝出账逐笔核对。充值本金与广告消耗分开。"""
-    from sqlalchemy import extract
     from app.services.promotion_payment_evidence import review, recharge
+    from sqlalchemy import extract
 
     def _pf_by_month(flow_type: str) -> dict[tuple[int, int], Decimal]:
         stmt = select(
@@ -364,8 +364,10 @@ def run_promotion(
             out[(int(y), int(m))] = Decimal(amt or 0)
         return out
 
+    from app.services.promotion_statement import period_values
     by_month_recharge = {}
-    by_month_spend = _pf_by_month("支出")
+    days, _ = period_values(db, period_start, period_end)
+    by_month_spend = {d: v for d, v in days.items() if d}
     by_month_pf = by_month_recharge
     pf_label = "推广充值"
     by_month_af = {}
@@ -2232,6 +2234,7 @@ def run_ledger_check(
     diffs: list[ReconciliationDiff] = []
     checked = 0
     verified_books = set()
+    posted_windows = None
     for r in sorted(rows, key=lambda x: (x.account_name, x.period_year, x.period_month)):
         m_start = date(r.period_year, r.period_month, 1)
         m_next = (m_start + timedelta(days=32)).replace(day=1)
@@ -2252,6 +2255,24 @@ def run_ledger_check(
             _p_asof = getattr(_prev, "as_of_date", None) if _prev is not None else None
             _c_asof = getattr(r, "as_of_date", None)
             _closing = Decimal(r.closing_balance or 0)
+            from app.services.promotion_statement import live_windows, posted_scope
+            if posted_scope(vars(r)):
+                if posted_windows is None:
+                    posted_windows = live_windows(db, rows)
+                window = posted_windows.get(str(_c_asof))
+                if not window or window["start"]["ts"][:10] != str(_p_asof):
+                    diffs.append(ReconciliationDiff(key=key, expected=None, actual=None, diff=None,
+                        severity="not_available", message=f"{key}: 仅有子账户读数或记账证据不齐，保留待核"))
+                    continue
+                first, last = window["start"], window["end"]
+                actual = Decimal(last["balance"]) / 100
+                expected = Decimal(first["balance"] + sum(e["delta"] for e in window["lines"])) / 100
+                diffs.append(ReconciliationDiff(key=key, expected=expected, actual=actual,
+                    diff=actual-expected, severity="ok" if actual==expected else "error",
+                    message=(f"{key}: 万相台记账流水 {len(window['lines'])} 笔，"
+                             f"截至 {last['ts']} 原件 #{last['archive']} 余额 {actual:.2f} 元，"
+                             "不采用千牛子账户读数，不作为实时可提现金额")))
+                continue
             if _prev is None or _p_asof is None or _c_asof is None or _p_asof >= _c_asof:
                 diffs.append(ReconciliationDiff(
                     key=key, expected=None, actual=_closing, diff=None,

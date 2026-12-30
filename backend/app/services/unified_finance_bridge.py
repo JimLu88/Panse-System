@@ -206,7 +206,35 @@ def compare_balances(snapshot,ds):
                 opening_cents=a["balance_cents"],closing_cents=b["balance_cents"],change_cents=change,
                 net_cents=net,gap_cents=gap,treatment="边界时刻不清" if missing else "缺期间流水" if net is None
                 else "取数时点相符，仍需原件" if not gap else "差额待查，不计损益"))
+    from app.services.promotion_statement import CHECK_ACCOUNT, windows
+    tables = snapshot.get("tables", {})
+    periods = windows(snapshot.get("promotion_statement_evidence", {}),
+                      tables.get("account_balances", []), tables.get("promotion_flows", []))
+    for day, posted in periods.items():
+        if day > str(snapshot.get("as_of", ""))[:10]:
+            continue
+        start, end = posted["start"], posted["end"]
+        net = sum(e["delta"] for e in posted["lines"])
+        change = end["balance"] - start["balance"]
+        rows.append(dict(id=f"wxt-book:{start['id']}~{end['id']}",account=CHECK_ACCOUNT,
+            month=day[:7], start=start["ts"].replace(" ","T"), end=end["ts"].replace(" ","T"),
+            opening_cents=start["balance"], closing_cents=end["balance"], change_cents=change,
+            net_cents=net, gap_cents=change-net, treatment="万相台账单已记账余额，不代表实时可用",
+            statement_lines=[{k:e[k] for k in ("id","ts","op","delta","archive")} for e in posted["lines"]]))
     return rows
+
+
+def _wallet_rows(ds):
+    from app.services.promotion_statement import CHECK_ACCOUNT
+    seen = set()
+    for interval in ds.get("balance_checks", []):
+        if interval.get("account") != CHECK_ACCOUNT:
+            continue
+        for line in interval["statement_lines"]:
+            if line["id"] in seen:
+                raise ValueError("overlapping_promotion_balance_window")
+            seen.add(line["id"])
+            yield "wxt-book:"+str(line["id"]), line
 
 
 def inputs(calc,result,snapshot=None):
@@ -231,6 +259,17 @@ def inputs(calc,result,snapshot=None):
                     "原件状态":e.get("statement_status",""),"资金状态":e.get("fund",""),"收支方向":e.get("direction",""),
                     "原件依据":source,"前笔余额分":proof.get("opening_cents",0),"本笔余额分":proof.get("closing_cents",0),
                     "原流水分":proof.get("original_amount_cents",e.get("raw_cents",e["amount_cents"])),"流水时码":_number(times[e["id"]] or e["date"]+"T12:00:00")})
+        ledger.append(row)
+    from app.services.promotion_statement import CHECK_ACCOUNT
+    for ident, line in _wallet_rows(ds):
+        # Cross-account cash totals join by YYYY-MM. These are restricted-wallet
+        # controls only, never a second cash receipt, payment, or revenue line.
+        row=calc.base_row(dict(id=ident,month="专户核对"))
+        row.update({"内容/订单":f"万相台{line['op']} 原件#{line['archive']}","日期":line["ts"][:10],
+                    "账户":CHECK_ACCOUNT,"流水编号":ident,"收支类型":"仅核推广专户",
+                    "原件状态":"已记账","资金状态":"","收支方向":"收入" if line["delta"]>0 else "支出",
+                    "原件依据":"万相台记账","前笔余额分":0,"本笔余额分":0,"原流水分":line["delta"],
+                    "流水时码":_number(line["ts"].replace(" ","T"))})
         ledger.append(row)
     summary=[]
     for r in ds.get("cash_bridge",[]):
@@ -307,12 +346,16 @@ def expected(calc,result):
                for dataset,kind,col in (("inventory_positions","余额","value_cents"),("inventory_order_costs","领用","cost_cents"))
                for r in ds.get(dataset,[])}
     actual={e["id"]:e["amount_cents"] for e in ds.get("cash_ledger",[])}
-    return {BALANCE:{f"{calc.batch}:{r['id']}":{label:r[col] for label,col in BAL_FIELDS.items()}
+    expected_rows = {BALANCE:{f"{calc.batch}:{r['id']}":{label:r[col] for label,col in BAL_FIELDS.items()}
                      for r in ds.get("balance_checks",[])},
             "calculation_18":inventory,LEDGER:{f"{calc.batch}:{e['id']}":{"收支金额":actual.get(e["id"],e["amount_cents"]),"有符号分":e["amount_cents"],"实动分":actual.get(e["id"],e["amount_cents"])}
                     for e in ds.get("cash_events",[])},
             BRIDGE:{f"{calc.batch}:{r['id']}":{**{label:r[col] for label,col in COLUMNS.items()},
                                                "流水笔数":r["record_count"]} for r in ds.get("cash_bridge",[])}}
+    for ident,line in _wallet_rows(ds):
+        expected_rows[LEDGER][f"{calc.batch}:{ident}"] = {
+            label:line["delta"] for label in ("收支金额","有符号分","实动分")}
+    return expected_rows
 
 
 # Formula column -> archive field. Only explicitly paired, observed values may reach the UI.

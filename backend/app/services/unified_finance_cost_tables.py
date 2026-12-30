@@ -136,6 +136,11 @@ def build_rows(calc, result):
                 row['覆盖依据'] = '原订单未计销售，真实服务费仍单独核算；' + item['treatment']
             if item['source_basis'].get('expense_month_provisional'):
                 row['覆盖依据'] = '原订单缺失，按已扣款保留费用，暂列付款月；核准后调整原月份，不重复扣费'
+        credit = item.get('source_basis', {}).get('card_refund')
+        if credit:
+            row['费用项目'] = '流量金卡'
+            row['覆盖依据'] = (f"付款 #{credit['payment_id']} 减 {credit['returned_on']} "
+                              f"同单退回 #{credit['refund_id']}，冲回原支出，不再冲充值")
         rows['coverage_'+item['group']].append(row)
     return rows
 

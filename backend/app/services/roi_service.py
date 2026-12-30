@@ -37,15 +37,9 @@ def compute(
     period_start: Optional[date] = None,
     period_end: Optional[date] = None,
 ) -> RoiReport:
-    spend_q = select(func.coalesce(func.sum(PromotionFlow.amount), 0)).where(
-        PromotionFlow.flow_type == "支出"
-    )
-    recharge_q = select(func.coalesce(func.sum(PromotionFlow.amount), 0)).where(
-        PromotionFlow.flow_type == "充值"
-    )
-    refund_balance_q = select(func.coalesce(func.sum(PromotionFlow.amount), 0)).where(
-        PromotionFlow.flow_type == "退余额"   # 推广关闭退回的冻结余额, 冲减净充值 (用户 2026-06-24 方案A)
-    )
+    from app.services.promotion_statement import period_values
+    daily, recharge = period_values(db, period_start, period_end)
+    spend = sum(daily.values(), Decimal(0))
     from app.services.sales_analytics import settled_sale_clause
     order_revenue_q = select(
         # 营收 = 实付 − 退款 (与 monthly_breakdown / 会计口径统一; 原先只 Σ实付 未减退款 → ROI 营收虚高, 2026-06-25 修)
@@ -55,19 +49,10 @@ def compute(
     ).where(settled_sale_clause(), Order.is_refill == False)  # noqa: E712 真实成交·剔除补单 (2026-06-17)
 
     if period_start:
-        spend_q = spend_q.where(PromotionFlow.transaction_date >= period_start)
-        recharge_q = recharge_q.where(PromotionFlow.transaction_date >= period_start)
-        refund_balance_q = refund_balance_q.where(PromotionFlow.transaction_date >= period_start)
         order_revenue_q = order_revenue_q.where(Order.order_date >= period_start)
     if period_end:
-        spend_q = spend_q.where(PromotionFlow.transaction_date <= period_end)
-        recharge_q = recharge_q.where(PromotionFlow.transaction_date <= period_end)
-        refund_balance_q = refund_balance_q.where(PromotionFlow.transaction_date <= period_end)
         order_revenue_q = order_revenue_q.where(Order.order_date <= period_end)
 
-    spend = Decimal(db.execute(spend_q).scalar() or 0)
-    recharge = Decimal(db.execute(recharge_q).scalar() or 0)
-    recharge = recharge - Decimal(db.execute(refund_balance_q).scalar() or 0)  # 净充值 = 充值 − 退余额 (方案A)
     rev, cnt = db.execute(order_revenue_q).one()
     rev = Decimal(rev or 0)
     cnt = int(cnt or 0)
@@ -93,12 +78,8 @@ def monthly_breakdown(db: Session, *, year: Optional[int] = None) -> dict:
     口径与销售排行榜一致：正式销售 = 非补单、非取消、有下单日；销售额 = 买家实付。
     返回 {months[降序], total_spend, total_revenue, total_order_count, overall_spend_ratio}。
     """
-    spend_rows = db.execute(
-        select(PromotionFlow.transaction_date, PromotionFlow.amount).where(
-            PromotionFlow.flow_type == "支出",
-            PromotionFlow.transaction_date.isnot(None),
-        )
-    ).all()
+    from app.services.promotion_statement import period_values
+    spend_rows = period_values(db)[0].items()
     from app.services.sales_analytics import settled_sale_clause
     order_rows = db.execute(
         select(Order.order_date, Order.paid_amount, Order.refund_amount).where(
@@ -110,7 +91,7 @@ def monthly_breakdown(db: Session, *, year: Optional[int] = None) -> dict:
 
     spend_by: dict[str, Decimal] = {}
     for d, amt in spend_rows:
-        if year and d.year != year:
+        if not d or (year and d.year != year):
             continue
         k = f"{d.year:04d}-{d.month:02d}"
         spend_by[k] = spend_by.get(k, Decimal("0")) + Decimal(amt or 0)

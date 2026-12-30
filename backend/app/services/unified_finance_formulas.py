@@ -347,6 +347,21 @@ class FormulaCalculation:
                 row.update({'原预估分':review.get('original_estimate_cents') or 0,
                             '保守分':review.get('original_conservative_cents') or 0})
             spans.append(row)
+            credit = item.get('card_refund')
+            if credit:
+                # Two statement operands. Feishu sums these signed lines by coverage.
+                gross, refund = credit['gross_cents'], credit['returned_cents']
+                if (len(item['actual_ids']) != 1 or not 0 < refund <= gross
+                        or item['actual_amounts_cents'] != [gross - refund]
+                        or item['component_id'] != f"promotion:{credit['payment_id']}"):
+                    raise ValueError('promotion_refund_scope_invalid')
+                for ref, signed, title in ((credit['payment_id'], gross, '金卡原付款'),
+                                            (credit['refund_id'], -refund, '金卡退回余额')):
+                    a = self.base_row({**item, 'id':f'promotion:{ref}:actual'})
+                    a.update({'覆盖编号':self.batch+':'+item['id'], '实际分':signed,
+                              '内容/订单':f'{title} #{ref}'})
+                    actuals.append(a)
+                continue
             for ident,amount in zip(item['actual_ids'],item['actual_amounts_cents']):
                 a=self.base_row({**item,'id':ident});a['覆盖编号']=self.batch+':'+item['id'];a['实际分']=amount;actuals.append(a)
         if '核算实际分' in self.fields.get('foundation_13',{}):

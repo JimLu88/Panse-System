@@ -1008,9 +1008,23 @@ def _ocr_balance_to_db(db: Session, path: Path, raw: bytes) -> tuple[str, str, d
         except Exception:  # noqa: BLE001
             db.rollback()
 
+    posted = None
+    today = date.today()
+    if erp_name == "淘宝推广账户":
+        from app.services.promotion_statement import live_windows, posted_scope
+        points = db.scalars(select(AccountBalance).where(AccountBalance.account_name == erp_name)).all()
+        current = next((p for p in points if (p.period_year,p.period_month)==(today.year,today.month)),None)
+        if current and not posted_scope(vars(current)) and not (current.remark or "").startswith("OCR自动读数"):
+            return ("account_balance","pending_read",{"account":erp_name,"note":"保留当月人工余额，未覆盖"})
+        anchor = AccountBalance(account_name=erp_name, as_of_date=today,
+            remark="OCR自动读数 待核推广业务账户 万相台")
+        proof = live_windows(db,[p for p in points if p is not current]+[anchor]).get(str(today))
+        if proof:
+            posted = proof["end"]
     try:
         from app.services import vision_ocr_service
-        r = vision_ocr_service.parse_balance_screenshot(db, raw, account_hint=erp_name)
+        r = ({"available": Decimal(posted["balance"])/100, "confidence":"high"} if posted else
+             vision_ocr_service.parse_balance_screenshot(db, raw, account_hint=erp_name))
     except Exception as e:  # noqa: BLE001 — OCR 不可用/失败: 归档待人工, 不阻断
         _flag(f"OCR 调用失败: {type(e).__name__}")
         return ("account_balance", "pending_read", {"account": erp_name, "note": "OCR失败, 待人工"})
@@ -1026,7 +1040,6 @@ def _ocr_balance_to_db(db: Session, path: Path, raw: bytes) -> tuple[str, str, d
         return ("account_balance", "pending_read",
                 {"account": erp_name, "ocr": r, "note": "读不准, 已报异常待人工"})
 
-    today = date.today()
     prev = db.execute(
         select(AccountBalance).where(AccountBalance.account_name == erp_name)
         .order_by(AccountBalance.period_year.desc(), AccountBalance.period_month.desc())
@@ -1043,10 +1056,11 @@ def _ocr_balance_to_db(db: Session, path: Path, raw: bytes) -> tuple[str, str, d
         db.add(row)
     row.closing_balance = val
     row.as_of_date = today
-    row.remark = f"OCR自动读数(可用余额 {val}, {r.get('label_found') or ''}) {today}"
+    row.remark = (f"万相台账单记账余额 {posted['ts']} 原件#{posted['archive']} 非实时可提现余额" if posted
+                  else f"OCR自动读数(可用余额 {val}, {r.get('label_found') or ''}) {today}")
     db.commit()
     return ("account_balance", "imported",
-            {"account": erp_name, "balance": str(val), "note": "OCR自动读数已写库"})
+            {"account": erp_name, "balance": str(val), "note": row.remark if posted else "OCR自动读数已写库"})
 
 
 def _order_source_time(db: Session, path: Path, raw: bytes):

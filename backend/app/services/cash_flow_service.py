@@ -519,6 +519,7 @@ def compute_summary(db: Session) -> dict:
     bal_alipay = bal_aggregate = bal_promotion = bal_other = Decimal("0")
     bal_main = bal_bank = Decimal("0")
     balances = _latest_balances(db)
+    promo_source = "账户余额汇总"
     latest_period: Optional[tuple[int, int]] = None
     bal_as_of: Optional[date] = None   # 余额统计日期 (新鲜度按此算, 不用入库时间)
     for b in balances:
@@ -533,6 +534,17 @@ def compute_summary(db: Session) -> dict:
         elif cat == "aggregate":
             bal_aggregate += amt
         elif cat == "promotion":
+            from app.services.promotion_statement import live_windows, posted_scope
+            if posted_scope(vars(b)):
+                all_points = db.scalars(select(AccountBalance).where(AccountBalance.account_name==b.account_name)).all()
+                match = live_windows(db, all_points).get(str(b.as_of_date))
+                if match:
+                    end = match["end"]
+                    amt = Decimal(end["balance"]) / 100
+                    promo_source = f"万相台记账余额 {end['ts']} 原件 #{end['archive']}，非可提现现金"
+                else:
+                    promo_source = "万相台记账凭证不齐，子账户截图不计总额，待核"
+                    continue
             bal_promotion += amt
         else:
             bal_other += amt
@@ -594,7 +606,7 @@ def compute_summary(db: Session) -> dict:
         {"key": "alipay_main_balance", "label": "支付宝主力号余额", "amount": bal_main, "manual": False, "source": balance_source("alipay_main")},
         {"key": "bank_balance", "label": "银行卡余额", "amount": bal_bank, "manual": False, "source": balance_source("bank")},
         {"key": "aggregate_balance", "label": "淘宝聚合结算余额", "amount": bal_aggregate, "manual": False, "source": "账户余额汇总"},
-        {"key": "promotion_balance", "label": "推广账户余额", "amount": bal_promotion, "manual": False, "source": "账户余额汇总"},
+        {"key": "promotion_balance", "label": "推广账户余额", "amount": bal_promotion, "manual": False, "source": promo_source},
         {"key": "other_balance", "label": "其余账户余额", "amount": bal_other, "manual": False, "source": balance_source("other")},
         {"key": "awaiting_receipt", "label": "订单待确认收货金额", "amount": awaiting_receipt, "manual": False, "source": "订单(已发货)"},
         {"key": "not_shipped", "label": "订单未发货金额", "amount": not_shipped, "manual": False, "source": "订单(已付款)"},

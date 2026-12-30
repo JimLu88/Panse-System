@@ -1009,11 +1009,8 @@ def accounting_summary(db: Session, start: date, end: date) -> dict:
             as_count += 1
         if o.actual_cost is None:
             goods_est = True   # 用推演商品成本(工厂未对账)
-    promo = _d(db.execute(
-        select(func.coalesce(func.sum(PromotionFlow.amount), 0)).where(
-            PromotionFlow.flow_type == "支出",
-            PromotionFlow.transaction_date >= start, PromotionFlow.transaction_date <= end)
-    ).scalar() or 0)
+    from app.services.promotion_statement import period_cost
+    promo = period_cost(db, start, end)
     outsourcing, os_est = outsourcing_for_range(db, start, end, coef)
     fixed = fixed_costs_monthly(db) * sum(1 for _ in _iter_months(start, end))
     from app.services.consumer_experience_fee import operating_expenses

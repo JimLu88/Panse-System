@@ -34,14 +34,14 @@ def test_promo_balance_accepts_wanxiangtai(monkeypatch, db_session):
     assert data["available"] == 5234.79
 
 
-def test_promo_balance_accepts_new_promotion_business_account_layout(
+def test_promo_balance_rejects_subaccount_even_when_explicit_zero(
     monkeypatch, db_session,
 ):
     monkeypatch.setattr(v, "_ocr_image_resp", lambda *a, **k: _Resp(
         '{"available": 0.00, "label_found": "推广业务账户 万相台(元)", '
         '"confidence": "high", "note": "新版资金页"}'))
     data = v.parse_balance_screenshot(db_session, b"x", account_hint="淘宝推广账户")
-    assert data["confidence"] == "high"
+    assert data["confidence"] == "low"
     assert data["available"] == 0.0
 
 

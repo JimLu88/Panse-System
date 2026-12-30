@@ -267,6 +267,8 @@ class _Calculation:
                            "ROUNDDOWN(estimate_total_cents/estimate_quantity,0)*quantity+MAX(0,MIN(start+quantity,MOD(estimate_total_cents,estimate_quantity))-MIN(start,MOD(estimate_total_cents,estimate_quantity)))"),
                        "actual_formula": "SUM(actual_amounts_cents)",
                        "cost_formula": "IF(final,actual_cents,MAX(estimate_cents,actual_cents))"}
+                if source_basis.get("card_refund"):
+                    row["card_refund"] = copy.deepcopy(source_basis["card_refund"])
                 if source_basis.get("review"):
                     row["cost_review"] = copy.deepcopy(source_basis["review"])
                 if item.get("budget_formula"):
