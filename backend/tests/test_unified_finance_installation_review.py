@@ -118,3 +118,18 @@ def test_old_private_snapshot_is_not_mistaken_for_bad_phone_evidence():
     del row['customer_phone']
     review = installation_match_reviews({'orders': [order()], 'wanshifu_orders': [row]})['218']
     assert review['state'] == 'legacy_snapshot_unreviewed'
+
+
+@pytest.mark.parametrize('service', ['家具|维修', '家具|更换配件', '家具|保养', '家具|测量', '维修后安装'])
+def test_repair_cannot_prove_or_inflate_an_installation(service):
+    from app.services.unified_finance_settlement_evidence import verified_service_actual
+    row = bill(service_type=service)
+    row.update(match_method='manual', net_amount='68')
+    tables = {'wanshifu_orders': [row]}
+    assert not service_bills(tables, '2026-07-31')
+    tables['wanshifu_orders'].append(dict(row, id=219, service_type='家具|安装', net_amount='100'))
+    charges = service_bills(tables, '2026-07-31')
+    assert verified_service_actual(charges, 'O1', 'install', 10000)['source_ids'] == ['wanshifu_orders:219']
+    assert not verified_service_actual(charges, 'O1', 'install', 16800)
+    row.update(match_method='name_unique')
+    assert charges == service_bills(tables, '2026-07-31')

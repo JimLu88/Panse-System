@@ -367,13 +367,20 @@ def service_review(tables, cutoff, guards):
                            reasons=reasons, candidate=candidate, amount=cents(r.get(money)))
 
 
+def _installation_service(row):
+    # Old installation snapshots did not always carry the service type.
+    # Explicit maintenance/repair is independently checked against after-sales.
+    service = str(row.get('service_type') or '').strip()
+    return not service or ('安装' in service and not any(s in service for s in ('维修', '返修', '保养', '更换配件')))
+
+
 def service_bills(tables, cutoff, *, installation_reviews=None):
     """Only original detail with an exact order identity; totals never qualify."""
     result = defaultdict(list)
     if installation_reviews is None:
         installation_reviews = installation_match_reviews(tables)
     uncertain_orders = {str(r.get('matched_order_no')) for r in tables.get('wanshifu_orders', [])
-        if installation_reviews[str(r['id'])]['state'] == 'pending_review'}
+        if _installation_service(r) and installation_reviews[str(r['id'])]['state'] == 'pending_review'}
     for table, field, amount, category, day in (
         ('packing_bills', 'matched_order_no', 'packing_fee', 'packing', 'row_date'),
         ('logistics_bills', 'order_no', 'freight_amount', 'logistics', 'bill_date'),
@@ -389,7 +396,7 @@ def service_bills(tables, cutoff, *, installation_reviews=None):
                 continue
             if table == 'logistics_bills' and row.get('row_type') not in (None, '', 'detail', 'line'):
                 continue
-            if table == 'wanshifu_orders' and row.get('status') not in ('交易成功', '已完成'):
+            if table == 'wanshifu_orders' and (not _installation_service(row) or row.get('status') not in ('交易成功', '已完成')):
                 continue
             if table == 'wanshifu_orders' and not installation_reviews[str(row['id'])]['allow_cost_write']:
                 continue
