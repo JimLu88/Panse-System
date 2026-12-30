@@ -330,10 +330,13 @@ def open_count(
     默认排除 info 级 — 导入时每个定制编码 SKU 都会打一条 info 标记, 不是真问题,
     全算进红色角标会动辄上千条吓人。角标只统计真正要处理的 warning/critical。
     """
-    q = db.query(func.count(DataException.id)).filter(DataException.status == "open")
+    from app.services.finance_review_service import FLOW_TYPE
+    q = db.query(DataException.exception_type, func.count(DataException.id)).filter(
+        DataException.status == "open")
     if exclude_info:
         q = q.filter(DataException.severity != "info")
-    return {"count": q.scalar() or 0}
+    counts = dict(q.group_by(DataException.exception_type).all())
+    return {"count": sum(counts.values()), "flow_reviews": counts.get(FLOW_TYPE, 0)}
 
 
 @router.post("/autofill/generate", response_model=dict)

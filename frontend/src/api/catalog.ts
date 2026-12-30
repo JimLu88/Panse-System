@@ -1302,7 +1302,7 @@ export const factoryDeadOrderRematch = (orderNo: string, newOrderNo: string) =>
 export const getExceptionCounts = () =>
   api.get<Record<string, number>>('/api/exceptions/counts-by-type').then(r => r.data);
 export const getOpenExceptionCount = () =>
-  api.get<{ count: number }>('/api/exceptions/open-count').then(r => r.data);
+  api.get<{ count: number; flow_reviews?: number }>('/api/exceptions/open-count').then(r => r.data);
 export interface ExceptionSummary {
   total: number;
   by_type: Record<string, number>;

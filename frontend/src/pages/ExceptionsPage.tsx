@@ -86,8 +86,8 @@ const CATEGORY_META: Record<CategoryKey, { label: string; color: string; desc: s
 // 每种异常: 归到哪一类 + 友好名称 + 一句话大白话(发生了什么 / 该去哪修)
 type TypeMeta = { category: CategoryKey; label: string; hint: string };
 const TYPE_META: Record<string, TypeMeta> = {
-  finance_flow_review: { category: 'finance', label: '主力号用途及订单成本待核',
-    hint: '逐笔核购买凭证、订单、月份和原已计成本；飞书表补资料后核对，不能把待核当成零，也不能重复加费用。' },
+  finance_flow_review: { category: 'finance', label: '财务复核 · 流水用途和订单成本',
+    hint: '财务核付款凭证和已计成本。同事只填飞书现有清单，已答的不用再填。回复须经核实后才能销账。' },
   coupon_batch_review: { category: 'finance', label: '消费券批次扣费返还待核',
     hint: '按支付日核对官方规则、确收期限、扣费、退券及返还；核清实际后才冲抵预估。' },
   finance_order_fee_review: { category: 'finance', label: '消费券流水缺原订单归属',
@@ -379,6 +379,7 @@ function RematchModal({
 export default function ExceptionsPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const [scope, setScope] = useState('all');
   const [rematchOpen, setRematchOpen] = useState<DataException | null>(null);
   const [status, setStatus] = useState<'open' | 'resolved' | 'ignored'>('open');
   const [diagnoseOpen, setDiagnoseOpen] = useState<{ exc: DataException; result?: AiDiagnoseResult } | null>(null);
@@ -487,6 +488,8 @@ export default function ExceptionsPage() {
   const groups = useMemo(() => {
     const m = new Map<string, DataException[]>();
     (data ?? []).forEach((e) => {
+      const flow = e.exception_type === 'finance_flow_review';
+      if (status === 'open' && scope !== 'all' && (scope === 'flow') !== flow) return;
       const arr = m.get(e.exception_type) ?? [];
       arr.push(e);
       m.set(e.exception_type, arr);
@@ -498,7 +501,7 @@ export default function ExceptionsPage() {
         worst: items.reduce((s, e) => Math.max(s, SEVERITY_RANK[e.severity] ?? 0), 0),
       }))
       .sort((a, b) => b.worst - a.worst || b.items.length - a.items.length);
-  }, [data]);
+  }, [data, status, scope]);
 
   // 再按 6 大类归拢: 每个分类下挂它的异常类型组
   const categories = useMemo(() => {
@@ -570,7 +573,17 @@ export default function ExceptionsPage() {
         </Space>
       ),
     },
-    { title: '描述', dataIndex: 'description', ellipsis: false },
+    { title: '描述', dataIndex: 'description', ellipsis: false,
+      render: (text: string, row: DataException) => {
+        if (row.exception_type !== 'finance_flow_review') return text;
+        const ctx = row.context as { review_route?: { state: string; checked_at?: string; item?: string } } | null;
+        const route = ctx?.review_route;
+        const label = route?.state === 'answered' ? '飞书已有答复，待财务复核'
+          : route?.state === 'listed' ? '已列飞书，以原表为准'
+          : route?.state === 'changed' ? '流水有变，重新核对' : '财务复核';
+        return <><Tag color="blue" title={route?.checked_at ? '核对时间 ' + route.checked_at : undefined}>{label}</Tag>{text}</>;
+      },
+    },
     {
       title: '操作',
       width: 230,
@@ -752,7 +765,7 @@ export default function ExceptionsPage() {
           </Button>
           <Segmented
             value={status}
-            onChange={(v) => setStatus(v as typeof status)}
+            onChange={(v) => { setScope('all'); setStatus(v as typeof status); }}
             options={[
               { label: '未处理', value: 'open' },
               { label: '已处理', value: 'resolved' },
@@ -770,6 +783,8 @@ export default function ExceptionsPage() {
         const info = sev.info ?? severityCount.info;
         const loaded = data?.length ?? 0;
         const truncated = total > loaded;
+        const flows = summary?.by_type?.finance_flow_review ??
+          data?.filter(e => e.exception_type === 'finance_flow_review').length ?? 0;
         return (
           <Alert
             type={truncated ? 'warning' : 'info'}
@@ -777,17 +792,19 @@ export default function ExceptionsPage() {
             message={
               <span>
                 共 <b>{total}</b> 条未处理异常：
-                error <b>{err}</b> · warning <b>{warn}</b> · info <b>{info}</b>
+                错误 <b>{err}</b> · 警告 <b>{warn}</b> · 提示 <b>{info}</b>
                 {truncated && <>（本页已加载前 <b>{loaded}</b> 条明细）</>}
               </span>
             }
             description={
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                顶栏红色角标只统计 <b>error + warning</b>（共 {err + warn} 条），
-                不含 info 级提示，所以角标数会与本页总数不同。
-                其中「订单缺成本 / 订单缺支付宝流水」会对每一笔历史订单各记一条，是大批量异常的主要来源；
-                异常已实时生成与自动销账（导入后自动跑），按分组逐条处理即可。
-              </Typography.Text>
+              <Space direction="vertical">
+                <span>顶栏共 {err + warn} 条，未计提示。流水由财务逐笔复核，同事只填飞书清单中的空白项。</span>
+                <Segmented value={scope} onChange={v => setScope(String(v))} options={[
+                  { label: '全部', value: 'all' },
+                  { label: `流水复核 ${flows}`, value: 'flow' },
+                  { label: `其余含提示 ${total - flows}`, value: 'rest' },
+                ]} />
+              </Space>
             }
             style={{ marginBottom: 4 }}
           />

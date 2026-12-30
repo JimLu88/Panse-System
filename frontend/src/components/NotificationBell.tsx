@@ -215,16 +215,17 @@ export default function NotificationBell() {
     refetchInterval: 60_000,
   });
   const openExceptions = excData?.count ?? 0;
+  const flowReviews = excData?.flow_reviews ?? 0;
   const excColor = openExceptions > 10 ? '#cf1322' : openExceptions > 3 ? '#fa8c16' : '#52c41a';
 
   return (
     <>
       {openExceptions > 0 && (
         <Link to="/exceptions" style={{ marginRight: 8 }}>
-          <Badge count={openExceptions} size="small" style={{ backgroundColor: excColor }} title={`${openExceptions} 条未处理异常`}>
+          <Badge count={openExceptions} overflowCount={99999} size="small" style={{ backgroundColor: excColor }} title={`共 ${openExceptions} 条，含 ${flowReviews} 条流水复核。飞书填报另计。`}>
             <Tag color={openExceptions > 10 ? 'red' : openExceptions > 3 ? 'orange' : 'green'}
                  style={{ cursor: 'pointer', margin: 0 }}>
-              异常 {openExceptions}
+              {flowReviews ? `其他异常 ${openExceptions - flowReviews} · 流水复核 ${flowReviews}` : `异常 ${openExceptions}`}
             </Tag>
           </Badge>
         </Link>
