@@ -442,6 +442,44 @@ def _release_generic_reserve(norm: dict[str, Any], cash_event_id: str, amount_ce
     norm["gaps"] = kept_gaps
 
 
+def _weight_lines(order, details, prices):
+    """One basis per order. A header is not another item in a split sale."""
+    chosen = retained_sku(order, details)
+    if chosen.get("uncertain_sku"):
+        return [], "已退规格与留存规格未核清"
+    if chosen.get("retained_suborder"):
+        return [chosen], None
+    children = [d for d in details if d.get("sub_order_no") and
+                str(d["sub_order_no"]) != str(order.get("order_no"))]
+    if (len({str(d["sub_order_no"]) for d in children}) != len(children)
+            or (len(details) > 1 and any(d.get("sku_code") and not d.get("sub_order_no") for d in details))):
+        return [], "子单编号重复或不全"
+    if len(children) > 1:
+        if any(d.get("line_status") not in {"paid", "signed", "shipped", "completed", "finished"}
+               or d.get("refund_status") == "退款成功" or money_cents(d.get("refund_amount"))
+               for d in children) or money_cents(order.get("refund_amount")):
+            return [], "组合单有退款或未确认的商品"
+        amounts = [money_cents(d.get("amount")) for d in children]
+        if (any(x is None or x < 0 for x in amounts)
+                or sum(amounts) != money_cents(order.get("paid_amount"))):
+            return [], "子单金额与整单实付不符"
+        lines = children
+    elif str(order.get("sku_code") or "").strip() in prices:
+        lines = [order]
+    else:
+        lines = children or [d for d in details if d.get("sku_code")]
+        if not lines:
+            return [], None
+        if len(lines) != 1 or lines[0].get("line_status") in {"cancelled","closed"} or lines[0].get("refund_status") == "退款成功":
+            return [], "没有唯一有效的配件规格"
+        if (positive_quantity(lines[0].get("qty")) or 0) > 1:
+            return [], "主规格缺价，子单件数无法证明实际用量"
+    if any(str(d.get("sku_code") or "").strip() not in prices or
+           not positive_quantity(d.get("qty")) for d in lines):
+        return [], "规格成本或数量不完整"
+    return lines, None
+
+
 def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     """Apply proportional order-month allocation for monthly accessory bills."""
     norm = snapshot.get("normalized")
@@ -499,6 +537,19 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
             if sub:
                 covered_fields_by_order[oid].add(sub)
 
+    seen_gaps = set()
+
+    def hold(oid, reason):
+        if oid not in seen_gaps:
+            seen_gaps.add(oid)
+            norm.setdefault("gaps", []).append({
+                "id": "monthly_weight:" + oid, "code": "monthly_weight_unproven",
+                "message": f"{oid} {reason}，保留整单配件费用，不按不明件数拆分",
+                "month": norm_orders_by_id[oid].get("month"), "blocking": True,
+                "action": "核实订单实际用量、子单规格及已经包含的配件费用",
+            })
+        return 0, []
+
     def unsettled_subcomponent_estimate(oid: str, fields: tuple[str, ...]) -> tuple[int, list[str]]:
         rr = rule_by_order.get(oid)
         if rr is not None:
@@ -525,35 +576,29 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
         if not active_fields:
             return 0, []
 
-        raw_o = retained_sku(raw_orders_by_no.get(oid) or {}, details_by_order.get(oid, []))
-        if raw_o.get("uncertain_sku"):
+        raw = raw_orders_by_no.get(oid) or {}
+        details = details_by_order.get(oid, [])
+        if not any((money_cents(psc_by_sku.get(str(d.get("sku_code") or "").strip(), {}).get(f)) or 0) > 0
+                   for d in [raw, *details] for f in active_fields):
             return 0, []
-        sku = str(raw_o.get("sku_code") or "").strip()
-        qty = positive_quantity(raw_o.get("qty")) or 1
+        lines, problem = _weight_lines(raw, details, psc_by_sku)
+        if problem:
+            return hold(oid, problem)
         sub_cents = 0
-        used_f: list[str] = []
-        if sku and sku in psc_by_sku:
-            psc = psc_by_sku[sku]
+        used_f = []
+        for line in lines:
+            psc = psc_by_sku[str(line["sku_code"]).strip()]
             for f in active_fields:
-                v = (money_cents(psc.get(f)) or 0) * qty
-                if v > 0:
-                    sub_cents += v
-                    used_f.append(f)
-        else:
-            for ch in details_by_order.get(oid, []):
-                csku = str(ch.get("sku_code") or "").strip()
-                cqty = positive_quantity(ch.get("qty")) or 1
-                if csku and csku in psc_by_sku:
-                    psc = psc_by_sku[csku]
-                    for f in active_fields:
-                        v = (money_cents(psc.get(f)) or 0) * cqty
-                        if v > 0:
-                            sub_cents += v
-                            if f not in used_f:
-                                used_f.append(f)
-        if sub_cents <= 0:
-            return 0, []
-        return min(sub_cents, avail_span), used_f
+                value = money_cents(psc.get(f)) or 0
+                if value < 0:
+                    return hold(oid, "配件单价为负")
+                if value:
+                    sub_cents += value * positive_quantity(line["qty"])
+                    if f not in used_f:
+                        used_f.append(f)
+        if sub_cents > avail_span:
+            return hold(oid, "分项用量超过尚未覆盖的配件预估")
+        return sub_cents, used_f
 
     allocation_rows: list[dict[str, Any]] = []
     accounted_by_cash: dict[str, int] = defaultdict(int)

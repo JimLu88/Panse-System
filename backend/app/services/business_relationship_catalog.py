@@ -885,7 +885,7 @@ EDGES += [
 NODES += [
     node('finance.unified_monthly_bills','月结配件账单按下单月预估比例拆分','finance','supplier_monthly_bill_evidence / purchase_cost_allocations',
         'services/unified_finance_monthly_bills.py','def apply_monthly_supplier_bills',
-        '按原付款或采购日锁定未署年份的账期，混合材料待拆分。已退款主规格须核实留存子单。按完整账期累计取差，再按子项预估最大余数分摊。'),
+        '按原付款或采购日锁定未署年份的账期，混合材料待拆分。组合单按唯一且实付闭合的有效子单取用量，不叠加主规格。已退主规格须核留存子单，缺价多件或超出可用预估时保留待核。按完整账期累计取差，再按子项预估最大余数分摊。'),
 ]
 EDGES += [
     edge('finance.unified_source','finance.unified_monthly_bills','捕获已核准月结账单与历史月结凭据','预处理档案completion_valid且账期付款一致',
