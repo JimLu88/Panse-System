@@ -413,3 +413,94 @@ def readback(observed, ds, prefix):
             values[identity]=remote
         packed[dataset]=values
     return packed
+
+
+def link_statement_refunds(snapshot):
+    """Reconcile unassigned wallet purchases only on a verified export pair.
+
+    Retain both movements. A partial refund clears only the returned amount.
+    Never reclassify an existing expense or customer refund here.
+    """
+    import re
+    from app.services.unified_finance_period_control import digest
+    from app.services.unified_finance_settlement_evidence import _automatic_spend_mirrors
+    from app.services.unified_finance_pricing import money_cents
+    norm = snapshot.get('normalized') or {}
+    tables = snapshot.get('tables') or {}
+    if 'master_controls' not in norm:
+        return
+    signatures = defaultdict(set)
+    archives = defaultdict(set)
+    for doc in (snapshot.get('account_control_evidence') or {}).get('documents', []):
+        if doc.get('basis') != 'transaction_statistics' or doc.get('account') != '主力号':
+            continue
+        if not doc.get('ok') or not doc.get('archive_id') or not doc.get('sha256'):
+            continue
+        if digest({k:v for k,v in doc.items() if k != 'evidence_hash'}) != doc['evidence_hash']:
+            raise ValueError('退款原件校验失败')
+        for row in doc['rows']:
+            tx = row.get('transaction_no')
+            if tx:
+                signatures[tx].add(tuple(row.get(k) for k in ('timestamp','original_amount_cents',
+                    'refund_cents','direction','status','fund_status')))
+                archives[tx].add(doc['archive_id'])
+    if not signatures:
+        return
+    events = {e['id']:e for e in norm.get('cash_events', [])}
+    times = _timestamps(snapshot, {'cash_events': list(events.values())})
+    by_number, by_merchant = defaultdict(list), defaultdict(list)
+    _, referenced = _automatic_spend_mirrors(tables)
+    used = {r.get('cash_event_id') for r in norm.get('period_expense_candidates', [])}
+    used.update(r.get('cash_event_id') for r in norm.get('payments', []))
+    used.update(i for r in norm.get('payments', []) for i in r.get('refund_cash_event_ids', []))
+    used.update((c.get('source_basis') or {}).get('payment_cash_id') for c in norm.get('components', []))
+    used.update(i for r in norm.get('budgets', []) for k in ('fund_cash_event_ids','refund_cash_event_ids')
+                for i in r.get(k, []))
+    for table in ('supplier_bill_payments','packing_payment_allocations','after_sales_payment_links'):
+        used.update('alipay:' + str(r.get('flow_id') or r.get('alipay_flow_id')) for r in tables.get(table, []))
+    sales = {r.get('order_no') for r in tables.get('orders', [])}
+    for row in tables.get('alipay_flows', []):
+        tx = str(row.get('transaction_no') or '')
+        by_number[tx.split('_')[0]].append(row)
+        by_merchant[row.get('related_order_no')].append(row)
+    for number, rows in by_number.items():
+        if len(rows) != 2 or not re.fullmatch(r'[0-9]{20,40}',number):
+            continue
+        a,b = sorted(rows, key=lambda row: row['transaction_no'])
+        ret = b['transaction_no']
+        merchant = a.get('related_order_no')
+        if (a['transaction_no'] != number or not re.fullmatch(number + r'_[0-9]{10,60}',ret)
+                or not merchant or merchant in sales or len(by_merchant[merchant]) != 2
+                or merchant != b.get('related_order_no') or not a.get('counterparty')
+                or a.get('counterparty') != b.get('counterparty')
+                or len(signatures[number]) != 1 or len(signatures[ret]) != 1
+                or any(r.get('account') != '主力号' or r.get('reconciliation_status') != 'open'
+                       or r.get('platform_order_no') or r.get('reconciliation_type')
+                       or r.get('transaction_no') in referenced for r in rows)):
+            continue
+        docs = archives[number] & archives[ret]
+        debit, credit = ('alipay:' + str(r['id']) for r in (a,b))
+        if (not docs or any(i not in events or i in used or not times.get(i) or events[i].get('transfer_id')
+                          or events[i].get('other_store_shares') or events[i].get('manual_salary_reference')
+                          or events[i].get('source_category') or events[i].get('direction_basis')
+                          or events[i].get('kind') != 'unclassified' or events[i].get('account_id') != 'account:主力号'
+                          or events[i].get('transaction_no') != r['transaction_no']
+                          or events[i]['amount_cents'] != money_cents(r.get('amount'))
+                          for i,r in ((debit,a),(credit,b)))):
+            continue
+        paid, refunded = -events[debit]['amount_cents'], events[credit]['amount_cents']
+        ts, gross, refund, way, state, fund = next(iter(signatures[number]))
+        rt, amount, extra, direction, status, posting = next(iter(signatures[ret]))
+        if (not 0 < refunded <= paid or times[credit] < times[debit]
+                or _time(ts,events[debit]['date']) != times[debit] or _time(rt,events[credit]['date']) != times[credit]
+                or (gross,refund,way,fund) != (paid,refunded,'支出','已支出')
+                or state != ('交易关闭' if paid == refunded else '交易成功')
+                or (amount,extra,direction,status,posting) != (refunded,0,'不计收支','退款成功','已收入')):
+            continue
+        proof = dict(archive_ids=sorted(docs), original_id=debit, refund_id=credit)
+        norm.setdefault('payments',[]).append(dict(id='payment:'+debit, cash_event_id=debit,
+            refund_cash_event_ids=[credit], statement_refund=proof))
+        norm.setdefault('period_expense_candidates',[]).append(dict(id='wallet-refund:'+debit,
+            source_id=events[debit]['source_id'], cash_event_id=debit, evidence=proof,
+            month=events[debit]['date'][:7], category='原路退款', amount_cents=refunded,
+            treatment='已退部分对冲原支付，未退部分单独核对',deduplication_confirmed=True))

@@ -1083,6 +1083,8 @@ def calculate(snapshot: dict) -> dict:
     reviewed = apply_cost_controls(calculation_snapshot)
     from app.services.unified_finance_bridge import match_unposted
     unposted = match_unposted(calculation_snapshot)
+    from app.services.unified_finance_bridge import link_statement_refunds
+    link_statement_refunds(calculation_snapshot)
     calculation = _Calculation(calculation_snapshot)
     calculation.unposted = unposted
     result = calculation.run()

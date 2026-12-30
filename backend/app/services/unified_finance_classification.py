@@ -247,7 +247,7 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
     refund_uses = {ref:payment.get('cash_event_id') for key,payment in payments.items()
         if key in verified_payments for ref in payment.get('refund_cash_event_ids', [])}
     legacy_refunds = {ref for key,payment in payments.items() if key in verified_payments
-        and payment.get('full_refund',{}).get('legacy_purchase_refund')
+        and (payment.get('full_refund',{}).get('legacy_purchase_refund') or payment.get('statement_refund'))
         for ref in payment.get('refund_cash_event_ids', [])}
     allocations, clearings, candidates = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in normalized.get('allocations', []):
@@ -370,6 +370,9 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
         parts = []
         shown = '内部划账' if paired else rule['category']
+        if any(c.get('id','').startswith('wallet-refund:') for c in clearings[identity]):
+            shown = '原路退款' if not pending else '部分退款待核'
+            parts.append('退款已对冲原付款，未退部分继续核对' if pending else '原付款已全部退回')
         if deposit and noncost and not problems:
             parts.append('万相台充值已到账，按实际消耗计费')
         # Mirror the existing clearing row only when it represents this entire

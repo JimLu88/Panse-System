@@ -662,7 +662,7 @@ NODES += [
     node('finance.unified_custom_estimate','缺成本定制整单预估','finance','大中小件定制SKU/原实付/参数表比例','services/unified_finance_custom_estimate.py','def missing_custom_formula','仅补缺少整项及材料估值的通用家具定制；保留原字段，整单含打包物流安装，不乘件数，不因退款清零已制作费用。'),
     node('finance.unified_engine','统一费用与损益计算','finance','订单/月份/应收应付/预算/真实现金','services/unified_finance_engine.py','def calculate','同范围实账替换、付款只核销。子单退款核对主单结算并保留实际退款日；消费券代垫不算客户欠款，平台返款不作销售。'),
     node('finance.unified_formula','飞书主财务公式','finance','组件/订单/月份/期间汇总','services/unified_finance_formulas.py','class FormulaCalculation','分值和可读元金额逐字段回读，金额未知显示待核；跨月逐月加总房租；未知收入与成本分别标识。'),
-    node('finance.unified_cash_bridge','飞书现金和利润核对','finance','收支/划转/暂计收入/差额','services/unified_finance_bridge.py','def reconcile','飞书按相邻原件余额核方向，未付代付及无收支关闭不进待核支出。跨月差额不计利润。'),
+    node('finance.unified_cash_bridge','飞书现金和利润核对','finance','收支/划转/暂计收入/差额','services/unified_finance_bridge.py','def reconcile','飞书按相邻原件余额核方向，未付代付及无收支关闭不进待核支出。原件退款须核同交易和商户订单，未退部分继续待核。跨月差额不计利润。'),
     node('finance.unified_formula_extra','资金与预算公式','finance','现金/净到账/退款/预算/待付','services/unified_finance_formula_extensions.py','','实收、商家扣费与平台代垫分开；消费券清算和月度区间表逐项回读，未知不作为零。'),
     node('finance.unified_model','独立财务数据库','governance','ShadowFinanceBase / batch / rows / notes','models/unified_finance.py','class ShadowFinanceBase','独立metadata，不进入旧账迁移或旧Base。'),
     node('finance.unified_db','唯一持久影子库','governance','storage/unified-finance-shadow/shadow.sqlite','services/unified_finance_database.py','def get_shadow_db','API、备注和定时计算共用同一SQLite；拒绝含其他业务表的文件。'),
