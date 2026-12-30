@@ -72,7 +72,8 @@ class _OrderIndex:
 def _build_order_index(db: Session) -> _OrderIndex:
     idx = _OrderIndex()
     for (ono,) in db.execute(
-        select(Order.order_no).where(Order.order_no.isnot(None))
+        select(Order.order_no).where(Order.order_no.isnot(None),
+            Order.status.notin_(("cancelled", "closed", "pending_payment")))
     ).all():
         s = str(ono).strip()
         if s:
@@ -165,7 +166,15 @@ def _scan(db: Session, *, account: Optional[str] = None) -> tuple[dict[str, tupl
     chosen: dict[str, tuple[AlipayFlow, Hit]] = {}
     by_rule: dict[str, int] = {}
     total = ambiguous = unmatched = 0
+    from app.services.alipay_amount_match_service import is_receipt_candidate
+
     for f in flows:
+        # Keep the explicit order-fee reference path for historical exports.
+        if not is_receipt_candidate(f) and not (
+            f.amount is not None and f.amount < 0 and f.reconciliation_type in (None, "", "platform_fee")
+            and "基础软件服务费" in (f.remark or "")
+        ):
+            continue
         cands = _candidates_from_flow(f)
         if not cands:
             continue

@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-30T02:39:42.821563+00:00",
+  "reviewed_at": "2026-12-30T03:45:12.939402+00:00",
   "sources": {
     "backend/app/api/admin.py": "40d3018ce3c274ba1fa2c7da661346d703778f16f93a1c7a7f3df13319d7b576",
     "backend/app/api/campaigns.py": "3c5500e5815ccb56ad2bcb99cacc99df800b8e7942cc02103b68c73c4fd7633c",
@@ -79,6 +79,8 @@
     "backend/app/services/aftersales_payment_link_service.py": "69ef5a04973955e5f571b4259c757ab37b0b55e3e4f40426ea80991970426bcf",
     "backend/app/services/agent_ingest_service.py": "17990c3a35406d62ce68ccea041ed50ad3f6805ed197f6598526e6a720aa0fa5",
     "backend/app/services/alert_service.py": "67a69489fd8eae6de3f65e8d5cbc352e09695526e5050b7c6bf0ef272b4d684e",
+    "backend/app/services/alipay_amount_match_service.py": "0a2b0e2476ee45b9bcb9093f68a85688ceb49458bc72c26eba9b69d73f88c31a",
+    "backend/app/services/alipay_backfill_service.py": "7ece60182660b881b900be1c89fcac989f107c30a1d22dab3045a37f7e15d1e8",
     "backend/app/services/alipay_collection_audit.py": "40d6fccb578e509c7e2a8086be479ed7a6fe5202895cec8357af52b18bf42329",
     "backend/app/services/alipay_flow_router_service.py": "3c51a4b3b80f839bc630fa9c37620846380b9fbe5948fe0231cadc8ef7b1ec64",
     "backend/app/services/alipay_import.py": "3131add69369401da9ca819a8d0eda20a7821f716285d0b689c1e0a90e7558bb",
@@ -86,7 +88,7 @@
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
     "backend/app/services/bed_cost_curve.py": "94f92358555146f5dcd56258a851e16a9442678293f0221bdc6addfdb72e4c8b",
-    "backend/app/services/business_relationship_catalog.py": "8d672681954da12013be52f3f2218896e4f1dac845f2bbc7ea1f3290d649eea6",
+    "backend/app/services/business_relationship_catalog.py": "ce54d04923d7d11d80910ec076926865e7bbb68ab5e804605f0435a1ae192d2f",
     "backend/app/services/business_relationship_index.py": "3fe59dfb01482d53d8b648b5385936312302a421fd0e3a4edaef0ec8c748a929",
     "backend/app/services/business_relationship_service.py": "247ca3e4e757c1d27f704a82b912d1bb2beaeac4846ac94ccf0abf1c66d562fe",
     "backend/app/services/campaign_automation_service.py": "1045ac6e09a71b2fed81a109dd803f6a89c450631c593e670718894b6beff859",

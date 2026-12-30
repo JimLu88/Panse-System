@@ -14,7 +14,8 @@
 from __future__ import annotations
 
 import itertools
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -58,17 +59,42 @@ def _is_deprecated(account: Optional[str]) -> bool:
     return any(k in a for k in DEPRECATED_ACCOUNTS)
 
 
+def is_receipt_candidate(flow: AlipayFlow) -> bool:
+    """Positive cash alone is insufficient. Never auto-assign refunds or transfers."""
+    if not flow.transaction_no or flow.amount is None or flow.amount <= 0:
+        return False
+    if flow.reconciliation_type not in (None, "", "customer_payment"):
+        return False
+    text = f"{flow.transaction_type or ''} {flow.remark or ''}"
+    if any(word in text for word in ("退款", "退回", "提现", "账户存取", "余利宝", "内部转账", "信用卡还款", "返还")):
+        return False
+    if flow.reconciliation_type != "customer_payment" and "转账" in text:
+        return False
+    return True
+
+
+def _amount_only(flow: AlipayFlow) -> bool:
+    # Explicit trade identities belong to the order-reference path. A price
+    # coincidence must not override another order, even when the date matches.
+    return (is_receipt_candidate(flow) and not flow.platform_order_no
+            and not re.search(r"\d{12,}", re.sub(r"\s+", "", flow.related_order_no or "")))
+
+
 def _load_candidates(db: Session, *, include_deprecated: bool):
     """未匹配订单 (有金额、无流水号、未取消) + 未匹配收入流水 (amount>0、未对账)。"""
     orders = [
         o for o in db.execute(select(Order)).scalars().all()
         if o.alipay_flow_no is None
         and o.paid_amount is not None and o.paid_amount > 0
-        and o.status != "cancelled"
+        and o.status not in ("cancelled", "closed", "pending_payment")
     ]
+    all_flows = db.execute(select(AlipayFlow)).scalars().all()
+    by_no = Counter(f.transaction_no for f in all_flows)
+    used = set(db.scalars(select(Order.alipay_flow_no).where(Order.alipay_flow_no.isnot(None))))
     flows = [
-        f for f in db.execute(select(AlipayFlow)).scalars().all()
-        if f.amount is not None and f.amount > 0                  # R4: 收入流水才配订单(客户回款)
+        f for f in all_flows
+        if _amount_only(f) and by_no[f.transaction_no] == 1
+        and f.transaction_no not in used
         and f.reconciliation_status != "matched"
         and (include_deprecated or not _is_deprecated(f.account))  # R4: 默认排除爱群/佳宝
     ]
@@ -97,6 +123,9 @@ def _compute(db: Session, *, days_window: int, amount_tol: Decimal,
         fs = flow_by_amt.get(amt)
         if len(os) == 1 and fs and len(fs) == 1:
             o, f = os[0], fs[0]
+            if (not o.order_date or not _flow_date(f)
+                    or abs((_flow_date(f) - o.order_date).days) > days_window):
+                continue
             matches.append(AmountMatch(o.order_no, [f.transaction_no], "amount_unique", amt))
             used_order.add(o.order_no); used_flow.add(id(f))
 
@@ -114,6 +143,11 @@ def _compute(db: Session, *, days_window: int, amount_tol: Decimal,
         ]
         if len(cands) == 1:
             f = cands[0]
+            if any(other.order_no != o.order_no and other.order_date
+                   and abs(q(other.paid_amount) - q(f.amount)) <= amount_tol
+                   and abs((_flow_date(f) - other.order_date).days) <= days_window
+                   for other in orders):
+                continue
             matches.append(AmountMatch(o.order_no, [f.transaction_no], "amount_date", q(o.paid_amount)))
             used_order.add(o.order_no); used_flow.add(id(f))
 
@@ -171,22 +205,30 @@ def match(db: Session, *, days_window: int = 3, amount_tol: Decimal = _CENT,
     matches, res = _compute(db, days_window=days_window, amount_tol=amount_tol,
                             include_deprecated=include_deprecated)
     linked = 0
+    attached = set()
     for m in matches:
-        o = db.execute(select(Order).where(Order.order_no == m.order_no)).scalar_one_or_none()
-        if o is None or o.alipay_flow_no:   # only_missing
+        o = db.scalar(select(Order).where(Order.order_no == m.order_no).with_for_update()
+                      .execution_options(populate_existing=True))
+        if (o is None or o.alipay_flow_no or o.status in ("cancelled", "closed", "pending_payment")
+                or not o.order_date or o.paid_amount != m.amount):
+            continue
+        selected = db.scalars(select(AlipayFlow).where(
+            AlipayFlow.transaction_no.in_(m.flow_nos)).with_for_update()
+            .execution_options(populate_existing=True)).all()
+        if (Counter(f.transaction_no for f in selected) != Counter(m.flow_nos)
+                or not all(_amount_only(f) and _flow_date(f)
+                           and abs((_flow_date(f) - o.order_date).days) <= days_window
+                           and (f.reconciliation_status != "matched" or
+                                (m.rule == "merge_flows_to_order" and f.transaction_no in attached))
+                           for f in selected)):
+            continue
+        if m.rule != "merge_flows_to_order" and abs(sum(f.amount for f in selected) - m.amount) > amount_tol:
             continue
         o.alipay_flow_no = m.flow_nos[0]    # 多笔时记主流水, 其余在对账明细可见
         linked += 1
-        for fno in m.flow_nos:
-            # 评审财务#2: transaction_no 在本库非唯一(382组重复, 其中358组金额还不同 → 是"商户单号/多行项"
-            # 性质, 不是同一笔交易的副本)。所以绝不能"按交易号全标 matched"——会误标金额不同的无关流水。
-            # 保留单条命中, 但加 order_by 去掉 .limit(1) 的非确定性(原来随机挑一条)。
-            f = db.execute(
-                select(AlipayFlow).where(AlipayFlow.transaction_no == fno)
-                .order_by(AlipayFlow.id).limit(1)
-            ).scalar_one_or_none()
-            if f is not None and f.reconciliation_status != "matched":
-                f.reconciliation_status = "matched"
+        for f in selected:
+            f.reconciliation_status = "matched"
+            attached.add(f.transaction_no)
     db.flush()
     res.linked_flow_no = linked
     return res

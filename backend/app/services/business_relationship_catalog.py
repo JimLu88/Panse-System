@@ -45,6 +45,7 @@ NODES = [
     node('finance.factory_view','工厂账单分项展示','finance','factory_cost_view / factory_goods_cost / cost_goods','services/order_financials.py','def factory_cost_view','木作+配件+打包；无法拆分旧估算单列；物流安装移到独立列只计一次，原始付款与账单不改写。'),
     node('finance.reconcile_export','月报逐单及导出一致','finance','business-months / per-order-reconcile / export-all','api/reports.py','def _build_reconcile_workbook_all','页面与导出共用逐单口径；工厂账单、物流、安装独立相加；85%基数扣除退款，保护历史人工成本。'),
     node('finance.mixed_purpose','主力号按用途分类','finance','AlipayFlow.reconciliation_type','services/mixed_account_classification.py','def reclassify','明确用途优先；两端唯一反向才是内部划转。保护人工分类、已核销及已有业务关联；分类本身不新增成本。'),
+    node('finance.amount_receipt','支付宝收款候选','finance','Order.alipay_flow_no / AlipayFlow.transaction_no','services/alipay_amount_match_service.py','def is_receipt_candidate','按金额兜底仅匹配未占用的唯一收入流水，排除已知退款、提现、内部转账及待核流水；金额唯一也须满足日期窗口。'),
     node('finance.flow_review','逐笔财务待核异常','finance','DataException / finance_flow_review','services/finance_review_service.py','def flow_review','同流水只登记一条财务复核，按流水键、金额及项目标注飞书清单交集和核对时间；回复不等于销账，来源变化需重新核对。顶栏分列流水复核和其余异常。'),
     node('finance.expense_owner','费用流水唯一引用','finance','alipay_flow_no / payment_account','services/expense_flow_match_service.py','def match_expense_flows','优先排除已被业务账本引用的流水，唯一候选才关联；软件不得因金额相同被配到人工或其他费用。'),
     node('order.history_daily','三个月前订单每日补查','order','historical_orders_daily_v1 / 官方主表与宝贝表','services/historical_order_daily.py','def run_daily','每天正常三报表后独立分段；原导出未知只收取，同日成功不重导；失败不抹掉当天新单成功。'),
@@ -238,6 +239,8 @@ EDGES = [
     edge('finance.agg_settlement','finance.dated_coupon','真实费用及退款关联原单','有原订单号与流水号','不把未到账货款当费用；不按8%丢弃实费；变更后核齐失效','services/dated_coupon_cost.py','def load_evidence'),
     edge('finance.dated_coupon','finance.profit','指定日期替换平台费口径','仅淘宝天猫日期规则命中','已有确认总额不重扣；规则外恢复旧算法；预估和实费分别显示','services/order_financials.py','def platform_deduction'),
 
+    edge('finance.mixed_purpose','finance.amount_receipt','按用途排除非回款','自动匹配执行前','保留已有引用，跨账户重复流水号不按金额回填','services/alipay_amount_match_service.py','def _load_candidates',kind='protect'),
+    edge('finance.amount_receipt','finance.flow_review','反向关联保护待核项','按平台单号或备注回填时复用收款资格','待核、退回及内部转账不作销售回款，原软件服务费保留订单凭证关联','services/alipay_backfill_service.py','def _scan',kind='protect'),
     edge('finance.mixed_purpose','finance.flow_review','用途不明逐笔登记待核','主力号待核标签且未被人工关闭','保留原金额；异常不代表新增费用或已完成核销','services/smart_matching_service.py','def run'),
     edge('finance.mixed_purpose','finance.expense_owner','按用途进入原费用归属','原备注与精确账户可核对','退款易是软件；多个同额候选不猜最近；已引用付款不重复配','services/alipay_flow_router_service.py','def _match_flow'),
     edge('automation.agent','order.history_daily','每日普通拉单后补历史','正常三报表独立收口后','历史失败不影响当天新单；共享浏览器任务互斥','services/agent_ingest_service.py','def _orchestrate_locked'),
