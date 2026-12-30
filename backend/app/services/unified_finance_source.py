@@ -2445,8 +2445,27 @@ class _Normalizer:
         beech_pct = int(self.rule_params["榉木运费我方比例百分数"])
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
-            if not event or event["amount_cents"] >= 0 or event["id"] in self.claimed_expense_flows:
+            if not event or event["amount_cents"] >= 0:
                 continue
+            proof = returned_purchases.get(event["id"])
+            mirror = (proof or {}).get("automatic_spend_mirror")
+            claimed = event["id"] in self.claimed_expense_flows
+            if claimed and not mirror:
+                continue
+            if mirror:
+                # Only retire an exact, unallocated daily mirror, never another
+                # payment, inventory allocation, fixed expense or order estimate.
+                daily = mirror.startswith("daily_operations:")
+                candidates = [r for r in self.n["period_expense_candidates"] if r.get("cash_event_id") == event["id"]]
+                gap_id = "expense_allocation_required:" + event["id"]
+                if (claimed != daily or len(candidates) != int(daily)
+                        or (daily and (candidates[0]["id"] != mirror or candidates[0].get("deduplication_confirmed")
+                            or candidates[0].get("treatment") != "existing_cost_reserve_pending_allocation"
+                            or candidates[0].get("amount_cents") != -event["amount_cents"]
+                            or sum(g["id"] == gap_id for g in self.n["gaps"]) != 1))
+                        or any(ref in self.budget_cash_ids or ref in refund_covered
+                               for ref in [event["id"], *proof["refund_cash_event_ids"]])):
+                    continue
             recon = event.get('source_category')
             rule = rule_for(recon)
             if recon in {"pending_review", "other"}:
@@ -2456,11 +2475,13 @@ class _Normalizer:
                     if inferred['route'] == 'evidence':
                         event['source_category'] = inferred['code']
                         continue
-            proof = returned_purchases.get(event['id'])
-            if (proof and rule['route'] in ('period', 'balance')
+            if (proof and (mirror or rule['route'] in ('period', 'balance'))
                     and event['id'] not in refund_covered
                     and not used_cash.intersection([event['id'], *proof['refund_cash_event_ids']])
                     and not self.claimed_expense_flows.intersection(proof['refund_cash_event_ids'])):
+                if mirror and claimed:
+                    self.n["period_expense_candidates"].remove(candidates[0])
+                    self.n["gaps"] = [g for g in self.n["gaps"] if g["id"] != gap_id]
                 # A personal purchase stays outside P&L. Only an existing
                 # provisional expense has a cost component to reverse.
                 if rule['route'] == 'period':
@@ -2477,7 +2498,8 @@ class _Normalizer:
                     'month':event['date'][:7],'category':'原支出已全额退回',
                     'amount_cents':-event['amount_cents'],'cash_event_id':event['id'],
                     'source_id':event['source_id'],'deduplication_confirmed':True,
-                    'treatment':('原付款已全额退回，冲回同笔待核预留；不是新增收入'
+                    'treatment':('原付款已全额退回，自动生成的对应记录不再待分配' if mirror else
+                        '原付款已全额退回，冲回同笔待核预留；不是新增收入'
                         if rule['route']=='period' else '个人往来款已原路全额退回；不计营业收入或费用'),
                     'evidence':proof})
                 self.claimed_expense_flows.update([event['id'], *proof['refund_cash_event_ids']])

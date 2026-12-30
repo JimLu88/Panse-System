@@ -155,6 +155,46 @@ def margin_mirrors(refunds, aftersales):
     return mirrors
 
 
+def _automatic_spend_mirrors(tables):
+    """Index generated references only. Any competing use of the cash vetoes the match."""
+    refs = defaultdict(list)
+    for table, rows in tables.items():
+        if table == "alipay_flows" or not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict) and row.get("alipay_flow_no"):
+                refs[str(row["alipay_flow_no"])].append((table, row))
+    linked = {r.get("purchase_id") for t in ("purchase_cost_sources", "purchase_cost_links")
+              for r in tables.get(t, [])}
+    linked.update(r.get("part_purchase_id") for t in ("order_accessory_items", "procurement_inquiries")
+                  for r in tables.get(t, []))
+    returned = {r.get("related_purchase_no") for r in tables.get("part_returns", [])}
+    mirrors = {}
+    for number, hits in refs.items():
+        if len(hits) != 1:
+            continue
+        table, row = hits[0]
+        if not row.get("id") or row.get("related_order_no") or row.get("source_file_id"):
+            continue
+        if table == "daily_operations":
+            if (row.get("payment_account") != "支付宝-主力号" or row.get("payment_method") != "支付宝"
+                    or row.get("expense_type") != "生活服务" or row.get("category") != "服务费"
+                    or not re.fullmatch(r"P20[0-9]{20,}", str(row.get("item") or ""))):
+                continue
+            party = row.get("recipient")
+        elif table == "part_purchases":
+            if (row.get("purchase_type") != "存疑(系统按流水自动归类)" or row.get("material_code")
+                    or row.get("tracking_no") or row.get("payment_method") != "支付宝"
+                    or not row.get("purchase_no") or row["purchase_no"] in returned
+                    or row["id"] in linked or cents(row.get("total_amount")) != cents(row.get("amount"))):
+                continue
+            party = row.get("supplier")
+        else:
+            continue
+        mirrors[number] = (f"{table}:{row['id']}", party, cents(row.get("amount")))
+    return mirrors, refs
+
+
 def fully_refunded_pending_purchases(tables, cash_events):
     """Exact composite refund IDs can clear a fully returned provisional spend.
 
@@ -164,6 +204,7 @@ def fully_refunded_pending_purchases(tables, cash_events):
     flows=tables.get('alipay_flows', [])
     events={e['source_id']:e for e in cash_events}
     by_number=defaultdict(list)
+    mirrors, references = _automatic_spend_mirrors(tables)
     refunds_by_original=defaultdict(list)
     for row in flows:
         number=str(row.get('transaction_no') or '')
@@ -175,6 +216,8 @@ def fully_refunded_pending_purchases(tables, cash_events):
     def stamp(value):
         parsed=datetime.fromisoformat(str(value).replace('Z','+00:00'))
         return parsed.replace(tzinfo=timezone(timedelta(hours=8))) if parsed.tzinfo is None else parsed
+    occupied = {r.get("alipay_flow_id") for r in tables.get("after_sales_payment_links", [])}
+    occupied.update(r.get("flow_id") for r in tables.get("supplier_bill_payments", []))
     for original in flows:
         number=str(original.get('transaction_no') or '')
         platform=str(original.get('platform_order_no') or '')
@@ -186,12 +229,36 @@ def fully_refunded_pending_purchases(tables, cash_events):
                 and original.get('related_order_no')=='T200P'+platform)
         standard=(event is not None and event.get('account_id')=='account:主力号'
                   and original.get('reconciliation_type') in ('pending_review','other'))
-        if (not event or event['amount_cents']>=0 or not (standard or legacy)
+        # A negative customer-payment label alone is never a refund. Require its
+        # unique generated mirror AND the composite return number on the same account.
+        mirror = mirrors.get(number)
+        related = str(original.get("related_order_no") or "")
+        automatic = bool(mirror and event and event.get("account_id") == "account:主力号"
+                         and original.get("reconciliation_type") == "customer_payment"
+                         and original.get("transaction_type") == ("生活服务" if mirror[0].startswith("daily_operations:") else "家居家装")
+                         and not platform and original.get("id") not in occupied
+                         and original.get("reconciliation_status") in (None, "open")
+                         and related not in sales_orders
+                         and related.removeprefix("T200P") not in sales_orders
+                         and mirror[1] == original.get("counterparty") and mirror[2] == -event["amount_cents"]
+                         and re.fullmatch(r"[0-9]{28}", number))
+        if (not event or event['amount_cents']>=0 or not (standard or legacy or automatic)
                 or not re.fullmatch(r'\d{12,40}',number) or len(by_number[number])!=1
                 or not original.get('related_order_no') or not original.get('counterparty')):
             continue
         candidates=refunds_by_original[number]
         if not candidates:continue
+        if automatic:
+            if len(candidates) != 1:
+                continue
+            credit_row = candidates[0]
+            credit_no = credit_row["transaction_no"]
+            if (credit_no in references or credit_row.get("transaction_type") != "退款"
+                    or credit_row.get("id") in occupied
+                    or credit_row.get("reconciliation_status") not in (None, "open")
+                    or credit_row.get("platform_order_no")
+                    or not re.fullmatch(r"R?[0-9]{15,50}", credit_no[len(number)+1:])):
+                continue
         refunds=[]
         for refund in candidates:
             credit=events[f'alipay_flows:{refund["id"]}']
@@ -222,6 +289,8 @@ def fully_refunded_pending_purchases(tables, cash_events):
             'refund_source_ids':[r['source_id'] for r in refunds],
             'original_transaction_no':number,'net_cost_cents':0,
             'formula':'原付款金额 - SUM(同原交易已到账退款) = 0'}
+        if automatic:
+            result[event["id"]]["automatic_spend_mirror"] = mirror[0]
         if legacy:
             result[event['id']].update(legacy_purchase_refund=True,
                 original_category=original['reconciliation_type'],
