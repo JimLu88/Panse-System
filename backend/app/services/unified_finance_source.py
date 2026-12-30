@@ -37,7 +37,7 @@ SOURCE_TABLES = (
     "part_returns", "daily_operations", "outsourcing_expenses", "brand_marketing",
     "promotion_flows", "factory_orders", "factory_recon_items",
     "factory_reconciliations", "factory_settlement_payments", "packing_bills",
-    "packing_payment_allocations", "parts_monthly_recon", "logistics_bills",
+    "packing_payment_allocations", "supplier_bill_payments", "parts_monthly_recon", "logistics_bills",
     "wanshifu_orders", "wanshifu_bills", "staff_salaries", "samples",
     "account_balances", "shop_deposits", "accounting_periods", "pricing_sku",
     "pricing_sku_costs", "pricing_sku_version", "pricing_formula_rules",
@@ -47,6 +47,7 @@ SOURCE_TABLES = (
     "purchase_cost_links", "purchase_cost_sources", "purchase_cost_events", "purchased_products",
 )
 SOURCE_COLUMN_ALLOWLIST = {
+    "supplier_bill_payments": {"id", "flow_id", "bill_id", "amount"},
     "temporary_campaign_versions": {"id", "kind", "series", "revision", "payload", "created_at"},
     "temporary_campaign_executions": {"id", "version_id", "item_id", "sku_id", "status", "effective_at", "created_at"},
     "imported_files": {"id", "kind", "stored_path", "file_hash", "original_filename",
@@ -3040,8 +3041,9 @@ class _Normalizer:
                     and event['amount_cents'] == -receipt['amount_cents']
                     and eid not in self.claimed_expense_flows and eid not in self.budget_cash_ids):
                 event['promotion_deposit'] = receipt
+        from app.services.unified_finance_settlement_evidence import clear_phone_installations, clear_salary_receipts
+        clear_salary_receipts(self)
         self.normalize_flow_expenses()
-        from app.services.unified_finance_settlement_evidence import clear_phone_installations
         clear_phone_installations(self)
         self.normalize_receivables()
         self.deduplicate_platform_fee_aftersales()

@@ -760,6 +760,7 @@ EDGES += [
     edge('finance.unified_adapter','finance.unified_store','新并行结果指针','全部金额已知且飞书回读相等','旧账不切换；未核金额仍呈现异常和保守已知预留','services/unified_finance_store.py','def verify_and_publish',kind='protect'),
     edge('finance.unified_rolling','finance.unified_store','当前表与历史版本分开','原批归档完整','不逐日复制整年数据、不删除人工备注','services/unified_finance_rolling.py','def append_records'),
     edge('finance.unified_rolling','finance.unified_hash','替换前低内存校验旧归档','固定排序JSON与原始canonical SHA256一致','不以gzip文件存在或压缩字节hash替代完整财务内容核验','services/unified_finance_hash.py','def archive_digest'),
+    edge('finance.supplier_bill_archive','finance.unified_source','供应商账单付款占用','已关联付款ID、账单ID、流水ID及金额','供应商付款不重复用于工资、安装、退款或推广核销，不另增成本','services/unified_finance_source.py','def snapshot_from_session'),
     edge('finance.unified_hash','finance.unified_source','原件与财务变化版本分开','仅排除配件提醒文字/等级/更新时间','完整原件保留；数量、采购关联、状态及未知字段仍参与财务版本','services/unified_finance_hash.py','def financial_tables'),
     edge('finance.unified_hash','finance.unified_pipeline','发布前财务来源核对','同一窄字段投影','全部财务结果仍须独立重算一致；其他表更新时间不忽略','services/unified_finance_pipeline.py','def financial_freshness_identity'),
     edge('finance.unified_hash','finance.unified_inventory','库存核算输入版本','只绑定实际读取的库存、采购、订单和工厂单；配件提醒不参与计算输入hash','状态页更新不改库存成本版本；实际输入表所有未知列及缺表仍严格，原始凭据hash不放宽','services/unified_finance_inventory.py','def normalize_inventory'),
@@ -778,7 +779,7 @@ FLOWS += [{'id':'unified_finance','name':'统一财务并行核对','steps':[
 NODES += [node('finance.recognized_period','已核实日常费用','finance',
     'DailyOperation.expense_type / record_date / alipay_flow_no',
     'services/recognized_expense_service.py','def summary',
-    '只计已核实期间费用；原始流水和分类不直接计成本。房租、工资、税费及已有订单成本只核销，流水查重。')]
+    '只计已核实期间费用；原始流水和分类不直接计成本。房租、工资、税费及已有订单成本只核销，流水查重。工资按原件和人员档案匹配所属月，重复或冲突待核。')]
 EDGES += [edge('finance.recognized_period','finance.profit','日常费用进入统一利润',
     '已核实、明确日期、唯一原交易身份','月报/经营状况/逐单导出只扣一次；退款按负数冲抵，跨月保留原记录',
     'services/order_financials.py','def accounting_summary')]

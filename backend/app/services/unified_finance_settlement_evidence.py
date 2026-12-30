@@ -780,3 +780,107 @@ def settlement_cash_evidence(tables, cash_events):
                 'basis': 'shared_exact_factory_payment_reference_allocation_unresolved',
                 'recorded_batch_parts': rows, 'order_allocation_confirmed': False}]
     return safe
+
+
+def clear_salary_receipts(n):
+    """Attach an original receipt to exactly one existing staff-month, never create payroll."""
+    from app.services.unified_finance_hash import canonical_digest
+    packet = n.source.get('cash_direction_evidence') or {}
+    receipts = packet.get('salary_receipts', [])
+    if not receipts:
+        return
+    if (packet.get('schema') != 'panse.phone-repayment-evidence.v1'
+            or packet.get('salary_digest') != canonical_digest(receipts)):
+        raise ValueError('salary_receipt_digest')
+    for fields in (('flow_id',), ('transaction_no',), ('staff_id','month'), ('document_sha256','source_line')):
+        if len({tuple(r[k] for k in fields) for r in receipts}) != len(receipts):
+            raise ValueError('salary_receipt_duplicate')
+
+    tables = n.tables
+    archives = Counter(r.get('file_hash') for r in tables.get('imported_files', []) if r.get('kind') == 'alipay')
+    flows = tables.get('alipay_flows', [])
+    numbers = Counter(str(f.get('transaction_no') or '').partition('_')[0] for f in flows)
+    linked, references = set(), set()
+    for table, records in tables.items():
+        if table == 'alipay_flows' or not isinstance(records, list):
+            continue
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            linked.update((record.get('flow_id'), record.get('alipay_flow_id')))
+            if record.get('alipay_flow_no'):
+                references.add(str(record['alipay_flow_no']))
+    tz = timezone(timedelta(hours=8))
+
+    def local(stamp):
+        try:
+            stamp = datetime.fromisoformat(str(stamp))
+        except ValueError:
+            return None
+        return stamp.astimezone(tz).replace(tzinfo=None) if stamp.tzinfo else stamp
+
+    for proof in receipts:
+        sha, line = proof['document_sha256'], proof['source_line']
+        month, amount, tx = proof['month'], proof['amount_cents'], proof['transaction_no']
+        stamp = local(proof['timestamp'])
+        if (not re.fullmatch('[a-f0-9]{64}', sha) or type(line) is not int or line < 1
+                or type(amount) is not int or amount <= 0 or type(proof['flow_id']) is not int
+                or not re.fullmatch('[0-9]{32}', tx) or numbers[tx] != 1
+                or proof['state'] != '交易成功' or proof['direction'] != '支出'
+                or not stamp or stamp != local(proof['recorded'])
+                or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])',month)
+                or stamp.strftime('%Y') != month[:4] or stamp.strftime('%Y-%m') < month):
+            continue
+        if proof['source'] == 'phone':
+            if (packet.get('documents', {}).get(sha) or {}).get('verified_original') is not True:
+                continue
+        elif proof['source'] != 'archive' or archives[sha] != 1:
+            continue
+        matches = [f for f in flows if f['id'] == proof['flow_id']]
+        if len(matches) != 1:
+            continue
+        flow = matches[0]
+        memo = proof['memo']
+        label = str(int(month[-2:])) + '月工资'
+        if (memo not in (label, '转账到银行卡-' + label)
+                or flow.get('remark') not in (memo, memo+' '+memo)
+                or flow.get('transaction_no') != tx or flow.get('account') != '主力号'
+                or local(flow.get('transaction_time')) != stamp or flow.get('platform_order_no')
+                or flow.get('related_order_no') or proof.get('merchant_no')
+                or flow.get('transaction_type') != '即时到账交易' or flow.get('reconciliation_type') != 'salary'
+                or flow.get('reconciliation_status') != 'open' or cents(flow.get('amount')) != -amount):
+            continue
+
+        def recipient(row, name):
+            party = row.get('counterparty') or ''
+            return bool(name and (party == name or party.endswith(('('+name+')','（'+name+'）'))))
+
+        staff = [s for s in tables.get('staff_salaries', []) if recipient(flow, s.get('name'))]
+        if len(staff) != 1 or staff[0]['id'] != proof['staff_id']:
+            continue
+        name = staff[0]['name']
+        fixed = [r for r in n.n['fixed_expenses'] if r['id'] == 'salary:'+str(proof['staff_id'])
+                 and r['start_month'] <= month <= r['end_month'] and r['amount_cents'] == amount]
+        # Even another receipt missing from the evidence packet can make this month ambiguous.
+        if (len(fixed) != 1 or any(f['id'] != flow['id'] and recipient(f, name)
+                and re.search(r'(?<![0-9])0?' + label, f.get('remark') or '')
+                and (not local(f.get('transaction_time')) or local(f['transaction_time']).year == stamp.year)
+                for f in flows)):
+            continue
+        component = 'fixed:' + fixed[0]['id'] + ':' + month
+        eid = 'alipay:' + str(flow['id'])
+        event = n.cash_by_id.get(eid)
+        if (not event or event.get('source_category') != 'salary' or event.get('transfer_id')
+                or event.get('direction_basis') or event.get('other_store_shares')
+                or event['amount_cents'] != -amount or event['date'] != stamp.date().isoformat()
+                or eid in n.claimed_expense_flows or eid in n.budget_cash_ids or 'payment:'+eid in n.payment_ids
+                or any(a['component_id'] == component for a in n.n['allocations'])
+                or any(r.get('payee') == name and str(r.get('payment_date'))[:7] == month
+                       for r in tables.get('outsourcing_expenses', []))
+                or flow['id'] in linked or any(tx in ref for ref in references)):
+            continue
+        n.allocate_payment(event, component, amount, component+':receipt')
+        n.claimed_expense_flows.add(eid)
+        n.n['manual_decisions'].append(dict(source_id=event['source_id'], cash_event_id=eid,
+            decision='原件与工资所属月和人员档案一致，核销原工资', component_id=component,
+            document_sha256=sha, source_line=line, amount_cents=amount))
