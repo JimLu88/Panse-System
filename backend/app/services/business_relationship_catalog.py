@@ -691,7 +691,7 @@ next(n for n in NODES if n['id']=='finance.unified_adapter')['sources'] += [sour
 NODES[-2]['sources'] += [source('main.py','app.include_router(unified_finance_api.router)'),source('page_permissions.py')]
 NODES += [
     node('finance.unified_calculation_center','分类费用与实际公式清单','finance','每月分类/预估替换/实际/待核销/实际安装公式','services/unified_finance_calculation_center.py','def attach','唯一费用组件加总；待核付款单列不再叠加成本，未核金额明确显示；公式清单从实际安装表达式生成。'),
-    node('finance.unified_historical_expenses','历史费用分项与本金分离','finance','历史原明细/原费率/唯一付款/跨月核销','services/unified_finance_historical_expenses.py','def normalize','原佣金、快递及平台税费逐项进入同一费用组件；原导入快递默认与原费率以飞书公式显示，总额和本金不再相加，不执行交易。'),
+    node('finance.unified_historical_expenses','历史费用分项与本金分离','finance','历史原明细/原费率/唯一付款/跨月核销','services/unified_finance_historical_expenses.py','def normalize','仅按飞书总表完整店名与原件核对其他店往来，混付仅分出其佣金份额，现金保留。原佣金、快递及平台税费逐项进入同一费用组件；原导入快递默认与原费率以飞书公式显示，总额和本金不再相加，不执行交易。'),
     node('finance.consumer_fee','支付宝消费者体验提升计划服务费','finance','原扣费→订单或期间费用','services/consumer_experience_fee.py','def load_service_fees','按流水和备注订单号识别，已确认整项或已入其他费用不重复追加。'),
     node('finance.unified_platform_extras','原件额外平台服务费用','finance','原备注精确单号/额外服务扣费/付款/退款待配','services/unified_finance_platform_extras.py','def normalize','明确消费者体验服务费单列；确认整项与同单基费及额外费原件恰好闭合只核销，不加第二遍；取消单真实费用保留，缺原订单暂列付款月保守预留，未知返还不释放。'),
     node('finance.unified_cost_tables','分类费用覆盖独立表','finance','同一费用段/原预估/实账/替换范围','services/unified_finance_cost_tables.py','def attach','14类独立表逐行引用同一费用公式；付款不再次计费，未知类别单列，缺金额保留未知。'),

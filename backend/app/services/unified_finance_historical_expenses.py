@@ -18,6 +18,74 @@ def amount(value):
     return result if type(result) is int and result >= 0 else None
 
 
+def store_label(row):
+    # Only strip the structured date amendment retained by the legacy import.
+    return re.sub(r' \(原支付时间\d{1,2}-\d{1,2}, 随[^,()]{1,10}\d{1,2}\.\d{1,2}批转账, \d{4}-\d\d-\d\d裁定改期\)$',
+                  '', str(row.get('remark') or '').strip())
+
+
+def other_store_shares(n, eligible, groups, payments, fees, fee_conflicts):
+    # Old frozen batches have no store parameter. Never infer a store from
+    # the absence of a sales order, an amount, a person's name or a substring.
+    names = set((n.master or {}).get('external_store_names', []))
+    if not names:
+        return set()
+    counts = Counter(str(r.get('transaction_no') or '') for r in n.tables.get('alipay_flows', []))
+    reserved_ids = {a['payment_id'] for a in n.n['allocations']}
+    excluded = set()
+    for number, rows in groups.items():
+        external = [r for r in rows if store_label(r) in names]
+        if not external:
+            continue
+        event = payments.get(number)
+        safe = (event and counts[number] == 1 and len(n.flows_by_no[number]) == 1
+                and event.get('source_category') == 'refill_transfer'
+                and event['account_id'] == 'account:主力号'
+                and event['id'] not in n.claimed_expense_flows
+                and 'payment:' + event['id'] not in reserved_ids
+                and all(r.get('order_no') and r['id'] in eligible
+                        and not eligible[r['id']][1] and amount(r['commission'])
+                        and str(r['order_no']) not in fees and str(r['order_no']) not in fee_conflicts
+                        for r in external))
+        if not safe:
+            for r in external:
+                n.gap('historical_store_scope_conflict', '其他店标识与本店订单或付款凭据不一致，原费用保留待核',
+                      key=f'refill_records:{r["id"]}', month=n.month(r.get('refill_date')), blocking=True)
+            continue
+        shares = []
+        for r in external:
+            share = {'source_id': f'refill_records:{r["id"]}', 'store': store_label(r),
+                     'commission_cents': amount(r['commission'])}
+            shares.append(share)
+            excluded.add(r['id'])
+            n.n['manual_decisions'].append({**share, 'decision': 'other_store_history',
+                'cash_event_id': event['id'], 'sales_order_created': False,
+                'original_reference': r['order_no'], 'settlement_verified': False})
+        event['historical_expense_original_category'] = event['source_category']
+        event.update(kind='unclassified', source_category='historical_commission', other_store_shares=shares)
+        n.claimed_expense_flows.add(event['id'])
+    return excluded
+
+
+def other_store_cents(event):
+    shares = event.get('other_store_shares', [])
+    if not shares:
+        return 0
+    seen = set()
+    total = 0
+    for share in shares:
+        value = share.get('commission_cents')
+        ref = share.get('source_id')
+        if (type(value) is not int or value <= 0 or not ref or ref in seen
+                or not share.get('store') or event.get('source_category') != 'historical_commission'):
+            raise ValueError('其他店往来分项凭据无效或重复')
+        seen.add(ref)
+        total += value
+    if total > -event['amount_cents']:
+        raise ValueError('其他店往来超过实付')
+    return total
+
+
 def normalize(normalizer):
     n = normalizer
     records = n.tables.get('refill_records', [])
@@ -94,7 +162,10 @@ def normalize(normalizer):
             continue
         payments[number] = event
 
+    excluded = other_store_shares(n, eligible, groups, payments, fee_events, fee_conflicts)
     for identity, (row, order, month) in eligible.items():
+        if identity in excluded:
+            continue
         oid = str(row['order_no'])
         cancelled = bool(order and order.get('status') in {'cancelled', 'closed'})
         if cancelled and str(row.get('alipay_flow_no') or '') not in payments:

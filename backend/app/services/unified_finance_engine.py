@@ -573,10 +573,16 @@ class _Calculation:
                     if refund is None or refund["amount_cents"] <= 0 or refund["kind"] == "internal_transfer":
                         raise ValueError("退款核销缺少方向正确的实际资金流水")
                     refunds = integer(refunds + refund["amount_cents"])
-                available = integer(-outgoing["amount_cents"] - refunds, minimum=0)
+                from app.services.unified_finance_historical_expenses import other_store_cents
+                external = other_store_cents(outgoing)
+                if external and refunds:
+                    raise ValueError("混合付款有退款，须先核实归属")
+                available = integer(-outgoing["amount_cents"] - refunds - external, minimum=0)
                 payments[item["id"]] = {"id": item["id"], "paid_cents": -outgoing["amount_cents"],
                                          "refunded_cents": refunds, "available_cents": available,
                                          "allocated_cents": 0, "unallocated_cents": available}
+                if external:
+                    payments[item["id"]]["other_store_cents"] = external
                 for ref in refs:
                     claimed[ref] = f"payment:{item['id']}"
             except (ValueError, TypeError, KeyError) as exc:

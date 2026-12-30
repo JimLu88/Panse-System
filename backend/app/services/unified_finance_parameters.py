@@ -15,6 +15,9 @@ KEY = "fin_master_controls_v1"
 COLS = ("规则", "设置", "类型", "处理说明")
 RESULT = "生效值"
 PREVIEW = "总表开关试算利润变化"
+OTHER_STORE = "清算·历史其他店全称"
+OTHER_STORE_ROW = {"规则": OTHER_STORE, "设置": "淘宝孚格家居", "类型": "关键词",
+                   "处理说明": "仅原备注整名匹配、无本店订单且佣金整组实付相符时，分出其他店往来。"}
 GROUPS = ("否定疑问", "撤销退款", "拆分金额", "木样识别", "取消状态")
 INCOME = ("小红书收入计入利润", "小红书生效日", "小红书截止日")
 WINDOW = ("临时消费券起始日", "临时消费券截止日", "临时消费券预估率（%）")
@@ -75,7 +78,7 @@ def unit_for(name):
         return RATE
     if name.endswith(("起始日", "截止日", "生效日", "日整数")):
         return DAY
-    if name.startswith("备注·") or name in GROUPS or name in BILL_RULES:
+    if name.startswith("备注·") or name in GROUPS or name in BILL_RULES or name == OTHER_STORE:
         return TEXT
     return INT
 
@@ -94,6 +97,9 @@ def check(row):
         tokens = value.split("|")
         if any(not x.strip() or x != x.strip() for x in tokens) or len(set(tokens)) != len(tokens):
             raise ValueError("关键词为空或重复：" + name)
+        if name == OTHER_STORE and any(len(x) < 5 or '畔色' in x or
+                                       not re.fullmatch(r'[一-龥A-Za-z0-9]+', x) for x in tokens):
+            raise ValueError("须填写完整其他店名称，不能是本店、简称或表达式")
         expected = len(value)
     elif unit == FLAG:
         expected = {"启用": 1, "暂停": 0}[value]
@@ -111,6 +117,27 @@ def check(row):
     if effective != expected:
         raise ValueError("飞书参数公式未完成或精度不符：" + name)
     return effective
+
+
+def plan_store_scope(rows, spec):
+    """Prepare an additive migration from a verified master, never mutate the live sheet.
+
+    The new shape is installed only after re-reading the real formula row.
+    An interrupted run cannot bless other changes or append a second row.
+    """
+    target = [r for r in rows if r['规则'] == OTHER_STORE]
+    original = [r for r in rows if r['规则'] != OTHER_STORE]
+    if (len(target) > 1 or len({r['规则'] for r in original}) != len(original)
+            or not original or shape(original) != spec['shape']):
+        raise ValueError("原参数表范围改变，停止升级")
+    for row in original:
+        check(row)
+    if not target:
+        return dict(append=dict(OTHER_STORE_ROW), verified_spec=None)
+    check(target[0])
+    if any(target[0][k] != v for k, v in OTHER_STORE_ROW.items()):
+        raise ValueError("其他店归属参数与本次升级不符")
+    return dict(append=None, verified_spec={**spec, "shape": shape(rows)})
 
 
 def parse(rows, items, spec):
@@ -167,7 +194,8 @@ def parse(rows, items, spec):
     folded = [v.casefold() for entries in aliases.values() for v in entries]
     if len(folded) != len(set(folded)):
         raise ValueError("不同科目出现相同关键词")
-    result[KEY] = cost.encode(dict(**({"bill_rules":bill} if bill else {}), aliases=aliases, guards={k: words[k] for k in GROUPS},
+    scope = {"external_store_names": words[OTHER_STORE]} if OTHER_STORE in words else {}
+    result[KEY] = cost.encode(dict(**scope, **({"bill_rules":bill} if bill else {}), aliases=aliases, guards={k: words[k] for k in GROUPS},
         window=window, rent=live["房租年额（元）"], rent_start=day("房租生效日"),
         source=spec["source"], url=spec["url"], version=cost.digest(sorted((k,r["设置"],live[k]) for k,r in by_name.items()))))
     return result

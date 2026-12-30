@@ -335,6 +335,14 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
         if identity in (settlement_links or {}):
             link = settlement_links[identity]
             settled = link['amount_cents']; evidence.append(link['source_id'])
+        if event.get('other_store_shares'):
+            from app.services.unified_finance_historical_expenses import other_store_cents
+            try:
+                noncost = other_store_cents(event)
+                evidence.extend(s['source_id'] for s in event['other_store_shares'])
+                problems.append('其他店往来已分出，回款另核')
+            except ValueError as exc:
+                problems.append(str(exc))
         accounted = allocated + cleared + reserved + settled + budget
         if not accounted and not problems and (event.get('kind') == 'internal_transfer' or rule['route'] == 'balance'):
             noncost = amount
@@ -385,6 +393,9 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
         if event.get("kind")=="internal_transfer" and not paired:
             shown = "内部往来待配对"
             parts.append("缺唯一对端，保留本金，不作费用")
+        external = bool(event.get('other_store_shares'))
+        if external:
+            shown = '历史佣金及其他店往来' if allocated else '其他店往来'
         reserve_label = '保留待核预留'
         if (not paired and reserved == amount and not excess and len(reserve_categories)==1
                 and (shown == '待核杂费' or event.get('source_category') == 'customer_payment')):
@@ -396,7 +407,7 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
                 shown = target
         for label, value in [('已关联费用', allocated), ('核销已有费用/退款', cleared),
                              (reserve_label, reserved), ('已关联订单结算', settled), ('已关联预算本金', budget),
-                             ('非费用本金', noncost), ('尚待核对', pending), ('重复覆盖', excess)]:
+                             ('其他店往来，回款另核' if external else '非费用本金', noncost), ('尚待核对', pending), ('重复覆盖', excess)]:
             if value: parts.append(f'{label} {value / 100:.2f}元')
         if event.get("manual_salary_reference"):
             parts.append("工资手工平账，关联流水待核；不得重复扣款")
