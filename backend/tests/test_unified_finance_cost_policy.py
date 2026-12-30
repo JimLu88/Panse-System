@@ -180,3 +180,29 @@ def test_only_the_reviewed_nonblocking_reserve_moves():
     decide(s,'product_formula_adjustment','样品改按实账',target=0)
     assert policy.apply(s)[0]['status']=='已采用'
     assert n['gaps'][0]['reserve_cents']==0 and n['gaps'][0]['observed_amount_cents']==500
+
+
+@pytest.mark.parametrize("case", ["ok","refund","new_payment","note","actual_parts","old_charge",
+                                  "estimate","bad","zero","negative","changed_qty","other_rule","pause"])
+def test_parts_review_after_new_install_payment(case):
+    s = fixture("parts")
+    raw = s["tables"]["orders"][0]
+    raw.update(est_parts="2.80", actual_install="1" if case == "old_charge" else None)
+    n = s["normalized"]
+    d = decide(s, rule="补差单" if case=="other_rule" else "配件核定值")
+    raw["actual_install"] = "89.00"
+    if case == "refund": n["refunds"] = [dict(id="r",order_id="a",amount_cents=20)]
+    if case == "new_payment": n["allocations"] = [dict(id="p",component_id="a:parts",amount_cents=1)]
+    if case == "note": raw["remark"] = "新备注"
+    if case == "actual_parts": raw["actual_parts"] = "2.80"
+    if case == "estimate": raw["est_parts"] = "2.81"
+    if case == "bad": raw["actual_install"] = "未知"
+    if case == "zero": raw["actual_install"] = 0
+    if case == "negative": raw["actual_install"] = -1
+    if case == "changed_qty": raw["qty"] = 2
+    if case == "pause": n["cost_policy"]["switches"][d["rule"]] = False
+    before = deepcopy(raw)
+    result = policy.apply(s)
+    assert result[0]["status"] == ("已采用" if case == "ok" else "暂停" if case == "pause" else "待复核")
+    assert n["components"][0]["estimate_cents"] == (280 if case == "ok" else 500)
+    assert before == raw

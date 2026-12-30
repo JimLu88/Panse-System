@@ -875,7 +875,7 @@ EDGES += [
     edge('finance.unified_source','finance.unified_cost_policy','冻结飞书成本参数和核定明细','单号、费用和证据唯一',
         '同范围不允许人工模式覆盖','services/unified_finance_cost_policy.py','def freeze'),
     edge('finance.unified_cost_policy','finance.unified_engine','月结后仅替换未覆盖预估','按单按项核对后再算利润',
-        '付款不重扣，已核定分项不叠加整单估算','services/unified_finance_engine.py','def calculate'),
+        '付款不重扣，已核定分项不叠加整单估算。独立安装实账从无到有时，仅在配件核定值等于原单预估且其余凭据完全一致时保留配件核定。','services/unified_finance_engine.py','def calculate'),
     edge('finance.unified_source','finance.unified_order_rules','原始订单事实归一化计价操作数','实付退款、五分项预估与已结清实账一致',
         '不改旧订单表；价格或退款变动自动暂停旧人工指定模式并提示重审','services/unified_finance_order_rules.py','def build_order_rule_rows'),
     edge('finance.unified_order_rules','finance.unified_formula_extra','飞书跨表参数公式与回读核对','foundation_19参数集与calculation_02记录一一对应',

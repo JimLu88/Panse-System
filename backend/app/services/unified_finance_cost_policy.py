@@ -299,8 +299,10 @@ class Evidence:
         for x in snapshot['tables'].get('wanshifu_orders',[]):
             self.service[x.get('matched_order_no')].append(x)
 
-    def anchor(self,oid,category):
+    def anchor(self,oid,category,*,before_install=False):
         raw = self.raw[oid]
+        if before_install:
+            raw = {**raw, 'actual_install':None}
         fields = ('remark','order_date','status','sku_code','qty','paid_amount','refund_amount',
                   'actual_parts','actual_cost','actual_logistics','actual_install','actual_packing',
                   'est_parts','est_logistics','est_install','est_packing','wood_cost_est')
@@ -317,6 +319,24 @@ class Evidence:
             data.extend([stable(self.service[oid]),stable(self.sales[oid]),
                          [self.review.get(str(v['id'])) for v in stable(self.service[oid])]])
         return digest(data)
+
+    def matches(self, decision):
+        """A new installation charge alone cannot change a separate parts approval."""
+        oid, cat = decision['order_id'], decision['category']
+        if self.anchor(oid, cat) == decision['proof']:
+            return True
+        if cat != 'parts' or decision['rule'] != '配件核定值' or decision['target'] <= 0:
+            return False
+        raw = self.raw[oid]
+        if raw.get('actual_parts') is not None or raw.get('actual_install') is None:
+            return False
+        try:
+            exact = cents(raw.get('est_parts')) == decision['target'] and cents(raw['actual_install']) > 0
+        except ValueError:
+            return False
+        # Match the entire prior proof including orders, remarks, refunds,
+        # all component facts, monthly coverage and allocated payments.
+        return exact and self.anchor(oid, cat, before_install=True) == decision['proof']
 
     def repair(self,oid,amount):
         if not amount or self.components[oid,'aftersales']:
@@ -385,7 +405,7 @@ def assess(snapshot,evidence,decision,staged):
     if decision['month'] > snapshot['as_of'][:7]:
         row['status']='未到月份'
         return row, None
-    if not order or oid not in evidence.raw or order['month']!=row['month'] or evidence.anchor(oid,cat)!=decision['proof']:
+    if not order or oid not in evidence.raw or order['month']!=row['month'] or not evidence.matches(decision):
         reason='订单、退款或覆盖凭据变化'
     else:
         reason = replace(n,evidence,decision,staged)
