@@ -198,7 +198,7 @@ NODES = [
     node('finance.pipeline_completion','全部流水来源完成','finance','flow_pull.success','services/scheduler.py','def _reconcile_finance_success_from_persisted_evidence',note='全部所需来源具备当日持久入库证据才关闭总任务'),
     node('sync.review_refill','评价程序补单跟踪同步','sync','POST review-order-tracks / confirmed order_no','api/refill_sync.py','def sync_review_order_tracks','外部日期仅作订单后到时的暂存值；不继承人工财务记录覆盖权限'),
     node('after.refill_record','补单财务记录','after','RefillRecord.refill_date / order_amount / commission','models/finance.py','class RefillRecord','评价自动记录以ERP订单日期和实付为最终口径；人工记录不得被自动回填覆盖'),
-    node('finance.refill_transfer','刷单转款逐日对账','finance','refill_transfer:业务日-订单额/佣金','services/reconciliation_service.py','def run_refill_transfer','按业务日分别核对本金和佣金；徐晶晶按备注取业务日，核定替代收款方按唯一金额对账，多笔须原分批与两组付款均精确一致，仅读取既有分类'),
+    node('finance.refill_transfer','刷单转款逐日对账','finance','refill_transfer:业务日-订单额/佣金','services/reconciliation_service.py','def run_refill_transfer','按业务日分别核对本金和佣金；同月已核结算日须与两天完整收支、订单和两项付款一致，不改下单日；徐晶晶按备注取业务日，核定替代收款方按唯一金额对账，多笔须原分批与两组付款均精确一致，仅读取既有分类'),
     node('stock.demand','逐子SKU需求预测','stock','DemandObservation','services/inventory_demand_service.py','def load_observations'),
 ]
 

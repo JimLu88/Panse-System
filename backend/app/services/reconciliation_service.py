@@ -792,6 +792,97 @@ def reclassify_alternate_refill_transfers(db: Session) -> dict:
     }
 
 
+def _reviewed_settlement_days(db, expected, commissions, paid, fees, alternate_days):
+    """Only reconcile an explicitly documented day shift, without changing an order.
+
+    Both legs of every touched day must tie to unique outgoing statements.
+    Source and target stay in the same calendar month. Never assign by proximity.
+    """
+    from collections import Counter, defaultdict
+
+    rows = db.execute(select(RefillRecord.order_no, RefillRecord.refill_date,
+        RefillRecord.order_amount, RefillRecord.commission, RefillRecord.fee_remark)).all()
+    grouped = defaultdict(list)
+    occurrences = Counter(r.order_no for r in rows)
+    for r in rows:
+        if not r.refill_date or '结算批次' not in (r.fee_remark or ''):
+            continue
+        m = re.fullmatch(
+            r'(\d{4})-\d\d-\d\d补单(?:批次)?核查纠正：财务(?:业务日归(\d{1,2})月(\d{1,2})日结算批次：源文件'
+            r'(\d{1,2})\.(\d{1,2})畔色-?\.xlsx|结算批次归(\d{1,2})月(\d{1,2})日)'
+            r'，匹配(\d{1,2})\.(\d{1,2})-b流水及(\d{1,2})\.(\d{1,2})-Y；'
+            r'(?:补本金(\d+(?:\.\d+)?)元，)?订单主表真实(?:日期保持|下单日)(\d{1,2})月(\d{1,2})日(?:保持不变)?。',
+            r.fee_remark)
+        if not m or not r.order_no or occurrences[r.order_no] != 1:
+            continue
+        old = r.refill_date
+        try:
+            target = date(int(m[1]), int(m[2] or m[6]), int(m[3] or m[7]))
+        except ValueError:
+            continue
+        if ((old.year, old.month) != (target.year, target.month) or old == target
+                or (old.month, old.day) != (int(m[13]), int(m[14]))
+                or any(m[k] and (int(m[k]), int(m[k+1])) != (target.month, target.day) for k in (4,8,10))
+                or not r.order_amount or r.order_amount < 0 or not r.commission or r.commission < 0
+                or (m[12] and Decimal(m[12]) != r.order_amount)):
+            continue
+        grouped[old, target].append(r)
+    if not grouped:
+        return
+    collisions = Counter(d for pair in grouped for d in pair)
+    flows = db.execute(select(AlipayFlow.transaction_no, AlipayFlow.transaction_time, AlipayFlow.account,
+                              AlipayFlow.amount, AlipayFlow.remark, AlipayFlow.counterparty,
+                              AlipayFlow.reconciliation_type, AlipayFlow.reconciliation_status)).all()
+    counts = Counter(r.transaction_no for r in flows)
+    reverted = {str(n).partition("_")[0] for n in counts if "_" in str(n)}
+    markers = defaultdict(list)
+    for f in flows:
+        if not f.transaction_time or not f.amount or f.amount >= 0 or "晶晶" not in (f.counterparty or ""):
+            continue
+        m = re.match(r"^\s*(\d{1,2})\.(\d{1,2})-(b流水|Y)(?=\s|$)", f.remark or "")
+        if not m:
+            continue
+        try:
+            day = date(_local_payment_date(f.transaction_time).year, int(m[1]), int(m[2]))
+        except ValueError:
+            continue
+        markers[day,m[3]].append(f)
+
+    def exact(day, tag, total):
+        hits = markers[day,tag]
+        if total == 0:
+            return not hits
+        if total < 0 or len(hits) != 1:
+            return False
+        f = hits[0]
+        allowed = ("refill_compensation",) if tag == "b流水" else ("pending_review","refill_transfer")
+        return (f.account == "主力号" and f.transaction_no and counts[f.transaction_no] == 1
+                and f.transaction_no not in reverted and f.reconciliation_status == "open"
+                and f.reconciliation_type in allowed and -f.amount == total
+                and _local_payment_date(f.transaction_time) >= day)
+
+    for (old, target), part in grouped.items():
+        if any(d in alternate_days or collisions[d] > 1 for d in (old,target)):
+            continue
+        orders = db.scalars(select(Order).where(Order.order_no.in_([r.order_no for r in part]))).all()
+        by_no = {o.order_no:o for o in orders}
+        if len(orders) != len(part) or any(
+                r.order_no not in by_no or not by_no[r.order_no].is_refill
+                or by_no[r.order_no].order_date != old or by_no[r.order_no].status != "signed"
+                or by_no[r.order_no].paid_amount != r.order_amount or by_no[r.order_no].refund_amount != 0
+                for r in part):
+            continue
+        amount = sum(r.order_amount for r in part)
+        commission = sum(r.commission for r in part)
+        shifts = [(old, -amount, -commission), (target, amount, commission)]
+        if all(expected.get(d,0)+a == paid.get(d,0) and commissions.get(d,0)+c == fees.get(d,0)
+               and exact(d, "b流水", paid.get(d,0)) and exact(d, "Y", fees.get(d,0))
+               for d,a,c in shifts):
+            for d,a,c in shifts:
+                expected[d] += a
+                commissions[d] += c
+
+
 def run_refill_transfer(
     db: Session, *,
     period_start: Optional[date] = None,
@@ -814,6 +905,7 @@ def run_refill_transfer(
         target = tr_amt if row.kind == "order_amount" else tr_comm
         target[row.business_date] += row.amount
 
+    _reviewed_settlement_days(db, ref_amt, ref_comm, tr_amt, tr_comm, alternate_days)
     # 3. 逐业务日对比: 订单额一条 + 佣金一条
     diffs: list[ReconciliationDiff] = []
     for d in sorted(set(ref_amt) | set(ref_comm) | set(tr_amt) | set(tr_comm)):
