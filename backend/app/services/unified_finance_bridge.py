@@ -162,6 +162,10 @@ def _time(value,day):
 def _timestamps(snapshot, ds):
     raw={"alipay:"+str(i["id"]):i.get("transaction_time") for i in
          snapshot.get("tables",{}).get("alipay_flows",[]) if "id" in i}
+    for e in ds["cash_events"]:
+        proof = e.get("direction_basis") or {}
+        if proof.get("basis") == "balance_withdrawal":
+            raw[e["id"]] = proof["transaction_time"]
     return {e["id"]:_time(raw.get(e["id"]),e["date"]) for e in ds["cash_events"]}
 
 
@@ -220,7 +224,7 @@ def inputs(calc,result,snapshot=None):
     basis={r["id"]:r.get("direction_basis") or {} for r in ds.get("cash_events",[])}
     for e in ds.get("cash_ledger",ds.get("cash_events",[])):
         proof=basis.get(e["id"],{})
-        source="余额差" if "opening_cents" in proof else "还款" if proof.get("source_category")=="credit_repayment" else "原账单"
+        source="余额差" if "opening_cents" in proof else "余额提现" if proof.get("basis")=="balance_withdrawal" else "还款" if proof.get("source_category")=="credit_repayment" else "原账单"
         row=calc.base_row(dict(id=e["id"],month=e["date"][:7]))
         row.update({"内容/订单":e["id"], "日期":e["date"],"账户":e["account_id"],
                     "流水编号":e["id"],"收支类型":"内部划转" if e.get("kind")=="internal_transfer" else "其他流水",
@@ -256,7 +260,7 @@ def install(calc):
                  +inventory_sum("库存组","=")+','+inventory_sum("订单编号","!=")+')/100,"待核金额")')
     k=LEDGER
     basis,prior,current,raw=[calc.ref(k,col) for col in ("原件依据","前笔余额分","本笔余额分","原流水分")]
-    signed=calc.formula(k,"有符号分",f'IF({basis}="余额差",{current}-{prior},IF({basis}="还款",0-ABS({raw}),{raw}))')
+    signed=calc.formula(k,"有符号分",f'IF({basis}="余额差",{current}-{prior},IF(OR({basis}="还款",{basis}="余额提现"),0-ABS({raw}),{raw}))')
     st,flow,fund=[calc.ref(k,col) for col in ("原件状态","收支方向","资金状态")]
     signed=calc.formula(k,"实动分",f'IF(OR(AND({st}="交易关闭",{flow}="不计收支",{fund}=""),AND({st}="已申请代付",{flow}="支出",{fund}="待支出")),0,{signed})')
     calc.formula(k,"收支金额",f'{signed}/100')

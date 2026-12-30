@@ -470,7 +470,7 @@ EDGES = [
 # not new workflow steps and not an assertion that a deployment has run them.
 NODES += [
     node('after.remark','支付宝客户退款备注','after','keyword / unique order / actual amount','services/customer_refund_remark.py','def resolve','差价和售后关键词；订单号任意位置；冲突和金额不符保留待核对。'),
-    node('after.alipay_import','支付宝原始流水导入','after','AlipayFlow.platform_order_no','services/alipay_import.py','def import_alipay_rows','企业账单按CSV列名与完整引号记录读入，错列、非法金额、收支冲突整批拒绝。同号同类同额另核交易后余额，缺余额不推定多笔。保留原始关联字段、备注与实付，只补派生订单号。'),
+    node('after.alipay_import','支付宝原始流水导入','after','AlipayFlow.platform_order_no','services/alipay_import.py','def import_alipay_rows','企业账单按CSV列名与完整引号记录读入，错列、非法金额、收支冲突整批拒绝。同号同类同额另核交易后余额，缺余额不推定多笔。保留原始关联字段、备注与实付。手机余额实时提现核成功状态和商家单号，异向同号不重导。'),
     node('after.excel_import','支付宝表格导入','after','AlipayFlow.platform_order_no','services/excel_importer.py','def _commit_alipay_flows','同一备注规则，不改变原始流水金额。'),
     node('after.classify','客户支出分类','after','reconciliation_type','services/smart_matching_service.py','def _classify','差价退款优先于货款；内部转账和人工/已确认关联保护。'),
     node('after.ledger','个人支付宝售后关联账','after','AfterSalesPaymentLink','services/aftersales_payment_link_service.py','def persist_scan','唯一真实订单自动关联；明确旧订单号的差价补偿可关联已取消订单；不改订单退款状态。'),
@@ -807,13 +807,13 @@ NODES += [
         'services/unified_finance_purchase_formulas.py','def install',
         '整票、期间总额与本单分摊分列；飞书按原额原量、向下取整及最大余数分尾差；实际费用引用分摊公式，Python独立复核。'),
 ]
-NODES += [node('finance.unified_cash_direction','手机原账单还款方向依据','finance',
+NODES += [node('finance.unified_cash_direction','手机原账单还款与提现方向依据','finance',
     'cash_direction_evidence / normalized.cash_events.direction_basis',
     'services/unified_finance_cash_direction.py','def repayment_corrections',
-    '只认账户余额成功还信用卡原件；账户、流水号、金额、时间唯一相符。仅更正规范化资金方向，原表不改，非费用本金不再扣利润。')]
+    '余额还信用卡或实时提现须有成功原件。提现另核商家号和逐笔时间，原表保留，银行卡到账单独核对。')]
 EDGES += [
     edge('finance.unified_cash_direction','finance.unified_source','原件更正资金方向','逐笔原交易身份及原件hash一致',
-        '旧金额和更正依据同时保留，身份变化待核，未将全部不计收支变成零','services/unified_finance_source.py','def build_snapshot'),
+        '保留原金额，提现在飞书流水表按原方向依据计算流出，未配银行卡不算已到账。','services/unified_finance_source.py','def build_snapshot'),
     edge('finance.unified_runtime','finance.unified_cash_direction','每批读取当前原件凭据','cash-direction-evidence.json',
         '文件变动参与来源指纹与发布前复核，不存解压密码','services/unified_finance_runtime.py','def capture_live'),
 ]

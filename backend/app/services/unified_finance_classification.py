@@ -412,7 +412,9 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
                              +'，核实是否内部划账或退款，不追加成本')
         if event.get('direction_basis'):
             proof = event['direction_basis']
-            parts.append(f"原导入{proof['original_amount_cents']/100:.2f}元，按手机原账单核为{event['amount_cents']/100:.2f}元；信用卡还款不重复扣费用")
+            label = ('余额提现，银行卡到账另核' if proof.get('basis') == 'balance_withdrawal'
+                     else '信用卡还款不重复扣费用')
+            parts.append(f"原导入{proof['original_amount_cents']/100:.2f}元，按手机原账单核为{event['amount_cents']/100:.2f}元；{label}")
             evidence.append('phone-statement:' + proof['document_sha256'])
         row = {**deepcopy(event), 'id': identity, 'name': event.get('name') or identity, 'category': shown,
             'direction': '支出',

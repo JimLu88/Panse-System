@@ -643,6 +643,11 @@ proofs based on import counters or account_balances' legacy default zeros.
             if correction and event.get('direction_basis') == correction and event.get('amount_cents') == correction['amount_cents']:
                 # Only this private comparison copy follows revalidated original
                 # evidence. The imported row and its wrong sign remain archived.
+                if correction.get("basis") == "balance_withdrawal":
+                    if event.get('date') != correction['transaction_time'][:10]:
+                        problem('raw_normalized_cash_date_conflict')
+                        continue
+                    row['transaction_time'] = correction['transaction_time']
                 row['amount']=str(Decimal(correction['amount_cents'])/100)
                 direction_recovered.setdefault(account,[]).append({'source_id':event['source_id'],
                     'date':event['date'], 'direction_basis':copy.deepcopy(correction)})

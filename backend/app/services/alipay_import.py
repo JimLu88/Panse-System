@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from io import StringIO
 from typing import Any, Optional
@@ -210,7 +210,7 @@ def import_alipay_personal_csv(
     结构: 前导 4 行(标题「支付宝交易记录明细查询」/账号/起止日期/分隔线) + 列头
       (交易号,商家订单号,交易创建时间,付款时间,…,类型,交易对方,商品名称,金额（元）,收/支,交易状态,…,备注,资金状态) +
       数据行 + 页脚(已收入/已支出合计/导出时间)。
-    金额（元）**无符号**, 由『收/支』定正负: 支出→负 / 收入→正 / 不计收支→正(中性)。无余额列。
+    金额（元）**无符号**, 由『收/支』定正负: 支出→负 / 收入→正 / 不计收支一般保留无符号原值，已证实余额提现单列。无余额列。
 
     变体「电子客户回单」(2026-07-11): 主力号 App/网页导出的交易明细, 列头以「交易时间」开头
       (交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注),
@@ -228,7 +228,10 @@ def import_alipay_personal_csv(
     if hdr_idx is None:
         report.errors.append("非支付宝个人交易记录格式 (未找到『交易号…收/支』列头)")
         return report
-    header = [h.strip() for h in lines[hdr_idx].split(",")]
+    from app.services.unified_finance_cash_direction import is_balance_withdrawal
+    records = csv.reader(StringIO("\n".join(lines[hdr_idx:])))
+    header = [h.strip() for h in next(records)]
+    mobile = "交易订单号" in header and "交易分类" in header
 
     def col(sub: str) -> Optional[int]:
         return next((i for i, h in enumerate(header) if sub in h), None)
@@ -247,11 +250,13 @@ def import_alipay_personal_csv(
         ci["商品名称"] = col("商品说明")
     _SKIP_PREFIXES = ("---", "已收入", "待收入", "已支出", "待支出", "导出时间", "用户:", "合计")
     rows: list[dict[str, Any]] = []
-    for ln in lines[hdr_idx + 1:]:
-        s = ln.strip()
-        if not s or s.startswith(_SKIP_PREFIXES):
+    withdrawals = {}
+    prior = set()
+    china = timezone(timedelta(hours=8))
+    for record in records:
+        cells = [c.strip() for c in record]
+        if not cells or not cells[0] or cells[0].startswith(_SKIP_PREFIXES):
             continue
-        cells = [c.strip() for c in ln.split(",")]
 
         def g(k: str) -> Optional[str]:
             i = ci.get(k)
@@ -262,7 +267,18 @@ def import_alipay_personal_csv(
             continue
         mag = _decimal(g("金额")) or Decimal("0")
         direction = (g("收/支") or "").strip()
-        amount = -mag if direction == "支出" else mag   # 收入/不计收支 → 正
+        withdrawal = mobile and is_balance_withdrawal(dict(zip(header, cells)))
+        if withdrawal:
+            timestamp = _datetime(g("交易创建时间"))
+            if (not mag.is_finite() or mag <= 0 or mag >= Decimal("1e12") or mag % Decimal("0.01")
+                    or len(header) != len(cells) or len(set(filter(None, header))) != len(list(filter(None, header)))
+                    or not g("商家订单号") or not timestamp or len(g("交易创建时间")) < 19
+                    or len(no) != 32 or not no.isascii() or not no.isdigit()
+                    or no[:8] != timestamp.strftime("%Y%m%d")):
+                report.errors.append("余额提现原件字段不完整，停止导入并核对")
+                return report
+            withdrawals[no] = (mag, g("商家订单号"), timestamp)
+        amount = -mag if direction == "支出" or withdrawal else mag
         rows.append({
             "transaction_no": no,
             "transaction_time": g("交易创建时间"),
@@ -270,9 +286,40 @@ def import_alipay_personal_csv(
             "counterparty": g("交易对方"),
             "amount": amount,
             "related_order_no": g("商家订单号"),
+            **({"reconciliation_type": "internal_transfer"} if withdrawal else {}),
             "remark": (" ".join(x for x in (g("商品名称"), g("备注")) if x)[:500]) or None,
         })
-    report = import_alipay_rows(db, rows, account=account, report=report, commit=commit)
+    if withdrawals:
+        # The legacy key includes the sign. Never create a second, negative copy
+        # alongside an earlier unsigned import. Historical rows use the evidence layer.
+        for row in rows:
+            number = row['transaction_no']
+            if number in withdrawals and (row.get('reconciliation_type') != 'internal_transfer'
+                    or (-row['amount'], row.get('related_order_no'), _datetime(row['transaction_time'])) != withdrawals[number]):
+                report.errors.append("同号提现的金额或商家单号冲突，未写入")
+                return report
+        existing = db.execute(select(AlipayFlow).where(AlipayFlow.account == account,
+            AlipayFlow.transaction_no.in_(withdrawals))).scalars().all()
+        for saved in [*existing, *getattr(db, 'new', ())]:
+            if (not isinstance(saved, AlipayFlow) or saved.account != account
+                    or saved.transaction_no not in withdrawals):
+                continue
+            mag, merchant, timestamp = withdrawals[saved.transaction_no]
+            observed = saved.transaction_time
+            if observed and observed.tzinfo:
+                observed = observed.astimezone(china).replace(tzinfo=None)
+            if (saved.transaction_no in prior or observed != timestamp
+                    or saved.amount != -mag or saved.related_order_no != merchant
+                    or saved.transaction_type != "账户存取"):
+                report.errors.append("已存在同号异向或冲突流水，保留原记录，未重复导入提现")
+                return report
+            prior.add(saved.transaction_no)
+        for row in rows:
+            if row['transaction_no'] in withdrawals:
+                row['transaction_time'] = withdrawals[row['transaction_no']][2].replace(tzinfo=china)
+    incoming = [r for r in rows if r['transaction_no'] not in prior]
+    report.skipped_duplicate += len(rows) - len(incoming)
+    report = import_alipay_rows(db, incoming, account=account, report=report, commit=commit)
     if not commit:
         db.flush()
     report.daily_reconciliation = _reconcile_personal_daily(db, rows, account=account)

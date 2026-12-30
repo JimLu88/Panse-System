@@ -6,6 +6,47 @@ from datetime import datetime, timezone, timedelta
 from app.services.unified_finance_pricing import money_cents
 
 
+_CHINA = timezone(timedelta(hours=8))
+
+
+def is_balance_withdrawal(original):
+    """A neutral receipt is a debit only with the explicit successful balance withdrawal fields."""
+    return (original.get('交易分类') == '账户存取'
+            and original.get('商品说明') == '提现-实时提现'
+            and original.get('收/支') == '不计收支'
+            and original.get('收/付款方式') == '余额'
+            and original.get('交易状态') == '交易成功')
+
+
+def _withdrawal_time(entry, row, recorded):
+    original = entry['original']
+    timestamp = original.get('交易时间')
+    if not isinstance(timestamp, str) or len(timestamp) != 19:
+        return None
+    stamp = datetime.fromisoformat(timestamp)
+    if stamp.tzinfo is not None or not recorded:
+        return None
+    # Old local-time-as-UTC imports need explicit, row-bound proof, never a fuzzy time window.
+    legacy = entry.get('legacy_match')
+    if legacy is not None:
+        if (legacy != {'id': row['id'], 'recorded': recorded.isoformat()}
+                or recorded != stamp + timedelta(hours=8)):
+            return None
+    elif recorded != stamp:
+        return None
+    number = str(original.get('交易订单号') or '')
+    merchant = original.get('商家订单号')
+    if (not re.fullmatch(r'[0-9]{32}', number) or number[:8] != stamp.strftime('%Y%m%d')
+            or not isinstance(merchant, str) or not merchant.strip()
+            or row.get('related_order_no') != merchant
+            or row.get('transaction_type') != '账户存取'
+            or row.get('remark') != '提现-实时提现'
+            or row.get('reconciliation_status') != 'open'
+            or row.get('reconciliation_type') not in ('pending_review', 'internal_transfer', None, '')):
+        return None
+    return stamp.replace(tzinfo=_CHINA).isoformat()
+
+
 def repayment_corrections(tables, evidence):
     if evidence is None:
         return {}, []
@@ -25,7 +66,12 @@ def repayment_corrections(tables, evidence):
         digest = entry.get('document_sha256', '')
         if not re.fullmatch('[a-f0-9]{64}', digest) or digest not in documents:
             raise ValueError('missing_phone_repayment_original_document')
-        if (original.get('交易分类') != '信用借还' or original.get('商品说明') != '信用卡还款'
+        withdrawal = is_balance_withdrawal(original)
+        if withdrawal and (not isinstance(documents[digest], dict)
+                           or documents[digest].get('verified_original') is not True
+                           or entry.get('account') != '主力号'):
+            raise ValueError('unverified_phone_withdrawal')
+        if not withdrawal and (original.get('交易分类') != '信用借还' or original.get('商品说明') != '信用卡还款'
                 or original.get('收/支') != '不计收支' or original.get('收/付款方式') != '账户余额'
                 or original.get('交易状态') != '还款成功'):
             raise ValueError('unsupported_phone_repayment_direction')
@@ -38,7 +84,11 @@ def repayment_corrections(tables, evidence):
             recorded = datetime.fromisoformat(str(row.get('transaction_time'))) if row else None
             if recorded and recorded.tzinfo:
                 recorded = recorded.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
-            same_time = recorded == datetime.fromisoformat(original['交易时间'])
+            if withdrawal:
+                timestamp = _withdrawal_time(entry, row, recorded) if row else None
+                same_time = timestamp is not None
+            else:
+                same_time = recorded == datetime.fromisoformat(original['交易时间'])
         except (ValueError, TypeError):
             saved, same_time = None, False
         if (not row or row.get('account') != entry.get('account')
@@ -46,9 +96,16 @@ def repayment_corrections(tables, evidence):
                 or counts[(row.get('account'), row.get('transaction_no'))] != 1
                 or saved not in (amount, -amount) or not same_time
                 or row.get('balance') is not None
-                or row.get('reconciliation_type') not in ('pending_review', 'other', 'personal', 'credit_repayment', None, '')
-                or row.get('platform_order_no') or row.get('related_order_no')):
+                or row.get('platform_order_no')
+                or (not withdrawal and (row.get('related_order_no') or row.get('reconciliation_type')
+                    not in ('pending_review', 'other', 'personal', 'credit_repayment', None, '')))):
             gaps.append(key)
+            continue
+        if withdrawal:
+            corrections[key] = {'amount_cents': -amount, 'source_category': 'internal_transfer',
+                'basis': 'balance_withdrawal', 'original_amount_cents': saved,
+                'document_sha256': digest, 'transaction_no': original['交易订单号'],
+                'transaction_time': timestamp, 'reason': '余额实时提现成功，支付宝流出，银行卡到账另核'}
             continue
         corrections[key] = {'amount_cents': -amount, 'source_category': 'credit_repayment',
             'original_amount_cents': saved, 'document_sha256': digest,

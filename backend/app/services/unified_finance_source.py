@@ -314,7 +314,7 @@ class _Normalizer:
         self.cash_direction_overrides, direction_gaps = repayment_corrections(
             self.tables, source.get('cash_direction_evidence'))
         for key in direction_gaps:
-            self.gap('cash_direction_evidence_stale', '手机还款原件与当前流水不一致，保留原值并核对', key=key)
+            self.gap('cash_direction_evidence_stale', '手机资金原件与当前流水不一致，保留原值并核对', key=key)
         from app.services.unified_finance_settlement_evidence import service_bills, installation_match_reviews
         installation_reviews = installation_match_reviews(self.tables, source.get('installation_match_evidence'))
         self.service_bill_index = service_bills(self.tables, self.as_of, installation_reviews=installation_reviews)
@@ -470,6 +470,9 @@ class _Normalizer:
                 "scope": "date_only_existing_signed_amount_preserved"}
 
     def cash_timestamp(self, row):
+        direction = self.cash_direction_overrides.get(str(row.get("id")), {})
+        if direction.get("basis") == "balance_withdrawal":
+            return direction["transaction_time"]
         if row.get("id") in self.statement_dates:
             return self.statement_dates[row["id"]]["transaction_time"]
         return (row.get("transaction_time") if iso_day(row.get("transaction_time")) else
