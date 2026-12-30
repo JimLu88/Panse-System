@@ -2274,8 +2274,15 @@ class _Normalizer:
                  action="在待核销款项表关联原订单或费用；确属额外费用时按凭据新增，不能按同类总额猜配")
 
     def normalize_purchases(self):
+        from app.services.unified_finance_purchase_evidence import purchase_mirrors
+        mirrors = purchase_mirrors(self.tables, self.as_of)
         groups = defaultdict(list)
         for row in self.tables.get("part_purchases", []):
+            summary = mirrors.get(str(row.get("id")))
+            if summary:
+                self.n["manual_decisions"].append({**summary, "source_id": f"part_purchases:{row['id']}",
+                    "decision": "重复付款汇总保留原件，按同一笔付款的纸单明细统计；未分配部分仍待核"})
+                continue
             purchase_day = iso_day(row.get("purchase_date"))
             if purchase_day and purchase_day > self.as_of:
                 continue

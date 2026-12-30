@@ -42,13 +42,86 @@ def allocation_operands(amount, quantities):
         'allocated_cents': parts[key][0] + int(ranking.index(key) < tail)} for key in parts}
 
 
+def purchase_mirrors(tables, cutoff):
+    """Identify an imported Alipay summary duplicated by a complete paper split.
+
+    A matching amount alone is insufficient. Returned or independently used
+    lines cannot be projected as a summary. Never modify the captured records.
+    """
+    groups, flows = defaultdict(list), defaultdict(list)
+    for row in tables.get('part_purchases', []):
+        if row.get('alipay_flow_no'):
+            groups[row['alipay_flow_no']].append(row)
+    if not any(len(v) > 2 for v in groups.values()):
+        return {}
+    for flow in tables.get('alipay_flows', []):
+        if flow.get('transaction_no') in groups:
+            flows[flow['transaction_no']].append(flow)
+    linked = {str(r.get('purchase_id')) for t in ('purchase_cost_links', 'purchase_cost_sources')
+              for r in tables.get(t, [])}
+    linked.update(str(r.get('part_purchase_id')) for r in tables.get('order_accessory_items', []))
+    linked.update(str(r.get('source_id')) for r in tables.get('inventory_lock_ledger', [])
+                  if r.get('source_kind') in ('purchase', 'part_purchase'))
+    returned = {r.get('related_purchase_no') for r in tables.get('part_returns', [])}
+    result = {}
+    for number, rows in groups.items():
+        if len(rows) < 3 or len(flows[number]) != 1:
+            continue
+        flow = flows[number][0]
+        try:
+            head, = [r for r in rows if r.get('purchase_type') == '配件采购(已知供应商)']
+            detail = [r for r in rows if r is not head]
+            tail, = [r for r in detail if r.get('purchase_type') == '岩板纸单待分配']
+            ordered = [r for r in detail if r is not tail]
+            text = flow.get('remark')
+            if (flow.get('related_order_no') or flow.get('platform_order_no')
+                    or flow.get('reconciliation_type') not in (None, '', 'parts', 'boguan_payment')
+                    or flow.get('transaction_type') != '即时到账交易'):
+                continue
+            paid = iso_day(flow['transaction_time'])
+            total = -money_cents(flow['amount'])
+            if (not number.strip() or not flow.get('id') or flow.get('account') != '主力号'
+                    or not text or '岩板' not in text or head.get('remark') != '支付宝流水备注（原文）：' + text
+                    or head.get('related_order_no') or tail.get('related_order_no')
+                    or not head.get('material_code') or not head.get('supplier')
+                    or iso_day(head.get('purchase_date')) != paid or not paid or paid > cutoff
+                    or total <= 0 or _amount(head['amount']) != total
+                    or sum(_amount(r['amount']) for r in detail) != total
+                    or len({r.get('id') for r in rows}) != len(rows)
+                    or len({r.get('purchase_no') for r in rows}) != len(rows)
+                    or len({r.get('related_order_no') for r in ordered}) != len(ordered)
+                    or any(not r.get('related_order_no') or r.get('purchase_type') != '岩板纸单逐单已付'
+                           for r in ordered)
+                    or any(not r.get('id') or not r.get('purchase_no') or str(r['id']) in linked
+                           or r['purchase_no'] in returned or r.get('source_file_id') or r.get('tracking_no')
+                           or r.get('payment_method') != '支付宝' or r.get('payment_status') != 'paid'
+                           or r.get('material_code') != head['material_code']
+                           or r.get('supplier') != flow.get('counterparty')
+                           or iso_day(r.get('payment_date')) != paid
+                           or not iso_day(r.get('purchase_date')) <= paid
+                           or not r.get('qty') or Fraction(str(r['qty'])) <= 0
+                           or Fraction(str(r['qty'])) * _amount(r['unit_price']) != _amount(r['amount'])
+                           or _amount(r['amount']) <= 0 or _amount(r['total_amount']) != _amount(r['amount'])
+                           or _amount(r.get('freight') or '0') != 0 for r in rows)):
+                continue
+            from app.services.unified_finance_hash import canonical_digest
+            result[str(head['id'])] = dict(summary_id=head['id'], flow_id=flow['id'],
+                payment_proof=canonical_digest({k: flow.get(k) for k in ('id', 'account', 'transaction_no',
+                    'amount', 'transaction_time', 'counterparty', 'remark', 'transaction_type')}),
+                detail_ids=sorted(r['id'] for r in detail), amount_cents=total)
+        except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
+            continue
+    return result
+
+
 def _rock_slips(snapshot, rows, eligible, cash, components):
     """Use only paid, order-specific lines of a balanced slip. Never consume its remainder."""
     from datetime import date
     from decimal import Decimal
     from app.services.verified_parts_cost import recorded_rock_allowance
     t, n = snapshot['tables'], snapshot['normalized']
-    lines = t['part_purchases']
+    mirrors = purchase_mirrors(t, snapshot.get('as_of'))
+    lines = [r for r in t['part_purchases'] if str(r.get('id')) not in mirrors]
     slips = [p for p in lines if p.get('purchase_type') == '岩板纸单逐单已付']
     for p in slips:
         oid, number = p.get('related_order_no'), p.get('alipay_flow_no')

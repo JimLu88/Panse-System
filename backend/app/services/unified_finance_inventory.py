@@ -250,10 +250,15 @@ def normalize_inventory(snapshot, *, policy=None, evidence=None):
                 "locked_units": locked, "defective_units": defective, "source_id": key,
                 "source_hash": digest(row), "as_of": cutoff})
 
+    from app.services.unified_finance_purchase_evidence import purchase_mirrors
+    mirrors = purchase_mirrors(tables, cutoff)
+    if mirrors and any(str(r.get("purchase_id")) in mirrors for k in ("event_links", "cost_versions")
+                       for r in evidence.get(k, [])):
+        raise ValueError("summary_inventory_conflict")
     # Line amounts are never replaced by a repeated invoice header total.
     purchases = []
     for key, row in source_rows.items():
-        if not key.startswith("part_purchases:"):
+        if not key.startswith("part_purchases:") or str(row.get("id")) in mirrors:
             continue
         try:
             qty = units(row.get("qty"))
@@ -447,7 +452,8 @@ def normalize_inventory(snapshot, *, policy=None, evidence=None):
     return {"schema": SCHEMA, "as_of": cutoff, "policy": policy, "groups": list(groups.values()),
         "purchases": purchases, "purchase_allocations": allocations, "events": events,
         "openings": copy.deepcopy(evidence.get("openings", [])), "source_positions": positions,
-        "supplier_returns": returns, "exceptions": errors, "input_hash": digest({"tables": financial_tables(
+        "supplier_returns": returns, "exceptions": errors, "input_hash": digest({
+            **({"purchase_summary_proofs": mirrors} if mirrors else {}), "tables": financial_tables(
             {name: tables[name] for name in INPUT_TABLES if name in tables}),
             "policy": policy, "evidence": evidence, "as_of": cutoff})}
 
