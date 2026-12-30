@@ -311,14 +311,21 @@ export default function CashFlowPage() {
                         onChange={(e) => setTaxPaid((prev) =>
                           e.target.checked ? Array.from(new Set([...prev, q.quarter])) : prev.filter((x) => x !== q.quarter))}
                       >
-                        {q.quarter}：¥{Number(q.tax).toLocaleString()}（勾选=已缴纳）
+                        {q.quarter} 预计 ¥{Number(q.tax).toLocaleString()}（确认整季已缴清）
                       </Checkbox>
+                    )}
+                    {!q.is_current && q.outstanding != null && (
+                      <Text type="secondary">
+                        {' '}已核付款 ¥{Number(q.verified_payments).toLocaleString()}，已抵 ¥{Number(q.applied).toLocaleString()}，
+                        仍预留 ¥{Number(q.outstanding).toLocaleString()}
+                        {Number(q.verified_payments) > Number(q.tax) && !q.paid && '（超过预计，核对申报单）'}
+                      </Text>
                     )}
                   </div>
                 ))}
               </div>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                税费 = 成交销售 × 2%，每季度缴一次（口径从支付宝出账看）。当季永远计入减项（未缴）；上季缴完就勾上，立即从减项去掉。
+                当季全额预留。过季只抵已体现在余额里的销售税款。预留为零不代表整季已缴清。
               </Text>
             </div>
           )}

@@ -192,6 +192,11 @@ def snapshot_from_session(db) -> dict:
         if tables.get('wanshifu_orders'):
             from app.services.unified_finance_settlement_evidence import snapshot_installation_reviews
             installation_evidence = snapshot_installation_reviews(db, tables)
+        tax_evidence = {}
+        if "data_exceptions" in available and any(
+                r.get("reconciliation_type") == "tax" for r in tables.get("alipay_flows", [])):
+            from app.services.sales_tax_payment import capture as capture_sales_tax
+            tax_evidence = capture_sales_tax(db)
         supplier_monthly_bills = []
         if 'supplier_bill_intakes' in available:
             from app.services.supplier_bill_intake import snapshot_completed_monthly_bills
@@ -209,6 +214,8 @@ def snapshot_from_session(db) -> dict:
     if any(posted_scope(r) for r in tables.get("account_balances", [])):
         out_raw["promotion_statement_evidence"] = capture(
             tables.get("imported_files", []), tables.get("promotion_flows", []))
+    if tax_evidence:
+        out_raw["verified_tax_evidence"] = tax_evidence
     if supplier_monthly_bills:
         out_raw["supplier_monthly_bill_evidence"] = supplier_monthly_bills
     return out_raw
@@ -2289,8 +2296,6 @@ class _Normalizer:
 
 
     def normalize_period_expenses(self):
-        from app.services.unified_finance_settlement_evidence import tax_cash_evidence
-        self.record_settlement_clearing(tax_cash_evidence(self.tables, self.n["cash_events"], self.n["components"]))
         # Promotion consumption is not the top-up that funded the platform.
         from app.services.promotion_statement import card_returns
         card_credits, pending = card_returns(self.tables.get("promotion_flows", []), self.as_of)
@@ -2468,7 +2473,21 @@ class _Normalizer:
             self.allocate_payment(event, cid, amount, cid)
             self.claimed_expense_flows.add(event["id"])
 
+    def clear_sales_tax(self):
+        # Historical expense tax is built after regular cash classification.
+        # Wait for both sets of provisions before matching the original payment.
+        from app.services.unified_finance_settlement_evidence import tax_cash_evidence
+        events = [event for event, _ in self.tax_candidates]
+        self.record_settlement_clearing(tax_cash_evidence(
+            self.tables, events, self.n["components"], self.source.get("verified_tax_evidence"),
+            self.claimed_expense_flows))
+        for event, category in self.tax_candidates:
+            if event["id"] not in self.claimed_expense_flows:
+                self.overlap_candidate("cash-cost:" + event["id"].split(":")[-1], event["date"][:7],
+                    category, -event["amount_cents"], event["source_id"], event)
+
     def normalize_flow_expenses(self):
+        self.tax_candidates = []
         # Explicit flow classifications are projected into their existing ERP
         # categories. Pending personal-card purchases remain a named reserve.
         from app.services.unified_finance_settlement_evidence import refund_covered_aftersales, fully_refunded_pending_purchases
@@ -2566,6 +2585,9 @@ class _Normalizer:
                     self.gap("expense_category_unverified", "付款内容未核清，按实际支出保守计入待核杂费",
                         key=key, reserve=-event["amount_cents"], component=key)
             elif rule['route'] == 'overlap':
+                if recon == "tax":
+                    self.tax_candidates.append((event, rule['category']))
+                    continue
                 self.overlap_candidate(f"cash-cost:{row.get('id')}", event["date"][:7], rule['category'],
                     -event["amount_cents"], event["source_id"], event)
         self.n["beech_freight_summary"] = {
@@ -2942,6 +2964,7 @@ class _Normalizer:
         self.deduplicate_platform_fee_aftersales()
         from app.services.unified_finance_historical_expenses import normalize as historical_expenses
         historical_expenses(self)
+        self.clear_sales_tax()
         from app.services.unified_finance_platform_extras import normalize as platform_extras
         platform_extras(self)
         self.n["parameter_snapshot"] = [{"id":"rules","rules":copy.deepcopy(self.n["order_rule_parameters"])}]
@@ -3079,6 +3102,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
                            "product_lineage_evidence":normalizer.product_lineage_evidence}
     if raw.get("promotion_statement_evidence"):
         source_identity["promotion_statement_evidence"] = raw["promotion_statement_evidence"]
+    if raw.get("verified_tax_evidence"):
+        source_identity["verified_tax_evidence"] = raw["verified_tax_evidence"]
     if monthly_bill_evidence:
         source_identity['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     if status_evidence:
@@ -3093,6 +3118,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
               "product_lineage_evidence":normalizer.product_lineage_evidence}
     if raw.get("promotion_statement_evidence"):
         fin_id["promotion_statement_evidence"] = raw["promotion_statement_evidence"]
+    if raw.get("verified_tax_evidence"):
+        fin_id["verified_tax_evidence"] = raw["verified_tax_evidence"]
     if monthly_bill_evidence:
         fin_id['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     financial_fingerprint = _digest(fin_id)
@@ -3117,6 +3144,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
             "supplement_observed_at": extra.get("observed_at")}
     if raw.get("promotion_statement_evidence"):
         result["promotion_statement_evidence"] = raw["promotion_statement_evidence"]
+    if raw.get("verified_tax_evidence"):
+        result["verified_tax_evidence"] = raw["verified_tax_evidence"]
     if monthly_bill_evidence:
         result['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     if status_evidence:

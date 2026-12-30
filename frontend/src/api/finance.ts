@@ -760,6 +760,9 @@ export async function downloadBulkReconXlsx(dateFrom: string, dateTo: string) {
 export interface TaxQuarter {
   quarter: string;      // "2026-Q1"
   tax: string;          // 该季销售税额
+  verified_payments?: string;
+  applied?: string;
+  outstanding?: string;
   is_current: boolean;  // 当季(恒计, 不可标已缴)
   paid: boolean;        // 上季手选已缴(不计入减项)
 }

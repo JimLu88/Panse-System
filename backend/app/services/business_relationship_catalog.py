@@ -435,6 +435,8 @@ EDGES = [
     edge('settlement.payment','settlement.reverse','按原支付记录冲销','明确反结算动作','不删除真实交易事实','services/factory_settlement_service.py','def reverse_settlement'),
     edge('settlement.period','finance.profit','期间口径','月/期间边界','锁定期间不能因结构分析重算','services/accounting_period_service.py',evidence='review'),
     edge('settlement.expense','finance.profit','期间费用归集','费用类型和日期','未分配费用不编造单件成本','services/order_financials.py','def accounting_summary',evidence='review'),
+    edge('finance.wallet_sales_tax','finance.unified_source','销售税所属期核销','同一快照核对税种、原交易及所属期','不替换订单税额，超额单列，付款不重复记费用','services/unified_finance_settlement_evidence.py','def tax_cash_evidence',kind='protect'),
+    edge('finance.wallet_sales_tax','finance.balance_display','过季已付销售税抵预留','付款日早于主力号余额日','不更改当季和人工已缴标记','services/cash_flow_service.py','def _tax_credits',kind='protect'),
     edge('marketing.promo','finance.unified_source','金卡退回原付款','同号、同钱包、原生记账时间、唯一支出与退回','跨月冲减原月，退回余额不另减充值，未知保留支出','services/promotion_statement.py','def card_returns',kind='protect'),
     edge('marketing.promo','finance.balance_source','万相台原单余额','推广原件与逐条流水一致','只认连续记账余额，不使用千牛推广子栏替代','services/promotion_statement.py','def windows',kind='protect'),
     edge('marketing.promo','finance.balance_display','推广截图范围','只接受账户总余额','子栏与保证金不能替代','services/vision_ocr_service.py','def parse_balance_screenshot',kind='protect'),
@@ -652,6 +654,7 @@ EDGES += [
 
 # New parallel ledger: no reverse edge writes amounts to legacy finance tables.
 NODES += [
+    node('finance.wallet_sales_tax','销售税付款原件','finance','交易号/手机原件/已核税种/所属期','services/sales_tax_payment.py','def capture','退款、重复、关联其他业务或凭证变化时禁止抵扣。'),
     node('finance.unified_source','统一财务原始快照','finance','原始单据/金额/费用归属/来源版本','services/unified_finance_source.py','def snapshot_from_session','每次独立可重复读只读事务；不启动旧对账、导入或业务写入。'),
     node('finance.unified_catalog_source','各页面来源目录','finance','白名单列/真实空表/缺来源','services/unified_finance_source_catalog.py','def capture_catalog_tables','只读业务资料；工具仅状态，不复制聊天、客户资料和凭据。'),
     node('finance.unified_price','产品历史计价依据','price','SKU版本/真实件数/物料单价','services/unified_finance_pricing.py','def resolve_order_pricing','计价单位不是生产件数；历史证据不齐不借当前低价释放成本。'),

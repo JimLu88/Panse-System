@@ -524,7 +524,7 @@ def confirmed_service_payment(tables, order, category, actual, cutoff):
             'coverage':'confirmed_service_total_equals_saved_actual_and_unique_order_payment'}
 
 
-def tax_cash_evidence(tables, cash_events, components):
+def tax_cash_evidence(tables, cash_events, components, verified=None, claimed=()):
     """Sales-tax payments consume the same period's retained tax provision.
 
     This does not declare the tax bill final or replace any order cost. Other
@@ -534,35 +534,40 @@ def tax_cash_evidence(tables, cash_events, components):
     pools = defaultdict(list)
     remaining = {}
     for c in components:
-        if c.get('category') == 'tax' and c.get('order_id'):
+        basis = c.get("source_basis") or {}
+        historical = (basis.get("rule") == "saved_historical_expense_detail_v1"
+                      and basis.get("sales_order_linked") is True
+                      and basis.get("rate_key") == "fin_tax_rate"
+                      and str(c.get("id", "")).startswith("historical-expense:"))
+        if c.get("category") == "tax" and (c.get("order_id") or historical):
             value = max(c.get('estimate_cents') or 0, c.get('conservative_cents') or 0)
             pools[c['month']].append(c['id'])
             remaining[c['id']] = value
+    from app.services.sales_tax_payment import period, scope as months_for
     result = {}
-    for event in sorted(cash_events, key=lambda e: (e.get('date', ''), e['id'])):
-        row = flows.get(event['id'], {})
-        text = str(row.get('remark') or '')
-        if (row.get('reconciliation_type') != 'tax' or event['amount_cents'] >= 0
-                or not any(w in text for w in ('开票税', '无票税'))
-                or any(w in text for w in ('印花', '罚', '滞纳', '所得税', '社保'))):
+    numbers = Counter(r.get("transaction_no") for r in flows.values())
+    # Match narrow month receipts first. A quarterly payment made earlier
+    # must not exhaust that month's provision while other months are unused.
+    def order(e):
+        row = flows.get(e["id"], {})
+        return ("季度" in str(row.get("remark") or ""), e.get("date") or "", e["id"])
+
+    for event in sorted(cash_events, key=order):
+        row = flows.get(event["id"], {})
+        text = str(row.get("remark") or "")
+        ref = row.get("transaction_no")
+        if (row.get("reconciliation_type") != "tax" or event["amount_cents"] >= 0
+                or event["id"] in claimed or event["id"] in result or event.get("kind") == "internal_transfer"
+                or not ref or numbers[ref] != 1 or row.get("related_order_no")):
             continue
-        year = int(event['date'][:4])
-        years = set(re.findall(r'(20\d{2})年', text))
-        if len(years) > 1:
+        proof = (verified or {}).get(str(row["id"]))
+        if proof is False:
             continue
-        if years:
-            year = int(next(iter(years)))
-        quarters = re.findall(r'第?([一二三四1234])季度', text)
-        months = set(int(m) for m in re.findall(r'(?<!\d)(1[0-2]|[1-9])月', text))
-        if quarters:
-            q = set('一二三四'.find(x) + 1 if x in '一二三四' else int(x) for x in quarters)
-            if len(q) != 1 or months:
-                continue
-            start = (next(iter(q)) - 1) * 3 + 1
-            months = set(range(start, start + 3))
-        if not months or max(months) > int(event['date'][5:7]) and year == int(event['date'][:4]):
-            continue  # no guessed prior-year rollover
-        scope = [f'{year}-{m:02d}' for m in sorted(months)]
+        key = period(text, event.get("date"), confirmed=bool(proof))
+        if not key or (proof and (proof["period"] != key or proof["paid_on"] != event["date"]
+                or proof["amount_cents"] != -event["amount_cents"] or row.get("account") != "主力号")):
+            continue
+        scope = months_for(key)
         ids = sorted(key for month in scope for key in pools[month])
         covered = min(-event['amount_cents'], sum(remaining[key] for key in ids))
         if not covered:

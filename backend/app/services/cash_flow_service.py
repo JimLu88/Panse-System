@@ -408,7 +408,21 @@ def _tax_paid_quarters(db: Session) -> set:
         return set()
 
 
-def _quarterly_tax(db: Session, *, today: Optional[date] = None) -> dict:
+def _tax_credits(db, today, balances):
+    """Only payment days already reflected in the corresponding wallet balance."""
+    from app.services.sales_tax_payment import capture, scope
+    selected = [b for b in balances if b.account_name == "主力号"]
+    if len(selected) != 1 or not selected[0].as_of_date or selected[0].closing_balance is None:
+        return {}
+    out = {}
+    for proof in capture(db).values():
+        if proof and proof["paid_on"] <= today.isoformat() and proof["paid_on"] < selected[0].as_of_date.isoformat():
+            quarter = _quarter_of(date.fromisoformat(scope(proof["period"])[0] + "-01"))
+            out[quarter] = out.get(quarter, Decimal(0)) + Decimal(proof["amount_cents"]) / 100
+    return out
+
+
+def _quarterly_tax(db: Session, *, today: Optional[date] = None, balances=None) -> dict:
     """待缴税费(按季度): 销售税 = 已成交真实销售(排补单/取消/全退) 的 (实付−退款) × 税率, 按 order_date 季度累计。
 
     税费每季缴一次(口径从支付宝出账看): **当季(=今天所在自然季)恒计(未缴, 不可标已缴)**;
@@ -450,19 +464,23 @@ def _quarterly_tax(db: Session, *, today: Optional[date] = None) -> dict:
             continue
     current_q = _quarter_of(today or date.today())   # 当季 = 今天所在自然季 (日历判定)
     paid_set = _tax_paid_quarters(db)
+    credits = _tax_credits(db, today or date.today(), _latest_balances(db) if balances is None else balances)
     quarters = []
     counted = Decimal("0")
     for q in sorted(by_q.keys()):
         tax = (by_q[q] * rate).quantize(_Q)
         is_current = (q == current_q)
         paid_flag = (not is_current) and (q in paid_set)   # 当季不可标已缴; 上季手选
-        if is_current or not paid_flag:
-            counted += tax
+        verified = credits.get(q, Decimal("0"))
+        applied = min(max(tax, Decimal("0")), verified) if q < current_q and not paid_flag else Decimal("0")
+        outstanding = Decimal("0") if paid_flag else tax - applied
+        counted += outstanding
         _basis = "估算"
         if q in reported:
             _basis = "预计算" if (reported[q] or {}).get("provisional") else "报送"
         quarters.append({"quarter": q, "tax": tax, "is_current": is_current, "paid": paid_flag,
-                         "basis": _basis})
+                         "basis": _basis, "verified_payments": verified,
+                         "applied": applied, "outstanding": outstanding})
     return {"quarters": quarters, "counted_total": counted.quantize(_Q), "current_quarter": current_q}
 
 
@@ -577,7 +595,7 @@ def compute_summary(db: Session) -> dict:
     fe_split, fe_counted = _factory_estimate_split(db, _billed_nos, _billed_ids)
     packing_closed_through = _packing_closed_through(db)
     refill_commission = _refill_unpaid_commission(db)
-    tax_q = _quarterly_tax(db)   # 待缴税费(季度): 当季必扣 + 上季未标已缴的
+    tax_q = _quarterly_tax(db, balances=balances)   # 待缴税费(季度): 当季必扣 + 上季未标已缴的
 
     def balance_source(category):
         selected = [b for b in balances if _classify_account(b.account_name) == category]
@@ -619,7 +637,7 @@ def compute_summary(db: Session) -> dict:
          "source": "在途订单(待确认+未发货)×2%; 打款后自动滚入当季税费"},
         {"key": "platform_activity", "label": "平台活动抽成(在途·生效月×2%)", "amount": activity_fee, "manual": False, "source": "在途订单(下单月在活动期)×2%"},
         {"key": "tax_quarterly", "label": "待缴税费(季度·当季必扣)", "amount": tax_q["counted_total"], "manual": True,
-         "source": f"成交销售×2% 按季累计; 当季{tax_q['current_quarter'] or '—'}必扣, 上季手选已缴则不计", "detail": tax_q["quarters"]},
+         "source": f"按季计提，当季{tax_q['current_quarter'] or '—'}全额保留，过季扣除已核付款，已结清不再预留", "detail": tax_q["quarters"]},
         {"key": "factory_sample", "label": "工厂打样费(未付·待账单)", "amount": factory_sample, "manual": False, "source": "工厂订单(未付·无平台单号无订单链接)"},
         {"key": "factory_billed", "label": "工厂结算(已开账单未付)", "amount": factory_billed, "manual": False, "source": "工厂订单(未付·有平台单号或挂真实订单)"},
         {"key": "factory_estimate_wood", "label": "未开账单·预估木作", "amount": fe_split["wood"], "manual": False,
