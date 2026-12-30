@@ -1321,6 +1321,99 @@ def _is_non_taobao_settlement(ron) -> bool:
 _SETTLEMENT_WINDOW_DAYS = 45
 
 
+def _verified_split_return(db, key, gross, returned, received, refunded, tx):
+    """A pre-release refund must be evidenced independently of the later wallet refund."""
+    import csv
+    import hashlib
+    import io
+    import zipfile
+    import openpyxl
+    from app.models.exception import DataException
+    from app.models.import_file import ImportedFile
+    from app.services import import_storage
+
+    if (not re.fullmatch(r'[0-9]{28}', tx or '') or not 0 < refunded < received < gross
+            or gross - received != returned - refunded):
+        return False
+    histories = db.scalars(select(DataException).where(
+        DataException.source_table == 'reconciliation', DataException.source_pk == 'revenue_alipay:' + key,
+        DataException.exception_type == 'reconciliation_diff', DataException.status == 'resolved'))
+    evidence = [(x.context or {}).get('split_refund_evidence') for x in histories
+                if isinstance(x.context, dict) and 'split_refund_evidence' in x.context]
+    if len(evidence) != 1 or not isinstance(evidence[0], dict):
+        return False
+    proof = evidence[0]
+    if (hashlib.sha256(tx.encode()).hexdigest() != proof.get('transaction_fingerprint')
+            or any(type(proof.get(k)) is not int for k in ('archive_id','alipay_archive_id','order_id','line'))):
+        return False
+    sale = db.get(Order, proof['order_id'])
+    if (not sale or sale.order_no != key or sale.platform != '淘宝' or sale.is_refill or sale.qty != 1
+            or sale.status != 'signed' or sale.refund_status != '退款成功' or not sale.customer_confirmed_date
+            or sale.paid_amount != gross or sale.refund_amount != returned):
+        return False
+    flows = db.scalars(select(AlipayFlow).where(or_(AlipayFlow.transaction_no == tx,
+        AlipayFlow.platform_order_no == key)).order_by(AlipayFlow.id)).all()
+    if (len(flows) != 3 or [f.id for f in flows] != proof.get('cash_ids')
+            or any(f.account != '企业号' or f.transaction_no != tx or f.platform_order_no != key for f in flows)
+            or [(f.transaction_type, f.reconciliation_type) for f in flows] != [
+                ('交易付款','customer_payment'), ('交易分账','platform_fee'), ('交易退款','refund')]
+            or flows[0].amount != received or flows[1].amount >= 0 or flows[2].amount != -refunded):
+        return False
+    def document(prefix, kind):
+        row = db.get(ImportedFile, proof['archive_id' if kind == 'taobao' else 'alipay_archive_id'])
+        if not row or row.kind != kind or not row.file_hash or row.file_hash != proof[prefix+'sha256']:
+            raise ValueError('missing archive')
+        raw = import_storage.read(row.stored_path)
+        if len(raw) != row.size_bytes or hashlib.sha256(raw).hexdigest() != row.file_hash:
+            raise ValueError('archive changed')
+        return raw
+
+    try:
+        figures = dict(gross=gross, early_refund=gross-received, receipt=received, later_refund=refunded,
+                       returned=returned, net=gross-returned, fee_separate=-flows[1].amount)
+        if any(Decimal(proof[k]) != v for k,v in figures.items()):
+            return False
+        book = openpyxl.load_workbook(io.BytesIO(document('archive_', 'taobao')),
+                                      read_only=True, data_only=True, keep_links=False)
+        try:
+            rows = book.worksheets[0].values
+            header = next(rows)
+            hits = [(j,dict(zip(header,row))) for j,row in enumerate(rows,2)
+                    if key in [str(x).strip() for x in row[:2]]]
+        finally:
+            book.close()
+        if len(hits) != 1 or hits[0][0] != proof['line']:
+            return False
+        row = hits[0][1]
+        if (any(str(row[k]).strip() != v for k,v in [('子订单编号',key),('主订单编号',key),
+                ('支付单号',tx),('退款状态','退款成功'),('订单状态','交易成功'),('购买数量','1')])
+                or str(row['确认收货时间'])[:10] != sale.customer_confirmed_date.isoformat()
+                or str(row['订单付款时间'])[:10] != sale.order_date.isoformat()
+                or Decimal(str(row['买家实付金额'])) != gross or Decimal(str(row['退款金额'])) != gross-received):
+            return False
+        raw = document('alipay_', 'alipay')
+        try:
+            statement = raw.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            statement = raw.decode('gb18030')
+        lines = [[v.strip() for v in r] for r in csv.reader(io.StringIO(statement))
+                 if any(key in v or tx in v for v in r[:4])]
+        if (len(lines) != 3 or not lines[0][5] or lines[0][5] != lines[2][5]
+                or lines[0][2] != 'T200P'+key or not re.fullmatch(key+r'_[0-9]+',lines[2][2])
+                or lines[0][4][:10] != sale.customer_confirmed_date.isoformat()
+                or lines[2][4] <= lines[0][4]):
+            return False
+        if any(not f.transaction_time for f in flows):
+            return False
+        return all(r[1] == tx and r[2] == f.related_order_no and r[10] == f.transaction_type
+                   and f.transaction_time.date() == date.fromisoformat(r[4][:10])
+                   and Decimal(r[6]) == max(f.amount,0) and Decimal(r[7]) == min(f.amount,0)
+                   for r,f in zip(lines,flows))
+    except (ValueError, KeyError, InvalidOperation, TypeError, OSError, zipfile.BadZipFile,
+            IndexError, StopIteration, openpyxl.utils.exceptions.InvalidFileException):
+        return False
+
+
 def run_revenue_alipay(
     db: Session, *,
     period_start: Optional[date] = None,
@@ -1634,6 +1727,16 @@ def run_revenue_alipay(
                 and receipts == gross[k] and actual_refund[k] == returned[k]
                 and zero <= returned[k] <= gross[k] and gross[k] > 0):
             verified_keys.add(k)
+        # An archived split-return document may explain equal net and different gross amounts.
+        if (not diff and k not in unresolved and k not in disallowed_gross and not has_mirror_only
+                and len(txns) == len(proof_receipts[k]) == len(full_returns[k]) == 1
+                and gross[k] > receipts and actual_refund[k] > 0
+                and full_returns[k] == [(proof_receipts[k][0][0], actual_refund[k])]
+                and _verified_split_return(db, k, gross[k], returned[k], receipts,
+                                           actual_refund[k], proof_receipts[k][0][0])):
+            verified_keys.add(k)
+            matched_ok += 1
+            continue
         conflict = (actual_refund[k] > 0 and (actual_refund[k] != returned[k] or receipts != gross[k])) or (
             k in unresolved and (k in agg_orders or k in blocked_refunds or diff == 0 and actual_refund[k] > 0))
         sev = "warning" if conflict else _classify(diff, base=paid, abs_floor=Decimal("50"))

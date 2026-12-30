@@ -213,7 +213,7 @@ EDGES = [
     edge('marketing.promo','finance.expense_owner','逐笔验证万相台充值原付款','阿里妈妈、万相台、原交易日和金额相同','同额多笔、跨业务引用、内部转账和真实消耗都不能当作充值付款','services/promotion_payment_evidence.py','def review',kind='protect'),
     edge('marketing.promo','automation.alert','已有充值号也须复核实际付款','充值或明确的扫码充值收入','仅可信原付款可计入已核金额，缺原件不自动改绑','services/data_quality_service.py','def scan_promotion_recharge_unmatched',kind='protect'),
     edge('finance.expense_owner','settlement.payment','按备注识别跨月打包付款','明确打包费，或唯一月份简称及同收款方原结算佐证','多账期、占用、重复和缺账单保留待核，部分付款不补足差额','services/packing_payment_service.py','def auto_allocate'),
-    edge('order.refund','automation.alert','逐单验证跨月原付款和退款','主子单原交易、原件退款和聚合收支分开核对','同净额异毛额、内部划转及分账镜像不能作为收退核平依据','services/reconciliation_service.py','def run_revenue_alipay',kind='protect'),
+    edge('order.refund','automation.alert','逐单验证跨月原付款和退款','主子单原交易、原件退款和聚合收支分开核对','同净额异毛额须另核淘宝原件退款与支付宝同号实收实退；内部划转及分账镜像不能作为收退核平依据','services/reconciliation_service.py','def run_revenue_alipay',kind='protect'),
     edge('order.notes','order.production_hold','判断是否允许制作','四个备注字段分别匹配开工动作和日期，日期冲突或尚待确认时挂起','到开工日再判断制作资格，发货许可不能代替制作许可','services/order_flags.py','def is_activated'),
     edge('order.production_hold','factory.receipt','挂起期间禁止制单发送','现有逐子单资格检查仍须通过','不因旧工厂号放行，到期后仍须核对撤回凭据并防止重复发送','services/order_line_delivery_service.py','def line_is_factory_eligible',kind='protect'),
     edge('order.production_hold','factory.cards','挂起卡片显示远期单','factory_schedule判定remote','旧编号只放historical_factory_nos，不呈现当前正式号','api/orders.py','def factory_production'),

@@ -137,3 +137,71 @@ def test_transferred_shop_refund_claims_whole_reference_once(db_session, case):
         flow(db_session, -39 if case == "unequal" else -40, "退款", account="个体户私账",
              tx=txn + "*" + (SUB if case == "wrong" else ref), ref=ref, cat="refund", platform=NO)
     assert check(db_session) == (case in {"standalone", "mirror"})
+
+
+@pytest.mark.parametrize('case', ['valid', 'gb', 'missing', 'hash', 'line', 'archived_refund', 'wallet_refund',
+    'different_tx','buyer','amount','day','duplicate','changed_id','wrong_payee','other_order','fee','other_type',
+    'duplicate_proof','wrong_account','extra_refund','missing_evidence'])
+def test_split_return_needs_both_originals_and_live_tieout(db_session,monkeypatch,case):
+    import hashlib
+    import io
+    import openpyxl
+    from app.models.import_file import ImportedFile
+    from app.services import import_storage
+
+    db = db_session
+    tx = '1'*28
+    order = Order(platform='淘宝', order_no=NO, paid_amount=D('100'), refund_amount=D('40'),
+                  qty=1, order_date=date(2026,4,10), customer_confirmed_date=date(2026,5,30),
+                  refund_status='退款成功',status='signed',is_refill=False)
+    db.add(order)
+    flow(db,90,tx=tx,platform=NO)
+    flow(db,-1,'交易分账',tx=tx,platform=NO,cat='platform_fee')
+    flow(db,-30,'交易退款',tx=tx,platform=NO,cat='refund',ref=NO+'_12345')
+    db.flush()
+    flows=db.query(AlipayFlow).order_by(AlipayFlow.id).all()
+    flows[-1].transaction_time=datetime(2026,6,1,8)
+    book=openpyxl.Workbook()
+    book.active.append(['子订单编号','主订单编号','支付单号','买家实付金额','退款状态','退款金额',
+                        '订单状态','购买数量','确认收货时间','订单付款时间'])
+    sale_row=[NO,SUB if case=='other_order' else NO,'2'*28 if case=='different_tx' else tx,
+              '100','退款成功','11' if case=='archived_refund' else '10','交易成功',1,'2026-05-30','2026-04-10']
+    book.active.append(sale_row)
+    if case=='duplicate':
+        book.active.append(sale_row)
+    buf=io.BytesIO()
+    book.save(buf)
+    text='\n'.join(','.join(['1',tx,f.related_order_no,'item',str(f.transaction_time),
+                          'B' if case=='wrong_payee' and i==2 else 'A',
+                          str(max(f.amount,0)), '-32' if case=='wallet_refund' and i==2 else str(min(f.amount,0)),
+                          '','',f.transaction_type]) for i,f in enumerate(flows))
+    files={'taobao':buf.getvalue(),'alipay':text.encode('gb18030' if case=='gb' else 'utf-8-sig')}
+    def digest(raw):
+        return hashlib.sha256(raw).hexdigest()
+    docs=[ImportedFile(kind=k,stored_path=k,file_hash=digest(v),size_bytes=len(v)) for k,v in files.items()]
+    db.add_all(docs)
+    db.flush()
+    proof=dict(order_id=order.id,archive_id=docs[0].id,archive_sha256=docs[0].file_hash,
+               alipay_archive_id=docs[1].id,alipay_sha256=docs[1].file_hash,line=2,
+               cash_ids=[f.id for f in flows],transaction_fingerprint=digest(tx.encode()),
+               gross='100',early_refund='10',receipt='90',later_refund='30',returned='40',net='60',fee_separate='1')
+    if case=='line': proof['line']=3
+    if case=='hash': files['taobao']+=b'!'
+    if case=='amount': proof['returned']='39'
+    if case=='day': flows[-1].transaction_time=datetime(2026,6,2,8)
+    if case=='changed_id': proof['cash_ids']=[0,1,2]
+    if case=='wrong_account': flows[-1].account='个体户私账'
+    if case=='buyer': order.qty=2
+    if case=='fee': flows[1].amount=D('-2')
+    if case=='other_type': docs[1].kind='generic'
+    if case=='extra_refund': flow(db,-1,'交易退款',tx=tx,platform=NO,cat='refund',ref=NO+'_45678')
+    def read(path):
+        if case=='missing': raise FileNotFoundError()
+        return files[path]
+    monkeypatch.setattr(import_storage,'read',read)
+    if case!='missing_evidence':
+        for _ in range(2 if case=='duplicate_proof' else 1):
+            db.add(DataException(source_table='reconciliation',source_pk='revenue_alipay:'+NO,
+                exception_type='reconciliation_diff',description='已核收退',status='resolved',
+                context={'split_refund_evidence':proof}))
+    assert check(db) is (case in ('valid','gb'))
