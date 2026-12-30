@@ -616,12 +616,81 @@ def _local_payment_date(value: datetime) -> date:
     return value.astimezone(_CN_TZ).date()
 
 
+def _verified_import_splits(db, groups, all_amt, all_comm, dated_amt, dated_comm):
+    """Read-only audit of already classified payments with two distinct import batches.
+
+    Reconcile cash against the payable, never infer customer receipts, change
+    payment classification, or manufacture a second expense. The regular and
+    remaining principal/commission pairs must independently reproduce the two
+    complete import batches. No nearest-date or amount tolerance here.
+    """
+    from collections import Counter, defaultdict
+
+    batches = defaultdict(lambda: defaultdict(list))
+    seen_orders = Counter()
+    for r in db.scalars(select(RefillRecord)):
+        seen_orders[r.order_no] += 1
+        if r.refill_date and r.created_at:
+            batches[r.refill_date][r.created_at.replace(microsecond=0)].append(r)
+    counts = Counter(db.scalars(select(AlipayFlow.transaction_no)))
+    used = set(db.scalars(select(RefillRecord.alipay_flow_no).where(
+        RefillRecord.alipay_flow_no.isnot(None))))
+    proposals = []
+    # Count all feasible pairs, even competing two-payment days. Never
+    # allocate the same flow twice or close one day using competing pairs.
+    for (account, counterparty, paid), flows in groups.items():
+        if not account or not counterparty or len(flows) < 2:
+            continue
+        amounts = defaultdict(list)
+        for f in flows:
+            amounts[-f.amount].append(f)
+        for day in all_amt:
+            if day > paid or (day.year, day.month) != (paid.year, paid.month):
+                continue
+            base = dated_amt.get(day, 0), dated_comm.get(day, 0)
+            gap = all_amt[day] - base[0], all_comm.get(day, 0) - base[1]
+            if min(gap) <= 0 or not amounts.get(gap[0]) or not amounts.get(gap[1]):
+                continue
+            for principal in amounts[gap[0]]:
+                for fee in amounts[gap[1]]:
+                    if principal.id != fee.id:
+                        proposals.append((day, principal, fee, len(flows)))
+    days = Counter(r[0] for r in proposals)
+    ids = Counter(f.id for r in proposals for f in r[1:3])
+    result = []
+    for day, principal, fee, size in proposals:
+        if size <= 2 or days[day] != 1 or len(batches[day]) != 2:
+            continue
+        if any(ids[f.id] != 1 or f.reconciliation_type != "refill_transfer"
+               or not f.transaction_no or counts[f.transaction_no] != 1
+               or f.transaction_no in used or f.reconciliation_status != "open"
+               or re.search("关闭|退回|退款|失败|撤销", (f.remark or "") + (f.transaction_type or ""))
+               for f in (principal, fee)):
+            continue
+        parts = []
+        for rows in batches[day].values():
+            if any(not r.order_no or seen_orders[r.order_no] != 1 or r.alipay_flow_no
+                   or r.fee_remark or not r.order_amount or r.order_amount < 0
+                   or not r.commission or r.commission < 0 for r in rows):
+                break
+            parts.append((sum(r.order_amount for r in rows), sum(r.commission for r in rows)))
+        if len(parts) != 2 or parts[0] == parts[1]:
+            continue
+        if set(parts) != {(dated_amt.get(day, 0), dated_comm.get(day, 0)),
+                          (-principal.amount, -fee.amount)}:
+            continue
+        result.extend((_AlternateRefillAssignment(principal.id, day, "order_amount", -principal.amount),
+                       _AlternateRefillAssignment(fee.id, day, "commission", -fee.amount)))
+    return result
+
+
 def _infer_alternate_refill_assignments(
     db: Session,
     all_amt: dict[date, Decimal],
     all_comm: dict[date, Decimal],
     dated_amt: dict[date, Decimal],
     dated_comm: dict[date, Decimal],
+    *, include_verified_splits: bool = False,
 ) -> list[_AlternateRefillAssignment]:
     """保守识别无业务备注的替代收款方批次。
 
@@ -692,6 +761,10 @@ def _infer_alternate_refill_assignments(
                 amount=abs(Decimal(commission_flow.amount or 0)),
             ),
         ])
+    if include_verified_splits:
+        verified = _verified_import_splits(db, groups, all_amt, all_comm, dated_amt, dated_comm)
+        occupied = {row.business_date for row in assignments}
+        assignments.extend(row for row in verified if row.business_date not in occupied)
     return assignments
 
 
@@ -731,7 +804,7 @@ def run_refill_transfer(
     all_amt, all_comm, ref_amt, ref_comm = _refill_expected_totals(db)
     tr_amt, tr_comm = _dated_refill_transfers(db)
     alternate = _infer_alternate_refill_assignments(
-        db, all_amt, all_comm, tr_amt, tr_comm,
+        db, all_amt, all_comm, tr_amt, tr_comm, include_verified_splits=True,
     )
     alternate_days = {row.business_date for row in alternate}
     for business_date in alternate_days:
@@ -1845,7 +1918,7 @@ def _refill_commission_paid_by_month(
     all_amt, all_comm, _, _ = _refill_expected_totals(db)
     dated_amt, dated_comm = _dated_refill_transfers(db)
     assignments = _infer_alternate_refill_assignments(
-        db, all_amt, all_comm, dated_amt, dated_comm,
+        db, all_amt, all_comm, dated_amt, dated_comm, include_verified_splits=True,
     )
     for row in assignments:
         if row.kind != "commission":
