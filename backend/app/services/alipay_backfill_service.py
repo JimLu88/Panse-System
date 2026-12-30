@@ -168,12 +168,14 @@ def _scan(db: Session, *, account: Optional[str] = None) -> tuple[dict[str, tupl
     total = ambiguous = unmatched = 0
     from app.services.alipay_amount_match_service import is_receipt_candidate
 
+    from app.services.unified_finance_classification import receipt_identity
+    owners = defaultdict(set)
+    for number, ono in db.execute(select(Order.alipay_flow_no, Order.order_no)
+                                  .where(Order.alipay_flow_no.isnot(None))):
+        owners[number].add(ono)
+    references = defaultdict(set)
     for f in flows:
-        # Keep the explicit order-fee reference path for historical exports.
-        if not is_receipt_candidate(f) and not (
-            f.amount is not None and f.amount < 0 and f.reconciliation_type in (None, "", "platform_fee")
-            and "基础软件服务费" in (f.remark or "")
-        ):
+        if not is_receipt_candidate(f):
             continue
         cands = _candidates_from_flow(f)
         if not cands:
@@ -186,10 +188,22 @@ def _scan(db: Session, *, account: Optional[str] = None) -> tuple[dict[str, tupl
         if not hit:
             unmatched += 1
             continue
+        ident = receipt_identity(f.platform_order_no, f.related_order_no)
+        if (hit.rule == "tail_index" or ident is None
+                or (ident and (f.platform_order_no or re.match(r"^(T200P|[0-9]{12,})", str(f.related_order_no or "").strip()))
+                    and ident != hit.order_no)
+                or owners[f.transaction_no] - {hit.order_no}):
+            ambiguous += 1
+            continue
+        references[f.transaction_no].add(hit.order_no)
         by_rule[hit.rule] = by_rule.get(hit.rule, 0) + 1
         # 一个订单只认第一条 (已按金额排序, 收入优先)
         chosen.setdefault(hit.order_no, (f, hit))
 
+    for ono, (f, _) in list(chosen.items()):
+        if len(references[f.transaction_no]) != 1:
+            ambiguous += 1
+            del chosen[ono]
     result = BackfillResult(
         total_flows=total,
         matched_orders=len(chosen),

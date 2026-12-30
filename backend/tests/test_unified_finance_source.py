@@ -646,3 +646,29 @@ def test_historical_closing_balance_never_becomes_invented_year_opening():
     account=s['normalized']['accounts'][0]
     assert account['as_of']=='2025-12-15' and 'opening_cents' not in account and 'opening_date' not in account
     assert any(g['code']=='stale_account_balance' for g in s['normalized']['gaps'])
+
+@pytest.mark.parametrize("reason", ["refund_in", "internal_transfer", "platform_fee", "customer_payment", "wrong_order", "two_owners"])
+def test_receivable_does_not_count_unrelated_credit(reason):
+    original = order(order_no="1234567890123456789", alipay_flow_no="T1")
+    orders = [original]
+    kind = reason
+    data = {}
+    if reason == "wrong_order":
+        kind = "customer_payment"
+        data["related_order_no"] = "T200P 2345678901234567890"
+    if reason == "two_owners":
+        kind = "customer_payment"
+        orders.append(order(id=2, order_no="2345678901234567890", alipay_flow_no="T1"))
+    payment = flow(amount="1000", reconciliation_type=kind, transaction_type="交易收款", **data)
+    view = build_snapshot(source=make_source(orders=orders, alipay_flows=[payment]))["normalized"]
+    assert len(view["receivables"]) == len(orders)
+    for row in view["receivables"]:
+        assert row["received_cents"] == (100000 if reason == "customer_payment" else None)
+
+
+@pytest.mark.parametrize("entry,desc", [("交易分账", "退回"), ("收入", "支付手续费"), ("交易退款", "")])
+def test_credit_without_trade_payment_cannot_close_sale(entry, desc):
+    raw = make_source(orders=[order()], order_settlements=[
+        {"id":1,"pay_no":"S1","order_no":"O1","settle_time":"2026-05-01","income":"1",
+         "expense":"0","entry_type":entry,"description":desc}])
+    assert build_snapshot(source=raw)["normalized"]["receivables"][0]["received_cents"] is None

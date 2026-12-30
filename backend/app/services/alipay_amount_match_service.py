@@ -61,16 +61,38 @@ def _is_deprecated(account: Optional[str]) -> bool:
 
 def is_receipt_candidate(flow: AlipayFlow) -> bool:
     """Positive cash alone is insufficient. Never auto-assign refunds or transfers."""
-    if not flow.transaction_no or flow.amount is None or flow.amount <= 0:
-        return False
-    if flow.reconciliation_type not in (None, "", "customer_payment"):
-        return False
-    text = f"{flow.transaction_type or ''} {flow.remark or ''}"
-    if any(word in text for word in ("退款", "退回", "提现", "账户存取", "余利宝", "内部转账", "信用卡还款", "返还")):
-        return False
-    if flow.reconciliation_type != "customer_payment" and "转账" in text:
-        return False
-    return True
+    from app.services.unified_finance_classification import receipt_allowed
+    return bool(flow.transaction_no and flow.transaction_no.strip()
+                and flow.reconciliation_status not in ("ignored", "opening_balance")
+                and receipt_allowed(flow.amount, flow.reconciliation_type, flow.transaction_type, flow.remark))
+
+
+def covered_orders(db: Session, key=None):
+    """Customer payment evidence shared by the scanner, recheck and monthly export."""
+    from sqlalchemy import func, or_
+    from app.models.settlement import OrderSettlement as S
+    from app.services.unified_finance_classification import receipt_identity, receipt_allowed, customer_settlement
+    f = AlipayFlow
+    receipts = select(f.platform_order_no, f.related_order_no, f.amount, f.reconciliation_type,
+                      f.transaction_type, f.remark, f.reconciliation_status).where(f.amount > 0, func.trim(f.transaction_no) != "")
+    settlements = select(S.order_no, S.entry_type, S.income, S.description, S.remark).where(
+        S.income > 0,
+        S.order_no.isnot(None))
+    released = select(Order.order_no).where(Order.shop_received_amount > 0)
+    if key is not None:
+        receipts = receipts.where(or_(f.platform_order_no == key,
+                                      func.replace(f.related_order_no, " ", "").contains(key)))
+        settlements = settlements.where(S.order_no == key)
+        released = released.where(Order.order_no == key)
+    result = {no for no, *fields in db.execute(settlements) if customer_settlement(*fields)}
+    result.update(db.scalars(released))
+    for platform, related, amount, kind, tp, note, state in db.execute(receipts):
+        if state in ("ignored", "opening_balance") or not receipt_allowed(amount, kind, tp, note):
+            continue
+        number = receipt_identity(platform, related)
+        if number and (key is None or key == number):
+            result.add(number)
+    return result
 
 
 def _amount_only(flow: AlipayFlow) -> bool:

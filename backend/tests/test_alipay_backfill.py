@@ -42,10 +42,14 @@ def test_order_no_extracted_from_remark(db_session):
     _flow(db_session, "FLOW2", -16.23, related_order_no=None,
           remark="基础软件服务费(2701791878046047055)扣款")
 
+    flow = db_session.query(AlipayFlow).filter_by(transaction_no="FLOW2").one()
+    hit, ambiguous = alipay_backfill_service._resolve_flow(
+        flow, alipay_backfill_service._build_order_index(db_session))
+    assert hit.order_no == "2701791878046047055" and not ambiguous
+    # Linkable fee evidence cannot serve as proof of customer payment.
     res = alipay_backfill_service.backfill(db_session)
-    assert res.filled_flow_no == 1
-    o = db_session.query(Order).filter_by(order_no="2701791878046047055").one()
-    assert o.alipay_flow_no == "FLOW2"
+    assert res.filled_flow_no == res.flows_marked_matched == 0
+    assert not db_session.query(Order).filter_by(order_no=hit.order_no).one().alipay_flow_no
 
 
 def test_exact_match(db_session):

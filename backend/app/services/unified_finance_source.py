@@ -2603,6 +2603,7 @@ class _Normalizer:
     def normalize_receivables(self):
         statements = defaultdict(list)
         seen = set()
+        from app.services.unified_finance_classification import customer_settlement
         for row in self.tables.get("order_settlements", []):
             oid = str(row.get("order_no") or "")
             day = iso_day(row.get("settle_time"))
@@ -2626,12 +2627,15 @@ class _Normalizer:
             coupon_fee=coupon and bool(window and window['mode']=='full' or any(term in text for term in words['清算·商家承担']))
             statements[oid].append({"source_id": f"order_settlements:{row.get('id')}",
                 "income": income, "expense": expense, "source": row.get("source"),
+                "payment": customer_settlement(row.get("entry_type"), income, row.get("description"), row.get("remark")),
                 "is_fee": any(word in text for word in ('软件服务费','支付手续费','技术服务费')) or coupon_fee,
                 "coupon":coupon, "coupon_fee":coupon_fee,
                 "is_coupon_advance": coupon and not coupon_fee,
                 "is_refund": "退款" in str(row.get("entry_type") or "") or "退款" in text,
                 "entry_type": row.get("entry_type"), "settle_time": str(row.get("settle_time")),
                 "pay_no": row.get("pay_no")})
+        from app.services.unified_finance_classification import receipt_allowed, receipt_identity
+        raw_receipts = {}
         exact = defaultdict(list)
         subowners = defaultdict(set)
         candidates = defaultdict(list)
@@ -2640,6 +2644,7 @@ class _Normalizer:
                 subowners[str(detail["sub_order_no"])].add(str(detail["order_no"]))
         for row in self.tables.get("alipay_flows", []):
             event = self.cash_by_id.get(f"alipay:{row.get('id')}")
+            raw_receipts[f"alipay:{row.get('id')}"] = row
             oid = str(row.get("platform_order_no") or "")
             if (event and not oid and row.get("transaction_type") == "交易退款"
                     and row.get("reconciliation_type") in {"refund", "refund_out"}
@@ -2731,7 +2736,7 @@ class _Normalizer:
             if rows and all(r["income"] is not None and r["expense"] is not None for r in rows):
                 observed = sum(r["income"] - r["expense"] for r in rows)
                 # Fee-only evidence cannot be presented as a complete receipt.
-                if any(r["income"] > 0 and not r["is_fee"] for r in rows) and not refund_matching_unknown:
+                if any(r.get("payment") and not r["is_fee"] and not r["is_coupon_advance"] for r in rows) and not refund_matching_unknown:
                     received = observed
                 unknown = [r for r in rows if r["expense"] > 0 and not (r["is_fee"] or r["is_coupon_advance"] or r["is_refund"])]
                 fee_rows = [r for r in rows if r["is_fee"]]
@@ -2760,13 +2765,25 @@ class _Normalizer:
                 # belongs to one order, excluding routed T200P mirror records.
                 number = str(self.active_orders[oid].get("alipay_flow_no") or "")
                 linked = self.flows_by_no.get(number, []) if len(flow_ref_owners[number]) == 1 else []
-                linked = [e for e in linked if e["kind"] != "internal_transfer"]
-                if linked and any(e["amount_cents"] > 0 for e in linked):
+                positives = [e for e in linked if e["amount_cents"] > 0]
+                def compatible(e):
+                    raw = raw_receipts.get(e["id"], {})
+                    identity = receipt_identity(raw.get("platform_order_no"), raw.get("related_order_no"))
+                    return (identity in ("", oid) and e["kind"] != "internal_transfer"
+                            and raw.get("reconciliation_status") not in ("ignored", "opening_balance"))
+                def valid_receipt(e):
+                    raw = raw_receipts.get(e["id"], {})
+                    return (compatible(e) and receipt_allowed(e["amount_cents"], e.get("source_category"),
+                                                raw.get("transaction_type"), raw.get("remark")))
+                if (len(positives) == 1 and valid_receipt(positives[0])
+                        and all(compatible(e) and e["account_id"] == positives[0]["account_id"] and
+                                (e["amount_cents"] > 0 or e.get("source_category") in ("platform_fee", "refund", "refund_out"))
+                                for e in linked)):
                     observed = sum(e["amount_cents"] for e in linked)
                     received = observed
                     evidence_ids = [e["source_id"] for e in linked]
                 else:
-                    receipts = [e for r, e in exact[oid] if r.get("reconciliation_type") == "customer_payment" and e["amount_cents"] > 0]
+                    receipts = [e for r, e in exact[oid] if r.get("reconciliation_type") == "customer_payment" and valid_receipt(e)]
                     refunds = [e for r, e in exact[oid] if r.get("reconciliation_type") in {"refund", "refund_out"} and e["amount_cents"] < 0]
                     observed = sum(e["amount_cents"] for e in receipts + refunds) if receipts else None
                     evidence_ids = [e["source_id"] for e in receipts + refunds]

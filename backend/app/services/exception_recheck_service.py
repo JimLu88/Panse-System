@@ -138,17 +138,8 @@ def _check_cost_exceeds_paid(db: Session, exc: DataException) -> Optional[str]:
 
 def _has_order_payment_evidence(db: Session, order) -> bool:
     """与缺收款复核共用逐单凭据口径；仅订单上的流水号文本不算到账证明。"""
-    from app.models.finance import AlipayFlow
-    from app.models.settlement import OrderSettlement
-    if order.shop_received_amount and order.shop_received_amount > 0:
-        return True
-    if db.execute(select(func.count()).select_from(AlipayFlow).where(
-        AlipayFlow.related_order_no.like(f"%{order.order_no}%")
-    )).scalar():
-        return True
-    return bool(db.execute(select(func.count()).select_from(OrderSettlement).where(
-        OrderSettlement.order_no == order.order_no
-    )).scalar())
+    from app.services.alipay_amount_match_service import covered_orders
+    return order.order_no in covered_orders(db, order.order_no)
 
 
 def _pending_customer_confirmation(db: Session, exc: DataException) -> bool:

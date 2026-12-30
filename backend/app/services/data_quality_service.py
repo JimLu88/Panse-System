@@ -120,22 +120,8 @@ def scan_order_missing_cost(db: Session) -> int:
 # ---------------------------------------------------------------------------
 
 def scan_order_missing_alipay(db: Session) -> int:
-    # 已收款判定 (2026-06-15 根因修, 据用户提示"淘宝聚合可逐单拉"): 淘宝企业订单走『聚合结算』
-    # 批量打款 —— 单笔支付宝流水是多单合并的批次, 无法逐单匹配; 逐单货款只落在『聚合账单』里
-    # (OrderSettlement.order_no, 由 settlement_import 导入)。故"已收款"= 支付宝流水
-    # (AlipayFlow.related_order_no) 或 聚合结算(OrderSettlement.order_no) 任一有记录。
-    from app.models.settlement import OrderSettlement
-    from app.services.smart_matching_service import _order_key as _okey
-    # 归一 (2026-06-22): 支付宝 related_order_no 常带 T200P 前缀/空格, 原值精确比对会漏匹配
-    # (实测 T200P3232689… 收款¥5512 误报"无收款") → 用 _okey 抽核心订单号, 与 revenue_alipay 口径一致。
-    linked = {
-        _okey(r) for (r,) in db.query(AlipayFlow.related_order_no)
-        .filter(AlipayFlow.related_order_no.isnot(None)).all() if _okey(r)
-    }
-    linked |= {
-        _okey(r) for (r,) in db.query(OrderSettlement.order_no)
-        .filter(OrderSettlement.order_no.isnot(None)).all() if _okey(r)
-    }
+    from app.services.alipay_amount_match_service import covered_orders
+    linked = covered_orders(db)
     # 只查可能已放款的订单：状态需为 signed/已完成，且下方另查淘宝确认收货日期。
     # 物流签收也可使状态变为 signed，单凭这个状态不能证明买家确认收货。
     # shipped/aftersales/cancelled/pending_payment 同样不该要求收款流水。
@@ -147,7 +133,7 @@ def scan_order_missing_alipay(db: Session) -> int:
     ).all():
         # 注: 补单(is_refill)『有正常收款流水』(假客户那笔货款照进支付宝, 转徐晶晶是另外的刷单成本),
         # 故补单也要核收款, 不能排除 (用户 2026-06-22 纠正)。
-        if _okey(o.order_no) in linked:
+        if o.order_no in linked:
             continue
         # 已退款单是退款交易, 货款已退, 不该要求收款凭据。新版淘宝报表对全退单可能给
         # 实付=0、退款=应付，故不能再要求 paid_amount 必须非零。

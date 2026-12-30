@@ -60,3 +60,62 @@ def test_embedded_order_cannot_be_reassigned_by_price(db_session):
     f = setup_flow(db_session, related_order_no="T200P9844444444444444444")
     assert amounts.match(db_session).linked_flow_no == 0
     assert not o.alipay_flow_no and f.reconciliation_status != "matched"
+
+@pytest.mark.parametrize("kind,amount,covered", [("交易付款", 120, True), ("扣款", 5, False),
+                                                  ("交易分账", 10, False), ("交易收款", 0, False)])
+def test_receipt_basis_shared_with_month_report(db_session, kind, amount, covered):
+    from app.models.settlement import OrderSettlement
+    from app.services.exception_recheck_service import _has_order_payment_evidence
+    from app.api.reports import per_order_reconcile
+    db = db_session
+    o = setup_order(db)
+    o.alipay_flow_no = "待匹配"
+    db.add(OrderSettlement(order_no=o.order_no, pay_no="X", entry_type=kind, income=amount))
+    db.flush()
+    assert _has_order_payment_evidence(db, o) == covered
+    report = per_order_reconcile(2026, 6, db)
+    assert report["rows"][0]["alipay_covered"] == covered
+    assert report["uncovered_count"] == int(not covered)
+
+
+@pytest.mark.parametrize("case", ["fee", "other", "refund", "internal", "tail", "ambiguous", "foreign_owner"])
+def test_amount_and_order_number_do_not_reuse_money(db_session, case):
+    from app.services.exception_recheck_service import _has_order_payment_evidence
+    db = db_session
+    o = setup_order(db)
+    ref = o.order_no if case != "tail" else "9999999" + o.order_no[-12:]
+    f = setup_flow(db, -88 if case == "fee" else 88,
+                   {"fee": "platform_fee", "refund": "refund_in", "internal": "internal_transfer"}.get(case),
+                   related_order_no="T200P"+ref)
+    if case == "other":
+        f.platform_order_no = "9876543210123456789"
+    if case == "foreign_owner":
+        setup_order(db,"9876543210123456789").alipay_flow_no = f.transaction_no
+    if case == "ambiguous":
+        other = setup_order(db,"9876543210123456789")
+        setup_flow(db, 88, related_order_no="T200P"+other.order_no)
+    db.flush()
+    if case not in ("ambiguous", "foreign_owner"):
+        assert not _has_order_payment_evidence(db, o)
+    assert reverse.backfill(db).filled_flow_no == 0
+    assert not o.alipay_flow_no
+
+
+@pytest.mark.parametrize("desc", ["退回支付手续费", "消费券代付扣回", "软件服务费", "店铺过户", "交易退款"])
+def test_settlement_credit_is_not_always_payment(db_session, desc):
+    from app.models.settlement import OrderSettlement
+    db = db_session
+    o = setup_order(db)
+    db.add(OrderSettlement(order_no=o.order_no, pay_no="X", entry_type="收入", description=desc, income=88))
+    db.flush()
+    assert not amounts.covered_orders(db, o.order_no) and not amounts.covered_orders(db)
+
+
+@pytest.mark.parametrize("description,positive", [("货款收款", True), ("货款收款退款", False), ("消费券返还", False)])
+def test_other_entry_requires_explicit_sale(db_session, description, positive):
+    from app.models.settlement import OrderSettlement
+    db = db_session
+    o = setup_order(db)
+    db.add(OrderSettlement(order_no=o.order_no, pay_no="X", entry_type="其它", description=description, income=88))
+    db.flush()
+    assert (o.order_no in amounts.covered_orders(db)) is positive

@@ -443,3 +443,32 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             ('allocated_cents', 'cleared_cents', 'reserved_cents', 'settled_cents', 'budget_cents', 'noncost_cents', 'pending_cents')) - total['excess_cents']
         checks.append(total)
     return rows, checks
+
+def receipt_identity(platform, related):
+    """Only complete identities can support payment evidence. Never join on a suffix."""
+    direct = str(platform or "").strip()
+    raw = re.sub(r"\s+", "", str(related or ""))
+    match = re.fullmatch(r"(?:T200P|TT|P|LC|HJCAEB)?([0-9]{12,30})", raw)
+    if direct and match and (raw.startswith("T200P") or raw.isdigit()) and direct != match[1]:
+        return None
+    return direct or (match[1] if match else raw)
+
+
+def receipt_allowed(amount, category, transaction_type, remark):
+    if amount is None or amount <= 0 or category not in (None, "", "customer_payment"):
+        return False
+    text = f"{transaction_type or ''} {remark or ''}"
+    if any(word in text for word in ("退款", "退回", "提现", "账户存取", "余利宝", "内部转账",
+                                     "信用卡还款", "返还", "交易关闭", "基础软件服务费", "保证金扣款")):
+        return False
+    return category == "customer_payment" or "转账" not in text
+
+
+def customer_settlement(entry_type, income, description=None, remark=None):
+    """Positive vouchers, fee reversals and transfers never prove customer payment."""
+    other_sale = entry_type == "其它" and str(description or "").strip() == "货款收款"
+    if (not other_sale and entry_type not in ("交易付款", "交易收款", "收入")) or not income or income <= 0:
+        return False
+    return receipt_allowed(income, None, entry_type, f"{description or ''} {remark or ''}") and not any(
+        word in f"{description or ''} {remark or ''}" for word in
+        ("店铺过户", "服务费", "支付手续费", "消费券代付", "交易分账"))

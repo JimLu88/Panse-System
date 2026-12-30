@@ -819,6 +819,8 @@ def per_order_reconcile(
             Order.product_name.ilike(_pq), Order.sku.ilike(_pq),
             Order.sku_code.ilike(_pq), Order.product_code.ilike(_pq),
         ))
+    from app.services.alipay_amount_match_service import covered_orders
+    covered = covered_orders(db)
     orders = db.execute(_stmt).scalars().all()
 
     # 工厂成本核对 (用户 2026-06-20): 每单 预算(定价表 木作/配件/打包) vs 实际(工厂账单 actual_cost, 仅木作) + 差额。
@@ -894,7 +896,7 @@ def per_order_reconcile(
             "cost_platform": round(platform, 2), "cost_tax": round(tax, 2), "cost_aftersales": round(aftersales, 2),
             "cost_total": round(cost_total, 2), "net_profit": round(net, 2),
             "net_margin": round(net / revenue * 100, 1) if revenue else 0.0,
-            "alipay_covered": o.alipay_flow_no is not None,    # 已配上支付宝到账流水
+            "alipay_covered": o.order_no in covered,    # 实际正向收款或平台打款凭据
             "cost_reconciled": o.actual_cost is not None,      # 工厂成本已对账(非推演)
             "cost_estimated": cost_estimated,
             "is_loss": net < 0,
