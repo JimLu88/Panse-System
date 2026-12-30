@@ -1959,6 +1959,44 @@ def run_operating_expense(
 
 # -------- Rule 9: 采购付款对账 (配件采购单 ↔ 支付宝) --------
 
+def _purchase_summary_mirrors(db, rows, cutoff):
+    """Use the same full evidence checks as the shadow ledger, including returns and inventory."""
+    from collections import Counter
+    counts = Counter(r.alipay_flow_no for r in rows if r.alipay_flow_no)
+    numbers = {number for number, n in counts.items() if n >= 3}
+    if not numbers:
+        return {}
+    from app.models.inventory import PartReturn
+    from app.models.inventory_lock import InventoryLockLedger
+    from app.models.order import OrderAccessoryItem
+    from app.models.purchase_cost_link import PurchaseCostLink, PurchaseCostSource
+    from app.services.unified_finance_purchase_evidence import purchase_mirrors
+    from app.services.unified_finance_source import _jsonable
+
+    purchases = [r for r in rows if r.alipay_flow_no in numbers]
+    ids = [r.id for r in purchases]
+    order_numbers = [r.purchase_no for r in purchases]
+
+    def extract(row):
+        return _jsonable({col.name: getattr(row, col.key) for col in row.__table__.columns})
+
+    tables = {
+        "part_purchases": [extract(r) for r in purchases],
+        "alipay_flows": [extract(r) for r in db.scalars(
+            select(AlipayFlow).where(AlipayFlow.transaction_no.in_(numbers)))],
+        "part_returns": db.execute(select(PartReturn.related_purchase_no).where(
+            PartReturn.related_purchase_no.in_(order_numbers))).mappings().all(),
+        "inventory_lock_ledger": db.execute(select(
+            InventoryLockLedger.source_id, InventoryLockLedger.source_kind
+        ).where(InventoryLockLedger.source_id.in_(ids))).mappings().all(),
+    }
+    for column in (PurchaseCostLink.purchase_id, PurchaseCostSource.purchase_id,
+                   OrderAccessoryItem.part_purchase_id):
+        tables[column.class_.__tablename__] = db.execute(
+            select(column).where(column.in_(ids))).mappings().all()
+    return purchase_mirrors(tables, cutoff.isoformat())
+
+
 def run_purchase_payment(
     db: Session, *,
     period_start: Optional[date] = None,
@@ -1983,6 +2021,7 @@ def run_purchase_payment(
 
     expected: dict[str, Decimal] = {}
     actual: dict[str, Decimal] = {}
+    mirrors = _purchase_summary_mirrors(db, rows, period_end or datetime.now(ZoneInfo("Asia/Shanghai")).date())
     pp_records_by_month: dict[str, list[str]] = {}   # 月 → 采购单+流水号明细, 供核对
     diffs: list[ReconciliationDiff] = []
     _seen_flow_nos: set[str] = set()   # 多张采购单合付同一笔流水(同号) → 实付整号只计一次, 防双算
@@ -1996,6 +2035,10 @@ def run_purchase_payment(
         if amt <= 0:
             continue
         month = _month_key(d) or "(无日期)"
+        if str(p.id) in mirrors:
+            pp_records_by_month.setdefault(month, []).insert(
+                0, f"采购单 {p.purchase_no} 为同笔付款汇总，已按完整纸单明细核对，不再叠加")
+            continue
         if p.alipay_flow_no and p.alipay_flow_no in flow_map:
             # 有流水且能匹配 → 计入月度汇总对比。实付按流水号只计一次
             # (2026-07-10: 同一交易号下多笔子流水对应多张采购单, 原逻辑每张单都加整号金额 → 双算,
