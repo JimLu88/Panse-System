@@ -155,7 +155,7 @@ NODES = [
     node('after.case','售后记录','after','AfterSales','services/aftersales_auto_service.py'),
     node('after.return','补发与退货单','after','RefillRecord / AfterSales','models/order.py'),
     node('after.payment','退款赔付事实','after','AfterSalesPayment','models/aftersales_payment.py'),
-    node('finance.estimate','理论成本估算','finance','Order.theoretical_cost','services/order_cost_service.py','def recompute_and_save'),
+    node('finance.estimate','理论成本估算','finance','Order.theoretical_cost','services/order_cost_service.py','def recompute_and_save','多商品有规格时不跨规格借价。签收后逐子单精确价格、数量与原理论成本相符才解除按率估算提醒，不确认付款。'),
     node('finance.cash_forecast','未结款现金预测','finance','PartPurchase.payment_status / Order.est_parts / cashflow_packing_closed_through','services/cash_flow_service.py','def _factory_estimate_split','逐单核实且已付款的岩板采购、已关闭月结的打包费从未来预估中扣除，不更改订单历史物理成本'),
     node('finance.actual','实际成本及账单','finance','Order.actual_cost / financial bills','services/order_financials.py','def physical_cost_breakdown'),
     node('finance.legacy_evidence','月报逐单核对依据','finance','精确子单、价格版本、原退款流水','services/legacy_order_evidence.py','def missing_import_cost','核对空成本、实发子单打包与同主单补差，保留历史订单和现金原件。'),

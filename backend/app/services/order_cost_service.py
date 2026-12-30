@@ -678,6 +678,21 @@ def _purchase_lines_for_cost(db: Session, order: Order) -> tuple[list, bool]:
     return purchase_lines(db, order)
 
 
+def _child_price(db, line, day, field):
+    """One child, one SKU, one effective price. Never take a sibling's row."""
+    if not line.sku_code or not line.sku_code.strip():
+        return None
+    sku = db.scalar(select(PricingSku).where(PricingSku.sku_code == line.sku_code))
+    if sku is not None and line.product_code and sku.product_code != line.product_code:
+        return None
+    value = _asof_pricing(db, line.sku_code, None, day, field, getattr(sku, field, None))
+    if value is None and field == "external_parts_cost":
+        # Optional part only for a priced item. No price must remain unknown.
+        if _child_price(db, line, day, "physical_cost") is not None:
+            return Decimal("0")
+    return value
+
+
 def _multi_product_cost(db: Session, order: Order) -> Optional[Decimal]:
     """一单多宝贝 → 按 order_details(source='import')各商品行 pricing物理成本×qty 汇总成本。
 
@@ -696,24 +711,9 @@ def _multi_product_cost(db: Session, order: Order) -> Optional[Decimal]:
     for ln in lines:
         if positive_quantity(ln.qty) is None:
             return None
-        cost = None
-        if ln.sku_code:
-            ps = db.execute(
-                select(PricingSku).where(PricingSku.sku_code == ln.sku_code)
-            ).scalar_one_or_none()
-            if ps is not None and ps.physical_cost is not None:
-                cost = Decimal(str(ps.physical_cost))
-        if cost is None and ln.product_code:   # 退一步: 同产品任一有价行
-            ps2 = db.execute(
-                select(PricingSku).where(
-                    PricingSku.product_code == ln.product_code,
-                    PricingSku.physical_cost.isnot(None))
-            ).scalars().first()
-            if ps2 is not None:
-                cost = Decimal(str(ps2.physical_cost))
-        cost = _asof_pricing(db, ln.sku_code, ln.product_code, _on, "physical_cost", cost)  # 老单老价
+        cost = _child_price(db, ln, _on, "physical_cost")
         if cost is None:
-            return None   # 有商品行查不到定价 → 整单成本不完整, 回退兜底路径(勿把缺行的部分和当整单成本, 否则漏算副商品→利润虚高)
+            return None
         total += cost * positive_quantity(ln.qty)
     if total <= 0:
         return None
@@ -767,20 +767,7 @@ def _multi_product_wood(db: Session, order: Order) -> Optional[Decimal]:
     for ln in lines:
         if positive_quantity(ln.qty) is None:
             return None
-        wc = None
-        if ln.sku_code:
-            wc = db.execute(
-                select(PricingSku.wood_cost).where(PricingSku.sku_code == ln.sku_code)
-            ).scalar_one_or_none()
-        if wc is None and ln.product_code:
-            wc = db.execute(
-                select(PricingSku.wood_cost)
-                .where(PricingSku.product_code == ln.product_code,
-                       PricingSku.wood_cost.isnot(None))
-                .limit(1)
-            ).scalar_one_or_none()
-        wc = _asof_pricing(db, ln.sku_code, ln.product_code, _on, "wood_cost",
-                           Decimal(str(wc)) if wc is not None else None)  # 老单老价
+        wc = _child_price(db, ln, _on, "wood_cost")
         if wc is None:
             return None
         total += Decimal(str(wc)) * positive_quantity(ln.qty)
@@ -841,7 +828,7 @@ def _pricing_parts_for(db: Session, order: Order) -> Optional[Decimal]:
 def _multi_product_parts(db: Session, order: Order) -> Optional[Decimal]:
     """一单多宝贝 → 各 import 商品行 SKU 的定价表 external_parts_cost × qty 之和。与 _multi_product_wood 对称。
 
-    < 2 行 → None(非多宝贝, 走单 SKU 路径)。某行查不到配件估值视作 0(配件可选, 不像木作要求齐全)。"""
+    < 2 行 → None(非多宝贝, 走单 SKU 路径)。已有规格定价但配件可选时按 0；规格缺价时保留未知。"""
     lines, multiple = _purchase_lines_for_cost(db, order)
     if not multiple:
         return None
@@ -850,18 +837,9 @@ def _multi_product_parts(db: Session, order: Order) -> Optional[Decimal]:
     for ln in lines:
         if positive_quantity(ln.qty) is None:
             return None
-        ep = None
-        if ln.sku_code:
-            ep = db.execute(
-                select(PricingSku.external_parts_cost).where(PricingSku.sku_code == ln.sku_code)
-            ).scalar_one_or_none()
-        if ep is None and ln.product_code:
-            ep = db.execute(
-                select(PricingSku.external_parts_cost)
-                .where(PricingSku.product_code == ln.product_code).limit(1)
-            ).scalar_one_or_none()
-        ep = _asof_pricing(db, ln.sku_code, ln.product_code, _on, "external_parts_cost",
-                           Decimal(str(ep)) if ep is not None else None)  # 老单老价
+        ep = _child_price(db, ln, _on, "external_parts_cost")
+        if ep is None:
+            return None
         total += Decimal(str(ep or 0)) * positive_quantity(ln.qty)
     return total
 
@@ -987,6 +965,56 @@ def recompute_all(db: Session, *, only_missing: bool = True) -> dict:
 # ------------------- 全自动成本兜底 + 缺成本异常 (用户拍板 2026-06-17) ----------- #
 
 
+def _exact_child_estimate(db: Session, order: Order) -> list[dict]:
+    """Evidence for retiring a rate estimate alert only. Never update the cost."""
+    from app.models.pricing_version import PricingSkuVersion
+
+    if (order.status != "signed" or order.is_custom or order.is_refill or not order.order_date
+            or not order.paid_amount or order.paid_amount <= 0 or order.refund_amount != 0
+            or not order.theoretical_cost or order.theoretical_cost <= 0):
+        return []
+    lines, multiple = _purchase_lines_for_cost(db, order)
+    if (not multiple or not lines or any(not r.sub_order_no or r.sub_order_no == order.order_no
+            or r.line_status != "signed" or r.refund_amount not in (None, 0)
+            or not r.amount or r.amount <= 0 or not positive_quantity(r.qty)
+            or not r.sku_code or not r.product_code for r in lines)
+            or sum(r.amount for r in lines) != order.paid_amount):
+        return []
+    from app.models.order import OrderDetail
+    # A row excluded merely by a near-full refund is not proof of cancellation.
+    for r in db.scalars(select(OrderDetail).where(OrderDetail.order_no == order.order_no,
+                                                  OrderDetail.source == "import")):
+        if r in lines or (r.sub_order_no == order.order_no and not r.sku_code and not r.sku_name):
+            continue
+        if (r.line_status not in ("cancelled", "closed") or not r.sub_order_no or
+                r.amount is None or r.amount <= 0 or r.refund_amount != r.amount):
+            return []
+    result, total = [], Decimal(0)
+    for r in sorted(lines, key=lambda item: item.id):
+        versions = db.scalars(select(PricingSkuVersion).where(
+            PricingSkuVersion.sku_code == r.sku_code,
+            PricingSkuVersion.period_start <= order.order_date,
+            PricingSkuVersion.period_end > order.order_date)).all()
+        if len(versions) > 1:
+            return []
+        if not versions and db.scalar(select(PricingSkuVersion.id).where(
+                PricingSkuVersion.sku_code == r.sku_code,
+                PricingSkuVersion.period_end > order.order_date)) is not None:
+            return []
+        price = versions[0] if versions else db.scalar(select(PricingSku).where(
+            PricingSku.sku_code == r.sku_code))
+        if (not price or price.product_code != r.product_code
+                or not price.physical_cost or price.physical_cost <= 0):
+            return []
+        qty = positive_quantity(r.qty)
+        total += price.physical_cost * qty
+        result.append({"detail": r.id, "qty": qty, "unit": str(price.physical_cost),
+                       "version": price.id if versions else None})
+    if total != order.theoretical_cost or _multi_product_cost(db, order) != total:
+        return []
+    return result
+
+
 def _flag_cost_exceptions(db: Session, estimated_nos: list[str]) -> dict:
     """给「成本靠销售额估算」的已付款订单写异常(待人工补实际成本); 已补 actual_cost 的自动关掉。幂等去重。"""
     et = "cost_missing_estimated"
@@ -1035,6 +1063,16 @@ def _flag_cost_exceptions(db: Session, estimated_nos: list[str]) -> dict:
             # 非产品单(差价/样品)已归0, 或成本已不是"按率估算" → 不再算缺成本, 销账
             ex.status = "resolved"
             resolved_refund += 1
+        elif o.order_no not in estimated_nos and (proof := _exact_child_estimate(db, o)):
+            from datetime import datetime, timezone
+            ex.context = {**(ex.context or {}), "verified_child_pricing": proof,
+                          "previous_description": ex.description}
+            ex.description = "逐项核对成交子单、数量与当日规格价格，原理论成本已相符。未确认实际付款。"
+            ex.suggestion_action = "按原工厂账单另核实付，不重复记成本"
+            ex.status = "resolved"
+            ex.resolved_by = "sku_cost_audit"
+            ex.resolved_at = datetime.now(timezone.utc).isoformat()
+            resolved += 1
     return {"created": created, "resolved": resolved, "resolved_refund_old": resolved_refund}
 
 

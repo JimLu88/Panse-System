@@ -135,3 +135,63 @@ def test_existing_exception_resolved_for_refund_order(db_session):
     assert ex.status == "resolved"
     rx = db.execute(select(Order).where(Order.order_no == "RX")).scalar_one()
     assert rx.theoretical_cost is None  # 误估成本已清
+
+
+def test_multi_cost_alert_requires_exact_sku_qty_day_and_no_unallocated_refund(db_session):
+    from app.models.order import OrderDetail
+    from app.services.pricing_version_service import record_dated_change
+    db = db_session
+    order = Order(platform="淘宝", order_no="proof", qty=1, order_date=date(2026,10,28),
+                  status="signed", paid_amount=100, refund_amount=0, theoretical_cost=35)
+    alert = DataException(exception_type="cost_missing_estimated", source_table="orders",
+                          source_pk="proof", status="open", severity="warning", description="original")
+    db.add_all([Product(code="P100",name="桌"),order,alert])
+    for k, val, qty in [("A",15,1),("B",10,2)]:
+        sku = PricingSku(product_code="P100",sku_code=k,sku=k,physical_cost=Decimal(val))
+        line = OrderDetail(order_no="proof",sub_order_no=k,source="import",sku_code=k,
+                           product_code="P100",line_status="signed",amount=50,qty=qty)
+        db.add_all([sku,line])
+    db.flush()
+    record_dated_change(db, sku, date(2026,10,29))
+    sku.physical_cost = Decimal(500)
+    db.flush()
+    assert ocs._multi_product_cost(db, order) == 35  # A 无历史版本，不借 B 的历史成本
+    assert len(ocs._exact_child_estimate(db,order)) == 2
+    for obj,attr,value in [(order,"order_date",date(2026,10,29)),(order,"refund_amount",1),
+            (line,"sku_code","unknown"),(line,"qty",0),(line,"amount",49),
+            (order,"theoretical_cost",34),(line,"product_code","other")]:
+        old = getattr(obj,attr)
+        setattr(obj,attr,value)
+        db.flush()
+        assert not ocs._exact_child_estimate(db,order)
+        setattr(obj,attr,old)
+    db.flush()
+    assert ocs._flag_cost_exceptions(db,[])["resolved"] == 1
+    db.flush()
+    assert alert.status == "resolved" and len(alert.context["verified_child_pricing"]) == 2
+    assert order.theoretical_cost == 35 and order.actual_cost is None
+    assert not ocs._flag_cost_exceptions(db,[])["resolved"]
+
+
+def test_unpriced_child_cannot_borrow_sibling_cost_or_wood(db_session):
+    from app.models.order import OrderDetail
+    db = db_session
+    order = Order(platform="淘宝", order_no="gap", order_date=date(2026,10,28),
+                  status="signed", paid_amount=500, theoretical_cost=123, est_parts=30)
+    db.add_all([order, Product(code="P200",name="餐桌"),
+                PricingSku(product_code="P200",sku_code="A",sku="A",physical_cost=100,
+                           wood_cost=60,external_parts_cost=20),
+                PricingSku(product_code="P200",sku_code="B",sku="B")])
+    for k in ["A","B"]:
+        line = OrderDetail(order_no="gap",sub_order_no=k,source="import",qty=1,
+                           product_code="P200",sku_code=k,line_status="signed",amount=250)
+        db.add(line)
+    db.flush()
+    for code in ("B", None, "UNKNOWN"):
+        line.sku_code = code
+        db.flush()
+        assert ocs._multi_product_cost(db,order) is None
+        assert ocs._multi_product_wood(db,order) is None
+        assert ocs._multi_product_parts(db,order) is None
+        assert not ocs.recompute_and_save(db,order).resolved
+        assert order.theoretical_cost == 123 and order.est_parts == 30
