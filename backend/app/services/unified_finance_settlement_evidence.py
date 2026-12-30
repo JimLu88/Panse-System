@@ -486,6 +486,90 @@ def verified_service_actual(index, oid, category, actual):
             'source_ids': [key for _, key in rows], 'coverage': 'stored_order_actual_equals_all_matched_bills'}
 
 
+def clear_phone_installations(n):
+    """Apply signed, previously reviewed mobile receipts against one final service component.
+
+    Never promote a legacy automatic match, create a service cost or infer a
+    vendor from the amount. Original references stay on the payment evidence.
+    """
+    from app.services.unified_finance_hash import canonical_digest
+    packet = n.source.get('cash_direction_evidence') or {}
+    receipts = packet.get('installation_receipts', [])
+    if not receipts:
+        return
+    if packet.get('installation_digest') != canonical_digest(receipts):
+        raise ValueError('installation_receipt_digest')
+    for field in ('flow_id', 'service_id', 'order_id', 'transaction_no', 'source_line'):
+        if len({p[field] for p in receipts}) != len(receipts):
+            raise ValueError('installation_receipt_duplicate')
+    t = n.tables
+    for proof in receipts:
+        tx = proof['transaction_no']
+        oid = proof['order_no']
+        eid = 'alipay:' + str(proof['flow_id'])
+        event = n.cash_by_id.get(eid)
+        amount = proof['amount_cents']
+        sources = [r for r in t.get('alipay_flows', []) if r.get('transaction_no') == tx or
+                   str(r.get('transaction_no') or '').startswith(tx + '_') or
+                   (r.get('platform_order_no') == oid and r.get('reconciliation_type') == 'install')]
+        bills = n.install_review_by_order.get(oid, [])
+        costs = [r for r in n.n['components'] if r.get('order_id') == oid and r['category'] == 'install']
+        orders = [r for r in t.get('orders', []) if r.get('order_no') == oid]
+        overlaps = [r for r in n.n['period_expense_candidates'] if r.get('cash_event_id') == eid]
+        daily = [r for r in t.get('daily_operations', []) if r.get('alipay_flow_no') == tx]
+        doc = packet.get('documents', {}).get(proof['document_sha256']) or {}
+        if not event or any(len(rows) != 1 for rows in (sources, bills, costs, orders, overlaps)) or len(daily) > 1:
+            continue
+        flow, component, order, candidate = sources[0], costs[0], orders[0], overlaps[0]
+        bill, review = bills[0]
+        if (review.get('state') not in ('verified_auto', 'explicit_reference') or not review.get('allow_cost_write')
+                or bill['id'] != proof['service_id'] or bill.get('status') != '交易成功'
+                or cents(bill.get('net_amount')) != amount or not _installation_service(bill)
+                or not iso_day(bill.get('finished_time')) or iso_day(bill['finished_time']) > n.as_of
+                or order['id'] != proof['order_id'] or order.get('status') != 'signed'
+                or order.get('is_refill') or cents(order.get('actual_install')) != amount
+                or (oid, 'install') in n.service_holds or len(component.get('actuals', [])) != 1):
+            continue
+        actual = component['actuals'][0]
+        basis = actual.get('evidence') or {}
+        if (basis.get('source') != 'matched_original_service_bills'
+                or basis.get('source_ids') != [f"wanshifu_orders:{bill['id']}"]
+                or not actual.get('final') or actual.get('amount_cents') != amount
+                or type(amount) is not int or amount <= 0
+                or event['amount_cents'] != -amount or event.get('transfer_id')
+                or event['account_id'] != 'account:主力号' or flow['id'] != proof['flow_id']
+                or not re.fullmatch(r'[0-9]{20,40}', tx) or flow.get('transaction_no') != tx
+                or not proof['merchant_no'] or flow.get('related_order_no') != proof['merchant_no']
+                or flow.get('platform_order_no') != oid or flow.get('reconciliation_status') != 'matched'
+                or flow.get('reconciliation_type') != 'install' or proof['state'] != '交易成功'
+                or proof['direction'] != '支出' or doc.get('verified_original') is not True
+                or not re.fullmatch('[a-f0-9]{64}', proof['document_sha256'])
+                or not re.fullmatch('[a-f0-9]{64}', proof['settlement_sha256'])
+                or type(proof['source_line']) is not int or proof['source_line'] < 1
+                or candidate.get('category') != '安装' or candidate.get('deduplication_confirmed') is not False
+                or candidate.get('treatment') != 'existing_cost_reserve_pending_allocation'
+                or candidate.get('amount_cents') != amount or 'payment:' + eid in n.payment_ids
+                or eid in n.budget_cash_ids or any(r.get('component_id') == component['id'] for r in n.n['allocations'])
+                or any(r.get('alipay_flow_id') == flow['id'] for r in t.get('after_sales_payment_links', []))
+                or any(r.get('flow_id') == flow['id'] for r in t.get('supplier_bill_payments', []))
+                or any(r.get('alipay_flow_no') == tx for k in ('part_purchases','after_sales','refill_records',
+                       'factory_settlement_payments','outsourcing_expenses') for r in t.get(k, []))):
+            continue
+        if daily:
+            if (candidate['source_id'] != f"daily_operations:{daily[0]['id']}"
+                    or cents(daily[0].get('amount')) != amount):
+                continue
+        elif candidate['source_id'] != event['source_id']:
+            continue
+        n.allocate_payment(event, component['id'], amount, component['id'] + ':phone')
+        n.n['period_expense_candidates'].remove(candidate)
+        n.n['gaps'] = [r for r in n.n['gaps'] if not (
+            r.get('code') == 'expense_allocation_required' and r['id'] == 'expense_allocation_required:' + eid)]
+        n.n['manual_decisions'].append(dict(source_id=event['source_id'], cash_event_id=eid,
+            decision='手机原件核销原安装费，不增加成本', component_id=component['id'],
+            service_id=bill['id'], settlement_sha256=proof['settlement_sha256'], amount_cents=amount))
+
+
 def confirmed_service_payment(tables, order, category, actual, cutoff):
     """Honor a saved explicit amount decision bound to one exact outgoing flow.
 

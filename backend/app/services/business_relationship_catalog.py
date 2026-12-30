@@ -821,7 +821,7 @@ NODES += [node('finance.unified_cash_direction','手机原账单还款与提现�
     'services/unified_finance_cash_direction.py','def repayment_corrections',
     '余额还信用卡或实时提现须有成功原件。提现另核商家号和逐笔时间，原表保留，银行卡到账单独核对。')]
 EDGES += [
-    edge('finance.unified_cash_direction','finance.unified_source','原件更正资金方向','逐笔原交易身份及原件hash一致',
+    edge('finance.unified_cash_direction','finance.unified_source','原件更正资金方向，安装实付仅核销已核定同单服务费','逐笔原交易身份及原件hash一致',
         '保留原金额，提现在飞书流水表按原方向依据计算流出，未配银行卡不算已到账。','services/unified_finance_source.py','def build_snapshot'),
     edge('finance.unified_runtime','finance.unified_cash_direction','每批读取当前原件凭据','cash-direction-evidence.json',
         '文件变动参与来源指纹与发布前复核，不存解压密码','services/unified_finance_runtime.py','def capture_live'),

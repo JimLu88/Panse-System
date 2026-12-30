@@ -3034,6 +3034,8 @@ class _Normalizer:
         self.normalize_payment_evidence()
         self.inactive_return_freight()
         self.normalize_flow_expenses()
+        from app.services.unified_finance_settlement_evidence import clear_phone_installations
+        clear_phone_installations(self)
         self.normalize_receivables()
         self.deduplicate_platform_fee_aftersales()
         from app.services.unified_finance_historical_expenses import normalize as historical_expenses
