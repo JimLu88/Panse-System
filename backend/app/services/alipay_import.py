@@ -247,11 +247,10 @@ def import_alipay_personal_csv(
         ci["商品名称"] = col("商品说明")
     _SKIP_PREFIXES = ("---", "已收入", "待收入", "已支出", "待支出", "导出时间", "用户:", "合计")
     rows: list[dict[str, Any]] = []
-    for ln in lines[hdr_idx + 1:]:
-        s = ln.strip()
-        if not s or s.startswith(_SKIP_PREFIXES):
+    for record in csv.reader(StringIO("\n".join(lines[hdr_idx + 1:]))):
+        cells = [c.strip() for c in record]
+        if not cells or cells[0].startswith(_SKIP_PREFIXES):
             continue
-        cells = [c.strip() for c in ln.split(",")]
 
         def g(k: str) -> Optional[str]:
             i = ci.get(k)
@@ -385,6 +384,53 @@ def _reconcile_personal_daily(
     return result
 
 
+def mobile_alias(kind: str, amount: Decimal) -> str | None:
+    """Only the verified personal mobile/web pair. Never fold split payments."""
+    if not amount:
+        return None
+    mobile = "手机账单支出" if amount < 0 else "手机账单收入"
+    return {"即时到账交易": mobile, mobile: "即时到账交易"}.get(kind)
+
+
+def _mobile_overlaps(db, rows):
+    # Do not overwrite either source or infer the date from the transaction id.
+    from zoneinfo import ZoneInfo
+    from sqlalchemy import text
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(20261021, 42)"))
+    possible = {}
+    for row in rows:
+        no = (row.get("transaction_no") or "").strip()
+        kind = _dedup_type(row.get("transaction_type"))
+        amount = _decimal(row.get("amount"))
+        if no and amount and mobile_alias(kind, amount):
+            possible.setdefault(no, []).append((kind, amount, _datetime(row.get("transaction_time"))))
+    if not possible:
+        return set()
+    seen = {}
+    for no, kind, amount, stamp in db.execute(select(
+        AlipayFlow.transaction_no, AlipayFlow.transaction_type, AlipayFlow.amount,
+        AlipayFlow.transaction_time,
+    ).where(AlipayFlow.account == "主力号", AlipayFlow.transaction_no.in_(list(possible)))):
+        seen.setdefault(no, []).append((kind, amount, stamp))
+    matches = set()
+
+    def local(ts):
+        return ts.astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None) if ts and ts.tzinfo else ts
+
+    for no, candidates in possible.items():
+        for kind, amount, stamp in candidates:
+            other = mobile_alias(kind, amount)
+            existing = seen.get(no, [])
+            if not any(k == other for k, _, _ in existing):
+                continue
+            if (len(existing) != 1 or len(candidates) != 1 or not stamp
+                    or existing[0][1] != amount or local(existing[0][2]) != local(stamp)):
+                raise ValueError("主力号手机与网页账单同号但证据冲突，暂不导入")
+            matches.add((no, kind, amount))
+    return matches
+
+
 def import_alipay_rows(
     db: Session, rows: list[dict[str, Any]], *, account: str,
     report: Optional[AlipayImportReport] = None, commit: bool = True,
@@ -397,6 +443,7 @@ def import_alipay_rows(
     保持旧判断。个人、标准 CSV 和 OCR 不据余额改变身份。
     """
     report = report or AlipayImportReport()
+    overlaps = _mobile_overlaps(db, rows) if account == "主力号" else set()
     detailed = enterprise_bill and account == "企业号"
     seen: dict[tuple, set] = {}
     if detailed:
@@ -414,6 +461,9 @@ def import_alipay_rows(
         tx_type = payload.get("transaction_type")
         nat_type = _dedup_type(tx_type)   # 分账/交易分账 归一, 防同笔双入
         nat_key = (tx_no, nat_type, amount)
+        if nat_key in overlaps:
+            report.skipped_duplicate += 1
+            continue
         balance = _decimal(payload.get("balance"))
         if detailed and balance is not None and (
             not balance.is_finite() or abs(balance) >= Decimal("1e12")

@@ -1339,12 +1339,20 @@ def alipay_bill(db: Session, account_id: str, bill_type: str, bill_date: str) ->
 
 
 def wait_job(db: Session, job_id: str, *, timeout_s: int = 900,
-             poll_s: int = 10) -> dict:
+             poll_s: int = 10, scan_read_only: bool = False) -> dict:
     """轮询 job 直到结束/超时。返回最终 job dict (status: done/error/timeout)。"""
     deadline = time.monotonic() + timeout_s
     last: dict = {}
     while time.monotonic() < deadline:
         last = get_job(db, job_id)
+        if scan_read_only:
+            # The scan owns a clean session. Do not hold a connection/transaction
+            # through two human approvals. A transient GET error never resubmits.
+            db.rollback()
+            if not last.get("ok", True) and any(code in str(last.get("error", ""))
+                                                 for code in ("502 ", "503 ", "504 ")):
+                time.sleep(poll_s)
+                continue
         status = (last.get("status") or "").lower()
         if status in ("done", "ok", "success", "error", "failed"):
             return last

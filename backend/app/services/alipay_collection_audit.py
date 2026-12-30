@@ -88,7 +88,16 @@ def reconcile(bills, database_rows, *, start=START, end=None):
         except Exception as exc:
             issues.append((f"unreadable:{identity}", f"原始账单{identity}无法核验：{type(exc).__name__}"))
     dbrows = {(r[0].strip(), "分账" if r[1] == "交易分账" else (r[1] or "").strip(), Decimal(r[2])): r[3] for r in database_rows}
-    missing = [k for k, d in source.items() if k not in dbrows or dbrows[k] != d]
+    from app.services.alipay_import import mobile_alias
+    from collections import Counter
+    counts = Counter(row[0] for row in dbrows)
+    def covered_row(key, day):
+        if key in dbrows:
+            return dbrows[key] == day
+        no, kind, amount = key
+        alias = mobile_alias(kind, amount)
+        return bool(alias and counts[no] == 1 and dbrows.get((no, alias, amount)) == day)
+    missing = [k for k, d in source.items() if not covered_row(k, d)]
     if missing:
         digest = hashlib.sha256(repr(sorted(missing)).encode()).hexdigest()
         issues.append(("missing_rows:"+digest, f"账单中有{len(missing)}条记录未正确入账（含金额或日期不一致）"))
