@@ -437,7 +437,7 @@ EDGES = [
     edge('settlement.expense','finance.profit','期间费用归集','费用类型和日期','未分配费用不编造单件成本','services/order_financials.py','def accounting_summary',evidence='review'),
     edge('finance.wallet_sales_tax','finance.unified_source','销售税所属期核销','同一快照核对税种、原交易及所属期','不替换订单税额，超额单列，付款不重复记费用','services/unified_finance_settlement_evidence.py','def tax_cash_evidence',kind='protect'),
     edge('finance.wallet_sales_tax','finance.balance_display','过季已付销售税抵预留','付款日早于主力号余额日','不更改当季和人工已缴标记','services/cash_flow_service.py','def _tax_credits',kind='protect'),
-    edge('marketing.promo','finance.unified_source','金卡退回原付款','同号、同钱包、原生记账时间、唯一支出与退回','跨月冲减原月，退回余额不另减充值，未知保留支出','services/promotion_statement.py','def card_returns',kind='protect'),
+    edge('marketing.promo','finance.unified_source','金卡退回原付款及充值本金核销','金卡退回须同号同钱包，充值须已绑唯一付款且有推广原件','跨月冲减原月，退回余额不另减充值，充值本金不计费用，其他用途占用保留待核','services/promotion_statement.py','def card_returns',kind='protect'),
     edge('marketing.promo','finance.balance_source','万相台原单余额','推广原件与逐条流水一致','只认连续记账余额，不使用千牛推广子栏替代','services/promotion_statement.py','def windows',kind='protect'),
     edge('marketing.promo','finance.balance_display','推广截图范围','只接受账户总余额','子栏与保证金不能替代','services/vision_ocr_service.py','def parse_balance_screenshot',kind='protect'),
     edge('marketing.promo','finance.dashboard','推广投入与回报','同一笔消耗仅确认一次','同号金卡退款冲减原付款，内部回款不作收入','services/roi_service.py','def monthly_breakdown'),

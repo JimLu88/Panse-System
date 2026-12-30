@@ -346,6 +346,14 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
         accounted = allocated + cleared + reserved + settled + budget
         if not accounted and not problems and (event.get('kind') == 'internal_transfer' or rule['route'] == 'balance'):
             noncost = amount
+        deposit = event.get('promotion_deposit')
+        if deposit:
+            if (not accounted and not problems and not candidates[identity] and not noncost
+                    and event.get('source_category') == 'promotion' and deposit['amount_cents'] == amount):
+                noncost = amount
+                evidence.extend([deposit['source_id'], f"imported_files:{deposit['archive_id']}"])
+            else:
+                problems.append('推广充值与其他用途冲突')
         pending = max(0, amount - accounted - noncost)
         excess = max(0, accounted + noncost - amount)
         if excess:
@@ -362,6 +370,8 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
         parts = []
         shown = '内部划账' if paired else rule['category']
+        if deposit and noncost and not problems:
+            parts.append('万相台充值已到账，按实际消耗计费')
         # Mirror the existing clearing row only when it represents this entire
         # outflow. Never treat its category as evidence that it was settled.
         if (pending == amount and not paired and not excess and len(candidates[identity]) == 1

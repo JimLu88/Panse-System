@@ -147,3 +147,67 @@ def test_booking_preempts_screenshot_not_manual_input(db_session,monkeypatch,tmp
     db_session.commit()
     assert ingest._ocr_balance_to_db(db_session,path,b"")[1]=="pending_read"
     assert balance.closing_balance==321
+
+
+def _deposit():
+    docs, raw, flows, balances = statements()
+    tx = '2026080100000000000000000001'
+    flows[-1]['alipay_flow_no'] = tx
+    flow = dict(id=123, account='主力号', amount='-30.00', transaction_no=tx,
+                transaction_time='2026-08-01T17:04:54+08:00', remark='万相台无界版扫码充值',
+                counterparty='杭州阿里妈妈软件服务有限公司', reconciliation_type='promotion',
+                reconciliation_status='open')
+    return dict(tables=dict(alipay_flows=[flow], promotion_flows=flows,
+                            imported_files=docs, account_balances=balances),
+                promotion_statement_evidence=promo.capture(docs, flows, raw.get), settings=[])
+
+
+def test_unique_wallet_topup_retains_cash_without_new_charge():
+    src = _deposit()
+    before = deepcopy(src)
+    ds = calculate(build_snapshot(source=src,year=2026,as_of='2026-08-01'))['datasets']
+    assert src == before
+    event, = ds['cash_treatment']
+    assert event['noncost_cents'] == 3000 and not event['pending_cents'] and not event['needs_review']
+    assert event['amount_cents'] == -3000 and 'promotion_flows:3' in event['evidence_ids']
+    assert '充值已到账' in event['treatment']
+    assert not any(c['id']=='promotion:3' for c in ds['components'])
+    src['tables']['promotion_flows'][-1]['alipay_flow_no']=None
+    other = calculate(build_snapshot(source=src,year=2026,as_of='2026-08-01'))['datasets']
+    assert other['cash_treatment'][0]['pending_cents']==3000 and ds['components']==other['components']
+
+
+@pytest.mark.parametrize('case', ['no_link','wrong_link','no_file','wrong_vendor','other_order',
+                                  'refund','other_use','ignored','wrong_account','ambiguous',
+                                  'second_deposit','after_cutoff','wrong_date','wrong_amount','not_classified'])
+def test_no_wallet_principal_credit_if_uncertain(case):
+    src = _deposit()
+    t = src['tables']
+    proof=src['promotion_statement_evidence']
+    day='2026-08-01'
+    wallet=t['promotion_flows'][-1]
+    row=t['alipay_flows'][0]
+    if case=='no_link': wallet.pop('alipay_flow_no')
+    if case=='wrong_link': wallet['alipay_flow_no']='unrelated'
+    if case=='no_file': proof={}
+    if case=='wrong_vendor': row['counterparty']='其他'
+    if case=='other_order': row['platform_order_no']='order'
+    if case=='refund': t['alipay_flows'].append(dict(row,id=222,transaction_no=row['transaction_no']+'_01',amount='30'))
+    if case=='other_use': t['daily_operations']=[dict(alipay_flow_no=row['transaction_no'])]
+    if case=='ignored': row['reconciliation_status']='ignored'
+    if case=='wrong_account':row['account']='其他店'
+    if case=='ambiguous': t['alipay_flows'].append(dict(row,id=234,transaction_no=row['transaction_no']+'9'))
+    if case=='second_deposit': t['promotion_flows'].append(dict(wallet,id=4,alipay_flow_no=None))
+    if case=='after_cutoff':day='2026-07-31'
+    if case=='wrong_date':row['transaction_time']='2026-08-03T17:05:00+08:00'
+    if case=='wrong_amount':row['amount']='-29.99'
+    if case=='not_classified':row['reconciliation_type']=None
+    assert not promo.verified_topups(t,proof,day)
+
+
+def test_tampered_wallet_topup_evidence_rejected():
+    src=_deposit()
+    proof=src['promotion_statement_evidence']
+    proof['entries'][-1]['delta']+=1
+    with pytest.raises(ValueError,match='promotion_statement_evidence_changed'):
+        promo.verified_topups(src['tables'],proof,'2026-08-01')

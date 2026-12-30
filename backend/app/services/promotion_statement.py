@@ -282,3 +282,68 @@ def live_windows(db, balances):
     flows = [vars(r) for r in db.scalars(select(PromotionFlow))]
     proof = capture([vars(f) for f in files], flows)
     return windows(proof, [vars(r) for r in balances], flows)
+
+
+def verified_topups(tables, evidence, as_of):
+    """Return only unique wallet deposits backed by both linked originals."""
+    from collections import Counter
+    from types import SimpleNamespace
+    from app.services.promotion_payment_evidence import _key, recharge
+    if not evidence:
+        return {}
+    flows = tables.get('promotion_flows', [])
+    # Reuse the original digest, posting identity and amount checks.
+    windows(evidence, [], flows)
+    refs = Counter(r.get('alipay_flow_no') for r in flows)
+    other = set()
+    used = set()
+    for name, rows in tables.items():
+        if name in ('promotion_flows', 'alipay_flows'):
+            continue
+        for row in rows:
+            other.update(re.split(r'[;；,，\s]+', str(row.get('alipay_flow_no') or '')))
+            if name in ('after_sales_payment_links', 'packing_payment_allocations', 'supplier_bill_payments'):
+                used.add(row.get('alipay_flow_id') or row.get('flow_id'))
+    candidates = defaultdict(list)
+    occurrences = Counter()
+    for r in tables.get('alipay_flows', []):
+        tx = str(r.get('transaction_no') or '').strip()
+        occurrences[tx.split('_')[0]] += 1
+        if '万相台' not in (r.get('remark') or ''):
+            continue
+        try:
+            key = _key(SimpleNamespace(
+                transaction_time=datetime.fromisoformat(str(r.get('transaction_time'))),
+                amount=Decimal(str(r.get('amount'))), transaction_no=r.get('transaction_no'),
+                **{k:r.get(k) for k in ('remark','transaction_type','account','counterparty',
+                                         'reconciliation_status','reconciliation_type')}))
+        except (TypeError, ValueError, ArithmeticError):
+            continue
+        if key and key[2] == '充值':
+            candidates[key[:2]].append(r)
+    deposits = defaultdict(list)
+    for r in flows:
+        if recharge(SimpleNamespace(flow_type=r.get('flow_type'), remark=r.get('remark'))):
+            deposits[str(r.get('transaction_date')), Decimal(str(r['amount']))].append(r)
+    results = {}
+    counts = Counter(e['id'] for e in evidence['entries'])
+    for e in evidence['entries']:
+        day = e['day']
+        if (e['op'] != '充值' or e['delta'] <= 0 or day > as_of or counts[e['id']] != 1
+                or day in evidence['conflicts'] or e['ts'][:10] != day
+                or not e.get('archive') or not re.fullmatch('[0-9a-f]{64}',e.get('sha256',''))):
+            continue
+        amount = Decimal(e['delta']) / 100
+        wallet = deposits[day, amount]
+        payments = candidates[day.replace('-',''), amount]
+        if len(wallet) != 1 or len(payments) != 1 or wallet[0]['id'] != e['id']:
+            continue
+        flow = payments[0]
+        tx = flow.get('transaction_no')
+        if (wallet[0].get('alipay_flow_no') != tx or occurrences[tx] != 1 or refs[tx] != 1
+                or tx in other or flow.get('id') in used or flow.get('platform_order_no')
+                or flow.get('account') != '主力号' or flow.get('reconciliation_type') != 'promotion'):
+            continue
+        results['alipay:' + str(flow['id'])] = dict(source_id=f"promotion_flows:{e['id']}",
+            archive_id=e['archive'], day=day, amount_cents=e['delta'], sha256=e['sha256'])
+    return results

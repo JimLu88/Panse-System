@@ -3033,6 +3033,13 @@ class _Normalizer:
         self.normalize_period_expenses()
         self.normalize_payment_evidence()
         self.inactive_return_freight()
+        from app.services.promotion_statement import verified_topups
+        for eid, receipt in verified_topups(self.tables, self.source.get('promotion_statement_evidence'), self.as_of).items():
+            event = self.cash_by_id.get(eid)
+            if (event and event.get('source_category') == 'promotion' and not event.get('transfer_id')
+                    and event['amount_cents'] == -receipt['amount_cents']
+                    and eid not in self.claimed_expense_flows and eid not in self.budget_cash_ids):
+                event['promotion_deposit'] = receipt
         self.normalize_flow_expenses()
         from app.services.unified_finance_settlement_evidence import clear_phone_installations
         clear_phone_installations(self)
