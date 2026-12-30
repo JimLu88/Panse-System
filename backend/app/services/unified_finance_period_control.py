@@ -791,6 +791,11 @@ proofs based on import counters or account_balances' legacy default zeros.
             k = (line['transaction_no'], line['kind'], line['amount_cents'], line['balance_cents'], line['timestamp'][:10])
             day_only.setdefault(k, set()).add(line['timestamp'])
     dates.update(archive_dates)
+    from app.services.unified_finance_cash_direction import phone_time_facts
+    phone_dates = phone_time_facts(tables, source.get('cash_direction_evidence'))
+    if phone_dates.keys() & (dates.keys() | mirrors.keys()):
+        raise ValueError('phone_date_overlap')
+    dates.update(phone_dates)
     corrections.update({str(k):v for k,v in credits.items()})
     for excluded, retained in mirrors.items():
         if ("alipay_flows:"+str(excluded) in canonical_by_id or "alipay_flows:"+str(retained) not in canonical_by_id):

@@ -423,6 +423,11 @@ class _Normalizer:
         if original_dates.keys() & (self.statement_dates.keys() | self.statement_mirrors.keys() | self.cash_date_overrides.keys()):
             raise ValueError("enterprise_date_overlap")
         self.statement_dates.update(original_dates)
+        from app.services.unified_finance_cash_direction import phone_time_facts
+        phone_dates = phone_time_facts(self.tables, source.get("cash_direction_evidence"))
+        if phone_dates.keys() & (self.statement_dates.keys() | self.statement_mirrors.keys() | self.cash_date_overrides.keys()):
+            raise ValueError("phone_date_overlap")
+        self.statement_dates.update(phone_dates)
         if any(k not in self.cash_date_overrides or str(k) in self.cash_direction_overrides for k in credits):
             raise ValueError("migration_credit_conflict")
         self.cash_direction_overrides.update({str(k):v for k,v in credits.items()})

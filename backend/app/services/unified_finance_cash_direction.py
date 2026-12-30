@@ -200,3 +200,54 @@ def _invalid_source_row(flow, original, src, pos):
             or flow.get("reconciliation_type") not in ("customer_payment","refund")
             or flow.get("transaction_type") not in ("转账","在线支付")
             or not original)
+
+
+def phone_time_facts(tables, evidence):
+    """Signed original mobile transactions with a proved legacy UTC offset.
+
+    Direction corrections, closed purchases and refund composites use their
+    own evidence. A date change must never invent a sign or a new transaction.
+    """
+    rows = (evidence or {}).get('phone_time_rows', [])
+    if not rows:
+        return {}
+    from app.services.unified_finance_hash import canonical_digest
+    if (evidence.get('schema') != 'panse.phone-repayment-evidence.v1'
+            or evidence.get('phone_time_digest') != canonical_digest(rows)):
+        raise ValueError('phone_time_manifest')
+    bank = tables.get('alipay_flows', [])
+    counts = Counter(r.get('transaction_no') for r in bank if r.get('account') == '主力号')
+    by_id = {r['id']: r for r in bank}
+    ids = Counter(r['id'] for r in bank)
+    reserved = {r['flow_id'] for r in evidence.get('rows', [])}
+    dates, seen = {}, set()
+    for proof in rows:
+        fid, line, sha = proof['flow_id'], proof['source_line'], proof['document_sha256']
+        row = by_id.get(fid, {})
+        doc = evidence.get('documents', {}).get(sha) or {}
+        number, source = proof['transaction_no'], proof['timestamp']
+        if (not re.fullmatch('[a-f0-9]{64}', sha) or doc.get('verified_original') is not True
+                or type(fid) is not int or ids[fid] != 1 or fid in dates or fid in reserved
+                or type(line) is not int or line <= 0 or (sha, line) in seen
+                or row.get('account') != '主力号' or row.get('balance') is not None
+                or row.get('platform_order_no') or row.get('transaction_no') != number
+                or not re.fullmatch('[0-9]{20,40}', number) or counts[number] != 1
+                or (row.get('related_order_no') or '') != proof['merchant_no']
+                or not proof['kind'] or row.get('transaction_type') != proof['kind']
+                or proof['state'] not in ('交易成功', '代付成功') or proof['direction'] not in ('收入', '支出')
+                or (proof['state'] == '代付成功' and proof['direction'] != '支出')
+                or type(proof['cents']) is not int or proof['cents'] <= 0
+                or money_cents(row['amount']) != proof['cents'] * (1 if proof['direction'] == '收入' else -1)):
+            raise ValueError('phone_time_evidence_conflict')
+        original = datetime.fromisoformat(source)
+        stored = datetime.fromisoformat(str(row['transaction_time']))
+        if stored.tzinfo:
+            stored = stored.astimezone(_CHINA).replace(tzinfo=None)
+        if (original.tzinfo or len(source) != 19 or stored.isoformat() != proof['recorded']
+                or stored != original + timedelta(hours=8)):
+            raise ValueError('phone_time_offset')
+        seen.add((sha, line))
+        dates[fid] = dict(row=line, original_erp_transaction_time=row['transaction_time'],
+            transaction_time=source[:10], original_timestamp=original.replace(tzinfo=_CHINA).isoformat(),
+            document_sha256=sha, scope='verified_phone_beijing_time')
+    return dates

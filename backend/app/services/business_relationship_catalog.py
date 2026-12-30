@@ -730,6 +730,7 @@ EDGES += [
     edge('finance.unified_inventory','finance.unified_inventory_bridge','整数分分摊进入飞书公式','相同领用与组件覆盖有据','退回追原领用，缺剩余分位不按零覆盖','services/unified_finance_inventory_bridge.py'),
     edge('finance.unified_inventory_bridge','finance.unified_formula','实际成本进入统一利润','批次与依赖ID一致','尚未覆盖的预估继续保留','services/unified_finance_formulas.py'),
     edge('finance.unified_source','finance.unified_period','按同一转账去重依据核原件。打码收款信息和历史双边转账相同仅提示可能去向，不作划平依据','账户月份及真实原件hash匹配','交易统计不冒充余额流水；成功退款只在原行减一次；已申请代付待支出仅计交易笔数，不计已付费用；手机方向凭据重验后用于比较副本；原始金额与日期保留','services/unified_finance_period_control.py'),
+    edge('finance.unified_cash_direction','finance.unified_period','手机原账的北京时间','交易号、商户单号、金额方向、类型、原件行及旧时间逐一核准','仅修正已核实晚八小时的收付，退款和提现另核，原账保留','services/unified_finance_cash_direction.py','def phone_time_facts',kind='protect'),
     edge('finance.unified_period','finance.unified_source','企业账单按原件恢复历史时间','完整账号与已归档企业号一致，文件校验、汇总及流水身份通过','只纠正与原件相差八小时且流水号、类型、金额、余额唯一匹配的旧记录。保留导入原值及原件行号，未提供期初期末余额时不关账。','services/unified_finance_period_control.py','def legacy_enterprise_archives',kind='protect'),
     edge('finance.unified_period','finance.unified_runtime','历史漏行只补影子现金','企业原件合计及行身份核实','回补以时间与余额双重区分，重新导入后自动消退；不生成额外损益','services/unified_finance_period_control.py','def recover_statement_rows',kind='protect'),
     edge('finance.unified_period','finance.unified_directory','交易统计和未定日期流水分开呈现','control_08保留官方合计与重算结果','原件哈希、原金额及不计收支行保留；统计相符不等于资金已核平','services/unified_finance_directory.py','def foundation_rows'),
