@@ -2278,23 +2278,28 @@ def run_refill_express_payout(db: Session, *, period_start=None, period_end=None
 
 def run_aftersales_payout(db: Session, *, period_start=None, period_end=None,
                           record_exceptions: bool = True) -> ReconciliationResult:
-    """售后: 订单应摊售后(赔付费+好评返+二次上门+返厂运费) ↔ 代付台账 aftersales 实付 (按月)。"""
-    stmt = select(AfterSales)
-    if period_start:
-        stmt = stmt.where(AfterSales.processed_at >= period_start)
-    if period_end:
-        stmt = stmt.where(AfterSales.processed_at <= period_end)
-    billed: dict[str, Decimal] = {}
-    for a in db.execute(stmt).scalars().all():
-        fee = (Decimal(a.compensation_fee or 0) + Decimal(a.good_review_refund or 0)
-               + Decimal(a.second_visit_fee or 0) + Decimal(a.return_pack_freight or 0))
-        if fee == 0:
-            continue
-        key = _month_key(a.processed_at) or "(无日期)"
-        billed[key] = billed.get(key, Decimal("0")) + fee
-    return _run_prepay(db, rule="aftersales_payout", category="aftersales",
-                       billed_by_month=billed, ps=period_start, pe=period_end, record_exceptions=record_exceptions,
-                       noun="售后赔付", source_hint="售后表(赔付+好评返+二次上门+返厂运费)")
+    """按售后月份逐笔核证。仅栏目对账，不写现金和利润。"""
+    from app.services.aftersales_payout_review import compare
+    diffs = []
+    for key, row in compare(db, period_start, period_end).items():
+        expected, actual = row["expected"] - row["discount"], row["paid"]
+        diff = actual - expected
+        severity = _classify(diff, base=expected)
+        msg = (f"{key} 售后费用 ¥{row['expected']}，已核立减 ¥{row['discount']}，"
+               f"应付 ¥{expected}，实付 ¥{actual}，差额 ¥{diff}。"
+               f"原单退款 ¥{row['refunds']} 不重复计赔付。")
+        if row["conflicts"]:
+            msg += "、".join(row["conflicts"])
+            if severity == "ok":
+                severity = "warning"
+        diffs.append(ReconciliationDiff(key, expected, actual, diff, severity, msg, row["refs"]))
+        if record_exceptions and severity != "ok":
+            _record_exception(db, rule="aftersales_payout", key=key, diff_amount=diff, message=msg)
+    if not diffs:
+        diffs.append(ReconciliationDiff("all", None, None, None, "not_available", "无售后或代付记录。"))
+    if record_exceptions:
+        db.flush()
+    return _result("aftersales_payout", period_start, period_end, diffs, db)
 
 
 # -------- Rule 13: 退款闭环 (订单退款应退 ↔ 支付宝实际退款流出) --------

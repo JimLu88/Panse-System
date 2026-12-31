@@ -444,10 +444,8 @@ def _managed_aftersales_for_link(
     return row
 
 
-def _apply_managed_amount(row: AfterSales, *, category: str, amount: Decimal, flow: AlipayFlow) -> None:
-    for field in _LINK_AMOUNT_FIELDS:
-        setattr(row, field, None)
-    target = {
+def managed_amount_field(category: str) -> str:
+    return {
         "price_difference": "good_review_refund",
         "review_refund": "good_review_refund",
         "customer_compensation": "direct_compensation",
@@ -456,6 +454,12 @@ def _apply_managed_amount(row: AfterSales, *, category: str, amount: Decimal, fl
         "return_service": "return_pack_freight",
         "misc_after_sales": "direct_compensation",
     }[category]
+
+
+def _apply_managed_amount(row: AfterSales, *, category: str, amount: Decimal, flow: AlipayFlow) -> None:
+    for field in _LINK_AMOUNT_FIELDS:
+        setattr(row, field, None)
+    target = managed_amount_field(category)
     setattr(row, target, amount)
     row.out_platform_total = amount
     row.in_platform_total = None

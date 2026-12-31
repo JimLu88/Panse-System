@@ -434,6 +434,8 @@ EDGES = [
     edge('order.refund','after.case','创建售后记录','退款同步条件满足','生成记录不等于退款或补发完成','services/aftersales_auto_service.py'),
     edge('after.case','after.return','售后处理与补件','人工确认补发/退货','不得变成重复原单生产','models/order.py',evidence='review'),
     edge('after.return','stock.inbound','退回二次入库','签收且入库确认','物流签收和库存记账分开','services/inventory_lock_service.py','def return_in_product'),
+    edge('after.payment','automation.alert','逐笔核对售后付款','按原售后月验证流水、退货返程和维修原件，原单全退与赔付分开','同号代付不重复，撤销、归属冲突和缺凭据不自动销账','services/aftersales_payout_review.py','def compare',kind='protect'),
+    edge('after.case','automation.alert','汇总售后应付与已核付款','单笔凭据一致并按原业务月汇总','只复核差异，不写订单、利润或流水','services/reconciliation_service.py','def run_aftersales_payout',kind='protect'),
     edge('after.payment','finance.profit','售后费用归集','真实赔付记录','不由图触发支付','services/order_financials.py','def extra_aftersales'),
     edge('after.return','finance.profit','全退已入库订单保留费用','全额退款且售后二次入库已确认，非补单','原打包、物流、安装、售后各计一次；不计成交数量，不写库存或付款','services/order_financials.py','def returned_refund_clause'),
     edge('settlement.payment','settlement.reverse','按原支付记录冲销','明确反结算动作','不删除真实交易事实','services/factory_settlement_service.py','def reverse_settlement'),
