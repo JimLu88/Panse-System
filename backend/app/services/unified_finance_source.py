@@ -367,7 +367,7 @@ class _Normalizer:
             required = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS, *income_policy.KEYS}
             if any(self.settings.get(k) in (None, '') for k in required):
                 raise ValueError('参数总表不完整，禁止回退默认值')
-            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k != 'coupon_history'}
+            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales')}
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
@@ -2154,9 +2154,20 @@ class _Normalizer:
             self.cash_by_id[event["id"]] = event
             linked_order = str(row.get("platform_order_no") or "")
             if ((recon == "customer_payment" and amount > 0) or recon == "refund") and re.fullmatch(r"\d{12,30}", linked_order) and linked_order not in self.orders:
-                self.gap("unmatched_cash_order", "有真实客户收退款流水，但对应订单未在订单来源中；保留现金，不把净到账编造成毛收入",
-                    key=event["id"], month=day[:7], blocking=True,
-                    action="补该流水对应的原始订单和结算明细，现金只保留同一份")
+                prior = parameters.prior_split_receipt(self.master, row, event, self.history_start_year)
+                if prior:
+                    self.n["manual_decisions"].append({
+                        "decision": "historical_split_receipt", "cash_event_id": event["id"],
+                        "order_id": linked_order, "order_day": prior["order_day"],
+                        "proof": cost_policy.digest(prior), "legacy_write": False})
+                    self.gap("historical_split_settlement_review",
+                             f"原订单日期 {prior['order_day']} 早于建账期，分账保留在到账日，差额待核",
+                             key=event["id"], month=day[:7], blocking=True,
+                             action="核对原订单应收、已收、退款和平台费，不在到账月重复计销售")
+                else:
+                    self.gap("unmatched_cash_order", "有真实客户收退款流水，但对应订单未在订单来源中；保留现金，不把净到账编造成毛收入",
+                        key=event["id"], month=day[:7], blocking=True,
+                        action="补该流水对应的原始订单和结算明细，现金只保留同一份")
             if row.get("transaction_no"):
                 self.flows_by_no[str(row["transaction_no"])].append(event)
             remark = str(row.get("remark") or "")

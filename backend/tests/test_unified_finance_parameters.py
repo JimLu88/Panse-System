@@ -183,3 +183,76 @@ def test_changed_or_extra_order_raises():
     v["calculation_02"]["current:b"]={}
     with pytest.raises(ValueError):
         mp.readback_amounts(v,r,"current")
+
+
+def prior_case():
+    from tests.test_unified_finance_source import flow
+    oid = "1234567890123456789"
+    row = dict(setting(mp.PRIOR_SALES, "启用", 1), 处理说明=mp.PRIOR_SALES_HELP)
+    cash = flow(account="企业号", transaction_no="202511050001", transaction_type="交易分账",
+                amount="85", platform_order_no=oid, related_order_no="T200P"+oid,
+                reconciliation_type="customer_payment")
+    source = dict(order_no=oid, order_day="2025-11-05", sheet="订单", row=3)
+    fact = dict(flow_id=1, order_no=oid, order_day=source["order_day"], cash_day="2026-05-01",
+                transaction_digest=mp.cost.digest(cash["transaction_no"]), amount_cents=8500,
+                transaction_type=cash["transaction_type"], refs=[dict(source, sha256=x*64) for x in "ab"])
+    return row, cash, fact
+
+
+def verified_scope(row, facts):
+    return mp.prior_sales_scope({mp.PRIOR_SALES: row}, {
+        "prior_sales": {"facts": facts, "digest": mp.cost.digest(facts)}})
+
+
+def normalize_prior(master, cash, start=2026):
+    from app.services.unified_finance_source import _Normalizer
+    from tests.test_unified_finance_source import make_source
+    n = _Normalizer(make_source(alipay_flows=[cash]), "2027-01-01", 2027,
+                    financial_history_start_year=start)
+    n.master = master
+    n.normalize_cash()
+    return n.n
+
+
+def test_matched_old_split_does_not_create_new_sales_or_remove_cash():
+    row, cash, fact = prior_case()
+    prior = normalize_prior(verified_scope(row, [fact]), cash)
+    ordinary = normalize_prior(None, cash)
+    assert prior["cash_events"] == ordinary["cash_events"]
+    assert prior["cash_events"][0]["amount_cents"] == 8500
+    assert prior["orders"] == ordinary["orders"] == []
+    assert [g["code"] for g in prior["gaps"]] == ["historical_split_settlement_review"]
+    assert prior["gaps"][0]["blocking"]
+    assert ordinary["gaps"][0]["code"] == "unmatched_cash_order"
+    assert prior["manual_decisions"][0]["order_day"] == "2025-11-05"
+
+
+@pytest.mark.parametrize("change", [
+    dict(amount="85.01"), dict(transaction_type="转账"), dict(account="主力号"),
+    dict(related_order_no=None), dict(platform_order_no="1234567890123456799"),
+    dict(id=2), dict(transaction_no="202511050002"), dict(transaction_time="2026-05-02"),
+    dict(amount="-85", reconciliation_type="refund"),
+])
+def test_prior_cash_cannot_reuse_a_different_settlement(change):
+    row, cash, fact = prior_case()
+    n = normalize_prior(verified_scope(row, [fact]), dict(cash, **change))
+    assert n["gaps"][0]["code"] == "unmatched_cash_order"
+    assert not n["manual_decisions"]
+
+
+def test_prior_start_period_and_feishu_switch_must_both_allow():
+    row, cash, fact = prior_case()
+    assert normalize_prior(verified_scope(row, [fact]), cash, 2025)["gaps"][0]["code"] == "unmatched_cash_order"
+    row.update(设置="暂停", 生效值=0)
+    assert normalize_prior(verified_scope(row, [fact]), cash)["gaps"][0]["code"] == "unmatched_cash_order"
+    with pytest.raises(ValueError):
+        verified_scope(dict(row, 生效值=1), [fact])
+    with pytest.raises(ValueError):
+        mp.prior_sales_scope({mp.PRIOR_SALES:row}, {})
+    with pytest.raises(ValueError):
+        mp.prior_sales_scope({}, {"prior_sales": {"facts":[fact]}})
+    with pytest.raises(ValueError):
+        verified_scope(row, [fact, fact])
+    fact["refs"][1]["order_day"] = "2025-11-06"
+    with pytest.raises(ValueError):
+        verified_scope(row, [fact])

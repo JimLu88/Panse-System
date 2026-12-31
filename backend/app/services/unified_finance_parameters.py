@@ -25,6 +25,8 @@ MONEY = "元转分"
 RATE = "百分数转百万分比"
 DAY = "年月日"
 FLAG = "启停"
+PRIOR_SALES = "跨期·历史订单分账不重复计销售"
+PRIOR_SALES_HELP = "仅凭两份原表同单同日、分账流水逐笔一致且订单早于建账期，保留当期现金，差额另核。"
 TEXT = "关键词"
 INT = "整数"
 
@@ -70,7 +72,7 @@ def item_expression(tid, fields, items, item_fields):
 
 
 def unit_for(name):
-    if name in cost.RULES or name in (INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
+    if name in cost.RULES or name in (PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
         return FLAG
     if name.endswith("（元）"):
         return MONEY
@@ -214,6 +216,60 @@ def coupon_history(by_name, spec, primary):
     return {"coupon_history":history, "coupon_history_digest":proof["digest"]}
 
 
+def prior_sales_scope(by_name, spec):
+    """Verified historical order dates are evidence, not revenue adjustments."""
+    proof = spec.get("prior_sales")
+    if proof is None and PRIOR_SALES not in by_name:
+        return {}
+    row = by_name.get(PRIOR_SALES)
+    if not isinstance(proof, dict) or not row or row.get("处理说明") != PRIOR_SALES_HELP:
+        raise ValueError("跨期分账缺少总表开关或核验范围")
+    enabled = check(row)
+    facts = proof.get("facts")
+    if not isinstance(facts, list) or not facts or cost.digest(facts) != proof.get("digest"):
+        raise ValueError("跨期订单原件或分账流水有变化")
+    matched = {}
+    txs = set()
+    for fact in facts:
+        flow = fact["flow_id"]
+        day = date.fromisoformat(fact["order_day"])
+        posted = date.fromisoformat(fact["cash_day"])
+        refs = fact["refs"]
+        tx = fact["transaction_digest"]
+        if (type(flow) is not int or flow <= 0 or str(flow) in matched
+                or not re.fullmatch(r"[0-9]{12,30}", fact["order_no"])
+                or day >= posted or tx in txs or not re.fullmatch("[0-9a-f]{64}", tx)
+                or type(fact["amount_cents"]) is not int or fact["amount_cents"] <= 0
+                or fact["transaction_type"] not in ("分账", "交易分账")
+                or len({r["sha256"] for r in refs}) < 2
+                or any(not re.fullmatch("[0-9a-f]{64}", r["sha256"])
+                       or not r["sheet"] or type(r["row"]) is not int or r["row"] <= 0
+                       or r["order_day"] != fact["order_day"] or r["order_no"] != fact["order_no"]
+                       for r in refs)):
+            raise ValueError("历史订单、日期或分账凭据不唯一")
+        matched[str(flow)] = fact
+        txs.add(tx)
+    return {"prior_sales_digest": proof["digest"], "prior_sales": matched if enabled else {}}
+
+
+def prior_split_receipt(master, flow, event, first_year):
+    fact = (master or {}).get("prior_sales", {}).get(str(flow.get("id")))
+    if not fact:
+        return None
+    oid = fact["order_no"]
+    tx = flow.get("transaction_no")
+    if (flow.get("account") != "企业号" or flow.get("reconciliation_type") != "customer_payment"
+            or event.get("kind") != "unclassified" or event.get("date") != fact["cash_day"]
+            or not fact["order_day"] < f"{first_year:04d}-01-01" <= event["date"]
+            or flow.get("transaction_type") != fact["transaction_type"]
+            or flow.get("platform_order_no") != oid or flow.get("related_order_no") != "T200P" + oid
+            or not tx or not tx.startswith(fact["order_day"].replace("-", ""))
+            or cost.digest(tx) != fact["transaction_digest"]
+            or event["amount_cents"] != fact["amount_cents"]):
+        return None
+    return fact
+
+
 def parse(rows, items, spec):
     by_name = {r["规则"]: r for r in rows}
     if len(by_name) != len(rows) or shape(rows) != spec["shape"]:
@@ -270,7 +326,10 @@ def parse(rows, items, spec):
         raise ValueError("不同科目出现相同关键词")
     scope = {"external_store_names": words[OTHER_STORE]} if OTHER_STORE in words else {}
     scope.update(coupon_history(by_name, spec, window))
+    scope.update(prior_sales_scope(by_name, spec))
     version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
+    if "prior_sales_digest" in scope:
+        version_rows.append(("prior_sales_digest", scope["prior_sales_digest"], 1))
     if "coupon_history_digest" in scope:
         version_rows.append(("coupon_history_digest", scope["coupon_history_digest"], 1))
     result[KEY] = cost.encode(dict(**scope, **({"bill_rules":bill} if bill else {}), aliases=aliases, guards={k: words[k] for k in GROUPS},
