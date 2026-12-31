@@ -198,6 +198,7 @@ NODES = [
     node('finance.pipeline_completion','全部流水来源完成','finance','flow_pull.success','services/scheduler.py','def _reconcile_finance_success_from_persisted_evidence',note='全部所需来源具备当日持久入库证据才关闭总任务'),
     node('sync.review_refill','评价程序补单跟踪同步','sync','POST review-order-tracks / confirmed order_no','api/refill_sync.py','def sync_review_order_tracks','外部日期仅作订单后到时的暂存值；不继承人工财务记录覆盖权限'),
     node('after.refill_record','补单财务记录','after','RefillRecord.refill_date / order_amount / commission','models/finance.py','class RefillRecord','评价自动记录以ERP订单日期和实付为最终口径；人工记录不得被自动回填覆盖'),
+    node('finance.refund_check','退款原交易核对','finance','订单退款、支付宝退款和原支付凭据','services/reconciliation_service.py','def run_refund_reconciliation','先核原交易和退款，逐笔覆盖后才核销月差额；不改付款原件或利润。'),
     node('finance.refill_transfer','刷单转款逐日对账','finance','refill_transfer:业务日-订单额/佣金','services/reconciliation_service.py','def run_refill_transfer','按业务日分别核对本金和佣金；同月已核结算日须与两天完整收支、订单和两项付款一致，不改下单日；徐晶晶按备注取业务日，核定替代收款方按唯一金额对账，多笔须原分批与两组付款均精确一致，仅读取既有分类'),
     node('stock.demand','逐子SKU需求预测','stock','DemandObservation','services/inventory_demand_service.py','def load_observations'),
 ]
@@ -213,6 +214,8 @@ EDGES = [
     edge('marketing.promo','finance.expense_owner','逐笔验证万相台充值原付款','阿里妈妈、万相台、原交易日和金额相同','同额多笔、跨业务引用、内部转账和真实消耗都不能当作充值付款','services/promotion_payment_evidence.py','def review',kind='protect'),
     edge('marketing.promo','automation.alert','已有充值号也须复核实际付款','充值或明确的扫码充值收入','仅可信原付款可计入已核金额，缺原件不自动改绑','services/data_quality_service.py','def scan_promotion_recharge_unmatched',kind='protect'),
     edge('finance.expense_owner','settlement.payment','按备注识别跨月打包付款','明确打包费，或唯一月份简称及同收款方原结算佐证','多账期、占用、重复和缺账单保留待核，部分付款不补足差额','services/packing_payment_service.py','def auto_allocate'),
+    edge('order.refund','finance.refund_check','按日期匹配原单退款','完整订单及交易号，保证金另核原收款','日期缺失时保留实退日期，售后支付不能重复计','services/reconciliation_service.py','def run_refund_reconciliation'),
+    edge('finance.refund_check','automation.alert','复核退款月差','月内应退、实退逐单一致','仅总额相等不销提醒','services/reconciliation_service.py','def verified_reconciliation_key',kind='protect'),
     edge('order.refund','automation.alert','逐单验证跨月原付款和退款','主子单原交易、原件退款和聚合收支分开核对','同净额异毛额须另核淘宝原件退款与支付宝同号实收实退；内部划转及分账镜像不能作为收退核平依据；淘宝确收后与逐单缺款共用放款等待期','services/reconciliation_service.py','def run_revenue_alipay',kind='protect'),
     edge('order.notes','order.production_hold','判断是否允许制作','四个备注字段分别匹配开工动作和日期，日期冲突或尚待确认时挂起','到开工日再判断制作资格，发货许可不能代替制作许可','services/order_flags.py','def is_activated'),
     edge('order.production_hold','factory.receipt','挂起期间禁止制单发送','现有逐子单资格检查仍须通过','不因旧工厂号放行，到期后仍须核对撤回凭据并防止重复发送','services/order_line_delivery_service.py','def line_is_factory_eligible',kind='protect'),

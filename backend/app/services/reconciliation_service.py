@@ -2312,30 +2312,150 @@ def run_aftersales_payout(db: Session, *, period_start=None, period_end=None,
 
 def run_refund_reconciliation(db: Session, *, period_start=None, period_end=None,
                               record_exceptions: bool = True) -> ReconciliationResult:
-    """退款闭环: 订单退款应退 (Order.refund_amount, 按 refund_date) ↔ 支付宝实际退款流出
-    (AlipayFlow reconciliation_type='refund_out', 按月)。差额=实退-应退。"""
-    o_stmt = select(Order.refund_date, Order.refund_amount).where(
-        Order.refund_amount.isnot(None), Order.refund_amount > 0,
-    )
-    if period_start:
-        o_stmt = o_stmt.where(Order.refund_date >= period_start)
-    if period_end:
-        o_stmt = o_stmt.where(Order.refund_date <= period_end)
-    billed = _sum_by_month(db.execute(o_stmt).all())  # 应退
+    """核对有退款日的订单和已标为退款流出的付款。缺日期不能按月猜配。
 
-    # 退款流出口径: 只认 'refund_out'(退给买家的钱, amt<0)。曾试过放宽认全 refund 家族, 但订单侧
-    # refund_date 大面积缺失(应退挤进"无日期"~50万)、支付宝退款按月与订单对不上 → 会误报 9 个月严重差,
-    # 故收回。个别错分类的退款(如流水19365 被别名误改)由 route 退款护栏 + 单笔归 refund_out 解决。
-    af_stmt = select(AlipayFlow.transaction_time, func.abs(AlipayFlow.amount)).where(
-        AlipayFlow.reconciliation_type == "refund_out",
-    )
-    if period_start:
-        af_stmt = af_stmt.where(AlipayFlow.transaction_time >= period_start)
-    if period_end:
-        af_stmt = af_stmt.where(AlipayFlow.transaction_time <= period_end)
-    paid = _sum_by_month(
-        (t.date() if hasattr(t, "date") else t, a) for t, a in db.execute(af_stmt).all()
-    )  # 实退
+    企业号仅按完整原交易号与订单凭证找回漏标的退款。原单未写日期时，
+    还要有单独记录的应退及原付款，不用付款本身反推应退。只读，不改账。
+    """
+    from collections import defaultdict, Counter
+
+    tz = ZoneInfo("Asia/Shanghai")
+
+    def day(row):
+        t = row.transaction_time
+        return (t.astimezone(tz) if t and t.tzinfo else t).date() if t else None
+
+    def inside(d):
+        return (not period_start or bool(d and d >= period_start)) and (not period_end or bool(d and d <= period_end))
+
+    billed, paid = defaultdict(Decimal), defaultdict(Decimal)
+    dated, outgoing = defaultdict(set), defaultdict(set)
+    credits, debits = defaultdict(list), defaultdict(list)
+    uncertain = set()
+    private = defaultdict(list)
+    cash = db.execute(select(AlipayFlow.id, AlipayFlow.account, AlipayFlow.transaction_type,
+        AlipayFlow.transaction_no, AlipayFlow.platform_order_no, AlipayFlow.related_order_no,
+        AlipayFlow.reconciliation_type, AlipayFlow.amount, AlipayFlow.transaction_time, AlipayFlow.remark)
+        .where(or_(AlipayFlow.account.in_(("企业号", "个体户私账")), AlipayFlow.reconciliation_type == "refund_out")))
+    for f in cash:
+        d = day(f)
+        category, tx, ref = f.reconciliation_type, f.transaction_no or "", f.related_order_no or ""
+        if category == "refund_out" and inside(d):
+            mk = _month_key(d) or "(无日期)"
+            if f.amount is None or f.amount >= 0:
+                uncertain.add(mk)
+                paid[mk] += Decimal(0)
+            else:
+                paid[mk] -= f.amount
+                outgoing[mk].add(f.id)
+        if f.account == "个体户私账" and d and f.amount:
+            oid = f.platform_order_no or ""
+            if (f.transaction_type == "收入" and category in ("customer_payment", "refund_in")
+                    and f.amount > 0 and re.fullmatch(r"[0-9]{16,40}", tx) and ref == "T200P" + oid):
+                private[oid, tx].append(f)
+            elif (category == "refund_out" and f.transaction_type == "退款" and f.amount < 0
+                  and re.fullmatch(r"[0-9]{15,22}", oid) and re.fullmatch(oid + r"_[0-9]+", ref)
+                  and tx.partition("*")[2] == ref):
+                debits[oid].append(f)
+            continue
+        if f.account != "企业号" or not d or not f.amount or not re.fullmatch(r"[0-9]{16,40}", tx):
+            continue
+        if f.transaction_type == "交易付款" and f.amount > 0 and ref.startswith("T200P"):
+            if f.platform_order_no in (None, "", ref[5:]):
+                credits[ref[5:], tx].append(f)
+            continue
+        m = re.search(r"(售后退款|保证金退款|售后支付)-([0-9]+)-T200P([0-9]{15,22})$", f.remark or "")
+        if not m or m[2] != tx or f.amount >= 0 or f.platform_order_no not in (None, "", m[3]):
+            continue
+        oid = m[3]
+        if m[1] == "售后退款":
+            if (f.transaction_type != "交易退款" or category not in ("refund", "refund_out")
+                    or not re.fullmatch(oid + r"_[0-9]+", ref)):
+                continue
+        elif (ref != "T200P" + oid or f.transaction_type != "其它"
+              or category not in (("aftersales",) if m[1] == "售后支付" else ("refund", "refund_out"))):
+            continue
+        debits[oid].append(f)
+
+    evidence = defaultdict(list)
+    for no, tx, amount in db.execute(select(AfterSales.platform_order_no, AfterSales.alipay_flow_no,
+                                           AfterSales.direct_compensation).where(AfterSales.direct_compensation > 0)):
+        evidence[no].append((tx, amount))
+
+    covered_dates, covered_cash = defaultdict(set), defaultdict(set)
+    orders = db.execute(select(Order.id, Order.order_no, Order.order_date, Order.refund_date,
+                               Order.refund_amount, Order.is_refill, Order.platform, Order.paid_amount)
+                        .where(or_(Order.refund_amount > 0, Order.order_no.in_(list(debits))))).all()
+    owners = Counter(o.order_no for o in orders)
+    for o in orders:
+        oid, d, amount = o.order_no, o.refund_date, o.refund_amount or Decimal(0)
+        stored = amount > 0 and inside(d)
+        if stored:
+            mk = _month_key(d) or "(无日期)"
+            billed[mk] += amount
+            dated[mk].add(o.id)
+        entries = debits.get(oid, ())
+        if (not entries or owners[oid] != 1 or o.platform != "淘宝" or o.is_refill
+                or not o.order_date or len({f.transaction_no for f in entries}) != 1):
+            continue
+        tx = entries[0].transaction_no
+        total = -sum(f.amount for f in entries)
+        first_debit = min(day(f) for f in entries)
+        if entries[0].account == "个体户私账":
+            originals = private[oid, tx.partition("*")[0]]
+            if not d or len(entries) != 1 or len(originals) != 1:
+                continue
+        else:
+            originals = credits[oid, tx]
+            prior = private[oid, tx]
+            if prior:
+                # Old private receipt, later guarantee refund after account migration.
+                if (originals or not d or len(prior) != 1 or len(entries) != 1
+                        or prior[0].reconciliation_type != "refund_in"
+                        or prior[0].amount != total or total != o.paid_amount
+                        or "保证金退款-" not in (entries[0].remark or "")):
+                    continue
+                originals = prior
+        if (not originals or any(not o.order_date <= day(r) <= first_debit for r in originals)
+                or len({r.amount for r in originals}) != len(originals)
+                or total > sum(r.amount for r in originals)
+                or len({(day(f), f.amount) for f in entries}) != len(entries)):
+            continue
+        if d:
+            if amount != total or any(day(f) != d for f in entries):
+                continue
+        else:
+            # Undated guarantee returns need their own positive, equal-size
+            # receipt(s) and a separate order/after-sales confirmation.
+            if (any(f.reconciliation_type != "refund_out" or "保证金退款-" not in (f.remark or "") for f in entries)
+                    or sorted(r.amount for r in originals if r.reconciliation_type == "refund_in")
+                    != sorted(-f.amount for f in entries)
+                    or not o.paid_amount or total > o.paid_amount):
+                continue
+            if amount:
+                if amount != total:
+                    continue
+            elif (len(evidence[oid]) != 1 or evidence[oid][0][0] != tx
+                  or evidence[oid][0][1] not in [-f.amount for f in entries]
+                  or sum(r.amount for r in originals) != o.paid_amount):
+                continue
+            if stored:
+                billed["(无日期)"] -= amount
+                dated["(无日期)"].discard(o.id)
+        for f in entries:
+            if not inside(day(f)):
+                continue
+            mk = _month_key(day(f))
+            if not d:
+                billed[mk] -= f.amount
+                dated[mk].add(o.id)
+            if f.reconciliation_type != "refund_out":
+                paid[mk] -= f.amount
+                outgoing[mk].add(f.id)
+            covered_dates[mk].add(o.id)
+            covered_cash[mk].add(f.id)
+    if billed.get("(无日期)") == 0:
+        billed.pop("(无日期)", None)
 
     if not billed and not paid:
         return _result("refund_reconciliation", period_start, period_end, [ReconciliationDiff(
@@ -2344,6 +2464,7 @@ def run_refund_reconciliation(db: Session, *, period_start=None, period_end=None
         )], db)
 
     diffs: list[ReconciliationDiff] = []
+    verified = set()
     for key in sorted(set(billed) | set(paid)):
         exp = billed.get(key, Decimal("0"))
         act = paid.get(key, Decimal("0"))
@@ -2357,13 +2478,26 @@ def run_refund_reconciliation(db: Session, *, period_start=None, period_end=None
             ))
             continue
         sev = _classify(diff, base=exp)
+        if (key not in uncertain and exp == act > 0 and dated[key] == covered_dates[key]
+                and outgoing[key] == covered_cash[key]):
+            verified.add(key)
+        if key in uncertain:
+            sev = "warning"
         msg = f"{key}: 订单应退 ¥{exp}, 支付宝实退 ¥{act}, 差 ¥{diff}"
+        if key in verified:
+            msg += f"，{len(covered_cash[key])} 笔原交易逐单核实"
+        elif key in uncertain:
+            msg += "，退款流出方向异常，需核实"
+        elif not diff:
+            msg += "，仅月合计相同，逐单仍待核"
         diffs.append(ReconciliationDiff(key=key, expected=exp, actual=act, diff=diff, severity=sev, message=msg))
         if sev != "ok" and record_exceptions:
             _record_exception(db, rule="refund_reconciliation", key=key, diff_amount=diff, message=msg)
     if record_exceptions:
         db.flush()
-    return _result("refund_reconciliation", period_start, period_end, diffs, db)
+    result = _result("refund_reconciliation", period_start, period_end, diffs, db)
+    result._verified_keys = frozenset(verified)
+    return result
 
 
 # -------- Rule 14: 总账级勾稽 (账户余额月变动 ↔ 支付宝流水净额) --------
@@ -2706,6 +2840,8 @@ RULES: dict[RuleName, callable] = {
 
 def verified_reconciliation_key(result, key):
     """无记录、不可用、失去来源和容差内非零差额均不等于已核平。"""
+    if getattr(result, "rule", None) == "refund_reconciliation":
+        return key in result.verified_keys
     hits = [d for d in result.diffs if d.key == key]
     if hits:
         return all(d.severity == "ok" and d.diff == 0 and d.expected is not None
