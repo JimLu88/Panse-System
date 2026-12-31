@@ -91,6 +91,46 @@ def is_custom_order(o) -> bool:
 # B1 — 订单缺理论/实际成本
 # ---------------------------------------------------------------------------
 
+def _covered_by_child_cost_review(db: Session, order: Order) -> bool:
+    """A more specific live case carries the same missing-cost task.
+
+    Generic cases use the database ID. Child cases use the external parent
+    number. Never match by amount, SKU, name or an ambiguous source key.
+    """
+    from datetime import datetime, timezone
+    from app.models.exception import DataException
+    from app.services.order_purchase_facts import purchase_lines
+
+    if not order.order_no or order.is_refill:
+        return False
+    cases = db.query(DataException).filter_by(
+        source_table="orders", source_pk=order.order_no,
+        exception_type="multi_child_cost_incomplete", status="open",
+        resolved_at=None, resolved_by=None,
+    ).limit(2).all()
+    if len(cases) != 1 or cases[0].severity not in ("warning", "error"):
+        return False
+    rows, multiple = purchase_lines(db, order)
+    children = {r.sub_order_no for r in rows if r.sub_order_no and r.sub_order_no != order.order_no}
+    if not multiple or len(children) < 2 or len(children) != len(rows):
+        return False
+    # Keep the original evidence and leave the detailed review unresolved.
+    duplicates = db.query(DataException).filter_by(
+        source_table="orders", source_pk=str(order.id),
+        exception_type="order_missing_cost", status="open",
+    ).all()
+    for item in duplicates:
+        if ((item.context or {}).get("order_no") != order.order_no or item.resolved_at
+                or item.resolved_by or item.severity != "warning" or item.ai_analysis
+                or set(item.context) - {"order_no", "status"}):
+            continue
+        item.context = {**item.context, "duplicate_of": cases[0].id, "cost_confirmed": False}
+        item.status = "resolved"
+        item.resolved_by = "系统合并重复提醒"
+        item.resolved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return True
+
+
 def scan_order_missing_cost(db: Session) -> int:
     count = 0
     for o in db.query(Order).filter(
@@ -100,6 +140,8 @@ def scan_order_missing_cost(db: Session) -> int:
         if o.theoretical_cost is None and o.actual_cost is None:
             if is_non_product_order(o) or is_custom_order(o):
                 continue  # 非实物(差价/样品)无成本; 定制单(改/尾号≥90)归 custom_order_missing_cost_basis
+            if _covered_by_child_cost_review(db, o):
+                continue
             _record(
                 db,
                 source_table="orders",
