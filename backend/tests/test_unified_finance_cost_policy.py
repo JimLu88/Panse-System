@@ -206,3 +206,86 @@ def test_parts_review_after_new_install_payment(case):
     assert result[0]["status"] == ("已采用" if case == "ok" else "暂停" if case == "pause" else "待复核")
     assert n["components"][0]["estimate_cents"] == (280 if case == "ok" else 500)
     assert before == raw
+
+
+def cancelled_review():
+    from tests import test_unified_finance_order_rules as t
+    from tests.test_unified_finance_income_policy import policy as income
+    order = t._order('1001', status='cancelled', paid_amount='0', actual_parts='400',
+                     actual_cost=None, actual_packing=None, actual_install=None,
+                     actual_logistics=None, actual_freight=None, tracking_no='')
+    raw = t._base_raw([order])
+    raw['tables'].update(
+        order_details=[dict(id=1,order_no='1001',sub_order_no='a',qty=1,line_status='cancelled',
+                            bom_material_code=None)],
+        order_accessory_items=[dict(id=2,order_id=1001,order_no='1001',source='bom',
+                                    material_code='m1',status='未采购',is_factory_provided=False,qty_required=1)],
+        factory_orders=[dict(id=3,platform_order_no='1001',payment_status='unpaid')],
+        purchase_cost_links=[],part_purchases=[],after_sales=[],order_settlements=[],
+        factory_recon_items=[],packing_bills=[],logistics_bills=[],wanshifu_orders=[])
+    s = t.build_snapshot(source=raw, income_settings=income())
+    proof = policy.cancelled_parts_anchor(s,'1001','已查撤单及采购')
+    items = [dict(zip(policy.ITEM_FIELDS,['1001','2026-07','配件核定值','配件',400,0,'已查撤单及采购',proof]))]
+    rules,_,_ = inputs()
+    settings = policy.parse(rules,items,policy.digest(policy.canonical_records(items)))
+    return t.build_snapshot(source=raw,income_settings=income()|settings)
+
+
+def test_cancelled_parts_only_by_feishu_review(workspace):
+    from tests import test_unified_finance_order_rules as t
+    s = cancelled_review()
+    old = deepcopy(s)
+    result = t.calculate(s)
+    assert s == old
+    review, = result['datasets']['cost_resolutions']
+    assert review['status']=='已采用' and review['effective_cents']==0
+    assert not any(x['code']=='inactive_order_incurred_cost' for x in result['datasets']['exceptions'])
+    calc = t.FormulaCalculation(t.MemoryFeishu(),'b1')
+    t.install_extension_inputs(calc)
+    calc.install()
+    t.install_extensions(calc)
+    data = {k:v['records'] for k,v in calc.write_inputs(result,write=False).items()}
+    row, = [r for r in data['calculation_01'] if r['逐项核定']]
+    assert row['原预估分']==row['保守分']==40000 and row['核定总额分']==0
+    assert t.eval_feishu_formula(calc.formulas['calculation_01:核算分'],'calculation_01',row,data,calc.formulas)==0
+
+
+@pytest.mark.parametrize('mutation', [
+    'purchase','goods','accessory','supplier','amount','paid','split','missing','receipt',
+    'rebuy','factory','aftersales','basis','inactive','month','target','actual','tracking',
+    'settled','allocation','proof','logistics','service','packing','another_order',
+])
+def test_cancelled_parts_conflict_preserves_reserve(mutation):
+    s = cancelled_review()
+    n,t = s['normalized'],s['tables']
+    d, = n['cost_policy']['records']
+    item = next(c for c in n['components'] if c['id']=='inactive-cost:1001:parts')
+    if mutation=='purchase': t['part_purchases'].append(dict(related_order_no='1002,1001'))
+    if mutation=='goods': t['order_details'][0]['line_status']='sent'
+    if mutation=='accessory': t['order_accessory_items'][0]['part_purchase_id']=3
+    if mutation=='supplier': t['purchase_cost_links'].append(dict(order_id=1001))
+    if mutation=='amount': t['orders'][0]['est_parts']='399'
+    if mutation=='paid': t['orders'][0]['paid_amount']='1'
+    if mutation=='split': t['order_accessory_items'][0]['qty_required']=2
+    if mutation=='missing': del t['purchase_cost_links']
+    if mutation=='receipt': t['alipay_flows'].append(dict(platform_order_no='1001'))
+    if mutation=='rebuy': t['orders'][0]['status']='signed'
+    if mutation=='factory': t['factory_orders'][0]['payment_status']='paid'
+    if mutation=='aftersales': t['after_sales'].append(dict(platform_order_no='1001'))
+    if mutation=='basis': d['basis']='依据变化'
+    if mutation=='inactive': n['cost_policy']['switches']['配件核定值']=False
+    if mutation=='month': d['month']='2026-06'
+    if mutation=='target': d['target']=1
+    if mutation=='actual': item['actuals']=[dict(id='a',amount_cents=100)]
+    if mutation=='tracking': t['orders'][0]['tracking_no']='issued'
+    if mutation=='settled': t['order_settlements'].append(dict(order_no='1001'))
+    if mutation=='allocation': n['allocations'].append(dict(component_id=item['id'],amount_cents=1))
+    if mutation=='proof': d['proof']='b'*64
+    if mutation=='logistics': t['logistics_bills'].append(dict(order_no='1001'))
+    if mutation=='service': t['wanshifu_orders'].append(dict(matched_order_no='1001'))
+    if mutation=='packing': t['packing_bills'].append(dict(matched_order_no='1001'))
+    if mutation=='another_order': t['orders'].append(dict(t['orders'][0]))
+    row, = policy.apply(s)
+    assert row['status']==('暂停' if mutation=='inactive' else '待复核')
+    assert item['estimate_cents']==item['conservative_cents']==40000
+    assert any(g['code']=='inactive_order_incurred_cost' for g in n['gaps'])

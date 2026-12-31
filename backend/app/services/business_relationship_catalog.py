@@ -850,7 +850,7 @@ NODES += [
         'services/unified_finance_return_disposal.py','def parse_disposal_note','未证实再售不释放商品预留。'),
     node('finance.unified_cost_policy','订单成本参数与核定凭据','finance','飞书参数、逐单费用及该批实际覆盖范围',
         'services/unified_finance_cost_policy.py','def apply',
-        '核对凭据后整组核定，已付与月结覆盖保留。依据变化时暂停并提示核对。'),
+        '核对凭据后整组核定，已付与月结覆盖保留。撤单配件须经逐单核定并核对未采购清单、工厂状态和支付凭据，来源变化恢复预留。'),
     node('finance.unified_order_rules','飞书五模式参数与订单公式表','finance','foundation_19 / calculation_02 / order_rule_rows',
         'services/unified_finance_order_rules.py','def install_order_rule_formulas',
         '公开参数表驱动常规五分项、样块插座套餐、比例计价、纯实账及免本体模式；飞书全公式计算与Python逐分双算零差额。'),

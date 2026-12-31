@@ -392,6 +392,92 @@ def apply(snapshot):
     return changes
 
 
+def cancelled_parts_anchor(snapshot, oid, basis):
+    """An approved no-purchase decision binds the cancelled order and its actual source rows."""
+    tables = snapshot['tables']
+    order, = [r for r in tables['orders'] if r.get('order_no') == oid]
+    if not oid or not order.get('id') or order.get('status') != 'cancelled' or not basis.strip():
+        raise ValueError('缺少撤单或核定依据')
+    if (order.get('tracking_no') or order.get('factory_no') or order.get('is_refill')
+            or cents(order['paid_amount']) or cents(order['refund_amount'])
+            or any(cents(order.get(k) or 0) for k in (
+                'actual_logistics', 'actual_freight', 'actual_packing', 'actual_install',
+                'actual_cost', 'shop_received_amount', 'compensation_fee'))):
+        raise ValueError('撤单有收支或履约记录')
+    amount = cents(order['actual_parts'])
+    if amount <= 0 or cents(order['est_parts']) != amount:
+        raise ValueError('撤单配件并非原预估同额')
+    for table, fields in (
+        ('part_purchases', ('related_order_no',)), ('order_settlements', ('order_no',)),
+        ('after_sales', ('platform_order_no',)), ('alipay_flows', ('platform_order_no','related_order_no')),
+        ('factory_recon_items', ('order_no','extra_order_no1','extra_order_no2')),
+        ('packing_bills', ('order_no','matched_order_no')), ('logistics_bills', ('order_no',)),
+        ('wanshifu_orders', ('matched_order_no',)),
+    ):
+        if any(oid in str(r.get(k) or '') for r in tables[table] for k in fields):
+            raise ValueError('出现收支或服务凭据')
+    lines = [r for r in tables['order_details'] if r.get('order_no') == oid]
+    goods = [r for r in lines if r.get('sub_order_no') or not r.get('bom_material_code')]
+    if (not goods or any(r.get('line_status') != 'cancelled' for r in goods)
+            or any(r.get('line_status') not in (None, '', 'cancelled') for r in lines)):
+        raise ValueError('原子单未全部撤销')
+    parts = [r for r in tables['order_accessory_items']
+             if r.get('order_id') == order['id'] or r.get('order_no') == oid]
+    if not any(r.get('is_factory_provided') is False for r in parts):
+        raise ValueError('缺少采购清单')
+    for part in parts:
+        if (part.get('order_id') != order['id'] or part.get('order_no') != oid
+                or part.get('source') != 'bom' or part.get('is_factory_provided') is None
+                or part.get('status') != ('工厂提供' if part['is_factory_provided'] else '未采购')
+                or any(part.get(k) for k in ('purchase_no','part_purchase_id','tracking_no','self_delivered'))):
+            raise ValueError('配件已有采购或交付')
+    item_ids = {p['id'] for p in parts}
+    if any(r.get('order_id') == order['id'] or r.get('accessory_item_id') in item_ids
+           for r in tables['purchase_cost_links']):
+        raise ValueError('存在采购关联')
+    factory, = [r for r in tables['factory_orders'] if r.get('platform_order_no') == oid
+                or r.get('source_order_id') == order['id']]
+    if factory.get('platform_order_no') != oid or factory.get('payment_status') != 'unpaid' or any(factory.get(k) for k in (
+            'actual_delivery','tracking_no','factory_bill_amount','payment_date',
+            'settlement_payment_id','alipay_flow_no')):
+        raise ValueError('存在工厂交付或结算')
+    def stable(rows, fields):
+        return [[r[k] for k in fields.split()] for r in sorted(rows,key=lambda r:r['id'])]
+    return digest(['cancelled-parts-v1', basis, oid, amount,
+                   stable([order], 'id order_date qty sku_code'),
+                   stable(lines, 'id sub_order_no line_status qty bom_material_code'),
+                   stable(parts, 'id material_code qty_required status'), factory['id']])
+
+
+def _review_cancelled_parts(snapshot, evidence, d, staged):
+    n = snapshot['normalized']
+    oid = d['order_id']
+    cid = f'inactive-cost:{oid}:parts'
+    try:
+        if (d['rule'] != '配件核定值' or d['category'] != 'parts' or d['target'] != 0
+                or cancelled_parts_anchor(snapshot, oid, d['basis']) != d['proof']):
+            return '撤单配件核定与原件不符'
+        item, = [r for r in n['components'] if r['id'] == cid]
+        gap, = [r for r in n['gaps'] if r.get('component_id') == cid]
+        if (item['category'] != '取消订单待核费用' or item.get('order_id') is not None
+                or item['month'] != d['month'] or item['actuals'] or evidence.paid[cid]
+                or gap['code'] != 'inactive_order_incurred_cost'
+                or item['source_basis']['source_id'] != f"orders:{evidence.raw[oid]['id']}:actual_parts"
+                or not (cents(evidence.raw[oid]['actual_parts']) == item['estimate_cents']
+                        == item['conservative_cents'] == gap['reserve_cents'] == d['before'])):
+            return '已有付款或撤单预留发生变化'
+    except (KeyError, ValueError, TypeError):
+        return '撤单来源缺失或新增履约凭据'
+    def apply_review():
+        mark_review(item, dict(rule=d['rule'], basis=d['basis'], before_cents=d['before'],
+                               original_estimate_cents=item['estimate_cents'],
+                               original_conservative_cents=item['conservative_cents'], target_cents=d['target']))
+        item.update(estimate_cents=d['target'], conservative_cents=None)
+        n['gaps'].remove(gap)
+    staged.append(apply_review)
+    return None
+
+
 def assess(snapshot,evidence,decision,staged):
     n = snapshot['normalized']
     oid, cat, rule = (decision[k] for k in ('order_id','category','rule'))
@@ -405,7 +491,11 @@ def assess(snapshot,evidence,decision,staged):
     if decision['month'] > snapshot['as_of'][:7]:
         row['status']='未到月份'
         return row, None
-    if not order or oid not in evidence.raw or order['month']!=row['month'] or not evidence.matches(decision):
+    if not order and evidence.raw.get(oid, {}).get('status') == 'cancelled' and cat == 'parts':
+        row['product_cost'] = False
+        row['component_id'] = f'inactive-cost:{oid}:parts'
+        reason = _review_cancelled_parts(snapshot, evidence, decision, staged)
+    elif not order or oid not in evidence.raw or order['month']!=row['month'] or not evidence.matches(decision):
         reason='订单、退款或覆盖凭据变化'
     else:
         reason = replace(n,evidence,decision,staged)

@@ -1095,6 +1095,9 @@ def calculate(snapshot: dict) -> dict:
         from app.services.unified_finance_cost_policy import CATEGORIES
         for row in reviewed:
             costs = by_pair[row["order_id"], CATEGORIES[row["category"]]]
+            if row.get("component_id"):
+                costs = [span["cost_cents"] for span in result["formula_rows"]
+                         if span["component_id"] == row["component_id"]]
             row["effective_cents"] = sum(costs) if costs and None not in costs else None
         result["datasets"]["cost_resolutions"] = reviewed
     # A captured, empty source is different from an older snapshot without
