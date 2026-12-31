@@ -297,6 +297,9 @@ def _custom_parts_missing_qualifies(o) -> bool:
         return False
     if Decimal(str(o.est_parts or 0)) > 0:                    # 配件估值已有 → 不报
         return False
+    from app.services.legacy_order_evidence import confirmed_zero_parts
+    if confirmed_zero_parts(o):
+        return False
     if Decimal(str(o.paid_amount or 0)) < Decimal(_CUSTOM_PARTS_MIN_PAID):  # 碎单/小额追加 → 不报
         return False
     txt = f"{o.product_name or ''} {o.sku or ''} {o.sku_code or ''}"

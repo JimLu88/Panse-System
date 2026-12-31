@@ -261,6 +261,17 @@ def test_factory_linked_topup_consumes_no_second_whole_product(db_session, state
     db_session.flush()
     before = old._legacy_physical_cost_breakdown(sale,db_session)
     assert before["final"] == 300
+    from app.models.exception import DataException
+    from app.services.order_cost_service import _flag_cost_exceptions
+    sale.theoretical_cost=D(300)
+    alert=DataException(source_table='orders',source_pk=OID,exception_type='cost_missing_estimated',
+                        severity='warning',status='open',description='成本率估算')
+    db_session.add(alert)
+    db_session.flush()
+    _flag_cost_exceptions(db_session,[])
+    assert (alert.resolved_by=='verified_primary_cost')==(state=='exact')
+    assert sale.theoretical_cost==300
+
     after = old.physical_cost_breakdown(sale,db_session)
     if state == "exact":
         assert after["final"] == 0
@@ -321,3 +332,63 @@ def test_only_returned_sibling_packing_excluded(db_session,state):
         assert order.est_packing == 2050
     else:
         assert after == before
+
+
+@pytest.mark.parametrize("case",["ok","qty","credit","fee","new_pack","factory","conflict","date","bad","disabled"])
+@pytest.mark.parametrize("socket",[True,False])
+def test_independently_confirmed_fragment(db_session,case,socket):
+    from app.models.order import FactoryOrder
+    from app.models.finance import PackingBill
+    from app.services.legacy_order_evidence import _reviewed_fragment
+    detail='2026-11-26按用户要求同步核对成本：商品成本200元（工厂单畔色0792木作），顺丰物流30元。配件本次按0计入，不代表已取得零费用采购凭据；打包、安装未查到关联账单，清除整柜预估，不新增费用。'
+    sale=Order(**parent(qty=1,status='signed',actual_cost=D(200),actual_parts=D(0),est_parts=D(0),
+                      actual_freight=D(30),actual_logistics=D(30),est_packing=D(200),est_install=D(150),
+                      theoretical_cost=D(230),remark=detail))
+    factory=FactoryOrder(platform_order_no=OID,factory_order_no='fr',qty=1,
+                         factory_cost_type='normal',factory_bill_amount=D(200),payment_status='paid')
+    if socket:
+        sale.remark=''
+        sale.actual_cost=None
+        sale.actual_parts=D(110)
+        sale.est_parts=D(883)
+        sale.actual_freight=D(8)
+        sale.actual_packing=sale.actual_install=sale.actual_logistics=D(0)
+        sale.parts_override=dict(socket_addon_confirmed=True,socket_qty=2,parts_unit_cost=55,freight_per_order=8)
+        factory.factory_bill_amount=None
+        factory.payment_status='unpaid'
+    if case=='qty': sale.qty=2
+    if case=='credit': sale.refund_amount=D(1)
+    if case=='fee': sale.actual_freight+=1
+    if case=='new_pack': db_session.add(PackingBill(matched_order_no=OID,packing_fee=D(1)))
+    if case=='factory': factory.factory_bill_amount=D(20)
+    if case=='conflict': sale.actual_install=D(5)
+    if case=='date': sale.order_date=None
+    if case=='bad':
+        if socket: sale.parts_override['parts_unit_cost']='NaN'
+        else: sale.remark=detail.replace('200元','201元')
+    if case=='disabled':
+        if socket: sale.parts_override['socket_addon_confirmed']=False
+        else: sale.remark=detail+'\n取消核定'
+    db_session.add_all([sale,factory])
+    db_session.flush()
+    result=_reviewed_fragment(db_session,sale,dict(cap_mode='实配件分项',final=D(883 if socket else 580)))
+    if case!='ok':
+        assert result is None
+    else:
+        assert result['final']==(118 if socket else 230)
+        assert result['logistics_component']==(8 if socket else 30)
+        assert result['factory_wood']==(0 if socket else 200)
+        assert not db_session.dirty
+
+
+@pytest.mark.parametrize('case',['ok','change','word','missing','parts','new_evidence'])
+def test_reviewed_zero_not_missing(case):
+    from app.services.data_quality_service import _custom_parts_missing_qualifies
+    o=Order(**parent(status='signed',is_custom=True,qty=1,actual_cost=D(1700),actual_packing=D(200),
+                     actual_parts=D(0),est_parts=D(0),remark='2026-11-18 用户核定：木作1700元、打包200元、配件及其他0元；配件为明确零值，不再按缺成本兜底。'))
+    if case=='change': o.actual_cost+=1
+    if case=='word': o.remark+='\n待复核'
+    if case=='missing': o.actual_parts=None
+    if case=='parts': o.actual_parts=D('1')
+    if case=='new_evidence': o.parts_override={'fee':1}
+    assert _custom_parts_missing_qualifies(o)==(case!='ok')

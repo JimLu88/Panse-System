@@ -182,8 +182,93 @@ def report_refunds(db, *, today=None):
     return result
 
 
+def confirmed_zero_parts(order):
+    """A recorded zero is not proof without the specific reviewed disposition."""
+    if (getattr(order, "actual_parts", None) != 0 or getattr(order, "est_parts", None) != 0
+            or getattr(order, 'parts_override', None)):
+        return False
+    last = (getattr(order, 'remark', None) or '').strip().splitlines()[-1:]
+    if not last:
+        return False
+    approved = re.fullmatch(r'\d{4}-\d\d-\d\d 用户核定：木作([\d.]+)元、打包([\d.]+)元、配件及其他0元；配件为明确零值，不再按缺成本兜底。',last[0])
+    panel = re.fullmatch(r'用户确认本换背板单仅计工厂账单、物流、打包：工厂([\d.]+)元，换背板运费([\d.]+)元；无额外配件和安装。打包未查到实际账单，暂沿用原估值[\d.]+元待核。共用运单\w+的[\d.]+元另待分配。',last[0])
+    if not (approved or panel):
+        return False
+    try:
+        wood, other = map(Decimal,(approved or panel).groups())
+    except ArithmeticError:
+        return False
+    return (order.actual_cost == wood and wood > 0 and other > 0
+            and (order.actual_packing == other if approved else
+                 order.actual_freight == other and order.actual_install == 0))
+
+
+def _reviewed_fragment(db, o, result):
+    """Mirror existing confirmed source amounts; never derive a new tariff from free text."""
+    from app.models.order import FactoryOrder, PartPurchase
+    from app.models.finance import PackingBill, LogisticsBill, WanshifuOrder
+    if (result.get('cap_mode') != '实配件分项' or o.qty != 1 or o.is_refill or o.refund_amount
+            or o.status not in ('signed','completed') or not o.order_date or not o.paid_amount
+            or o.paid_amount <= 0 or result.get('parts_evidence') or not o.order_no
+            or any((o.install_fee, o.upstairs_fee, o.install_ticket_no, o.custom_surcharge))):
+        return
+    ov = o.parts_override or {}
+    note = o.remark or ''
+    socket = ov.get('socket_addon_confirmed') is True
+    cleared = re.fullmatch(
+        r'\d{4}-\d\d-\d\d按用户要求同步核对成本：商品成本([\d.]+)元（工厂单[^（）]+木作），顺丰物流([\d.]+)元。'
+        r'配件本次按0计入，不代表已取得零费用采购凭据；打包、安装未查到关联账单，清除整柜预估，不新增费用。',
+        note.strip().split('\n')[-1])
+    if socket == bool(cleared):
+        return
+    factory = list(db.scalars(select(FactoryOrder).where(FactoryOrder.platform_order_no==o.order_no)))
+    if (len(factory)!=1 or factory[0].voided_at or factory[0].factory_cost_type!='normal'
+            or factory[0].qty!=1 or factory[0].related_primary_order_no):
+        return
+    for table, condition in (
+        (PackingBill,(PackingBill.order_no==o.order_no)|(PackingBill.matched_order_no==o.order_no)),
+        (LogisticsBill,LogisticsBill.order_no==o.order_no),
+        (WanshifuOrder,WanshifuOrder.matched_order_no==o.order_no),
+        (PartPurchase,PartPurchase.related_order_no.contains(o.order_no)),
+    ):
+        if db.scalar(select(table.id).where(condition).limit(1)) is not None:
+            return
+    if socket:
+        qty=positive_quantity(ov.get('socket_qty'))
+        try:
+            unit=Decimal(str(ov.get('parts_unit_cost')))
+            freight=Decimal(str(ov.get('freight_per_order')))
+        except (ValueError, ArithmeticError):
+            return
+        if (not qty or not unit.is_finite() or not freight.is_finite() or unit<=0 or freight<=0 or ov.get('primary_order_no')
+                or o.actual_cost or o.wood_cost_est or factory[0].factory_bill_amount
+                or factory[0].payment_status!='unpaid' or o.actual_parts is None or o.actual_freight is None
+                or o.actual_parts!=qty*unit or o.actual_freight!=freight
+                or not o.actual_logistics==o.actual_install==o.actual_packing==0
+                or result['final']!=o.est_parts or result['final']<=o.actual_parts+o.actual_freight):
+            return
+        return _whole(o.actual_parts+o.actual_freight,'已核独立插座','实配件与独立快递逐项相符，排除整柜估价',o.actual_freight)
+    try:
+        wood, delivery = map(Decimal,cleared.groups())
+    except ArithmeticError:
+        return
+    if (ov or o.actual_cost!=wood or o.actual_freight!=delivery or o.actual_install is not None or o.actual_packing is not None
+            or not o.actual_cost or o.actual_cost<=0 or o.actual_parts!=0 or o.est_parts!=0
+            or not o.actual_freight or o.actual_freight<=0 or o.actual_logistics!=o.actual_freight
+            or factory[0].factory_bill_amount!=o.actual_cost or factory[0].payment_status!='paid'
+            or not o.est_install or not o.est_packing or min(o.est_install,o.est_packing)<=0
+            or o.theoretical_cost!=o.actual_cost+o.actual_freight
+            or result['final']!=o.theoretical_cost+o.est_install+o.est_packing):
+        return
+    return dict(_whole(o.theoretical_cost,'整柜估价已核减','已核木作与快递，保留后续履约凭据检查',o.actual_freight),
+                factory_wood=o.actual_cost,estimate_part=o.actual_freight)
+
+
 def exclude_duplicate_estimates(db, o, result):
     """No purchase link. Only remove a proved duplicate, never an incurred amount."""
+    reviewed = _reviewed_fragment(db, o, result)
+    if reviewed is not None:
+        return reviewed
     if (o.is_refill or o.status not in {"signed", "completed", "shipped", "paid"}
             or not o.order_date or not o.paid_amount or o.paid_amount < 0 or o.refund_amount
             or o.parts_override or result.get("parts_evidence") or result["final"] <= 0):

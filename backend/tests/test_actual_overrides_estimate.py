@@ -85,12 +85,19 @@ def test_no_estimate_no_swap(db_session):
 
 
 def test_factory_actual_cost_with_wood_est_swaps(db_session):
-    """工厂账单单(actual_cost=木作) + wood_est 补非木作 → 预估在 cost 里, 可替换。"""
+    """2026-07-14 起普通单按配件阶梯取值，实付打包替代预估打包。"""
     o = _o(actual_cost=Decimal("700"), wood_cost_est=Decimal("700"),
-           theoretical_cost=Decimal("1000"),   # 非木作=300(含预估打包100)
+           theoretical_cost=Decimal("1000"), est_parts=Decimal("200"),
            est_packing=Decimal("100"), actual_packing=Decimal("150"))
-    # cost = 700 + (1000-700) = 1000; 换打包 −100+150 = 1050
     assert physical_cost(o) == Decimal("1050")
+    o.theoretical_cost = Decimal("1400")
+    assert physical_cost(o) == Decimal("1050")
+
+
+def test_factory_actual_without_parts_tier_does_not_infer_remainder(db_session):
+    o = _o(actual_cost=Decimal("700"), wood_cost_est=Decimal("700"),
+           theoretical_cost=Decimal("1000"), est_packing=Decimal("100"), actual_packing=Decimal("150"))
+    assert physical_cost(o) == Decimal("850")
 
 
 def test_factory_actual_cost_no_wood_est_no_swap(db_session):

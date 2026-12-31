@@ -1063,7 +1063,22 @@ def _flag_cost_exceptions(db: Session, estimated_nos: list[str]) -> dict:
             # 非产品单(差价/样品)已归0, 或成本已不是"按率估算" → 不再算缺成本, 销账
             ex.status = "resolved"
             resolved_refund += 1
-        elif o.order_no not in estimated_nos and (proof := _exact_child_estimate(db, o)):
+        elif (o.actual_cost == 0 and o.actual_parts == 0 and o.actual_install == 0
+              and o.actual_packing == 0 and o.actual_logistics == 0 and o.est_parts
+              and o.est_parts > 0 and o.order_no not in estimated_nos):
+            from datetime import datetime, timezone
+            from app.services.order_financials import physical_cost_breakdown
+            checked = physical_cost_breakdown(o, db)
+            if checked.get('cap_mode')=='主单已计配件' and checked['final']==0:
+                ex.context = {**(ex.context or {}), 'verified_topup':checked['cap_label'],
+                              'previous_description':ex.description}
+                ex.description = '主单已计成本，补差单无新增实物费用。保留收入、平台费和税。'
+                ex.status = 'resolved'
+                ex.resolved_by = 'verified_primary_cost'
+                ex.resolved_at = datetime.now(timezone.utc).isoformat()
+                resolved += 1
+                continue
+        if ex.status=='open' and o.order_no not in estimated_nos and (proof := _exact_child_estimate(db, o)):
             from datetime import datetime, timezone
             ex.context = {**(ex.context or {}), "verified_child_pricing": proof,
                           "previous_description": ex.description}
