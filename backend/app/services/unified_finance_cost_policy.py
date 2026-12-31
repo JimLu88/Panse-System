@@ -363,6 +363,91 @@ class Evidence:
         return {'source':'verified_repair','source_ids':[f'wanshifu_orders:{service}',f'after_sales:{sale}']}
 
 
+def rebook_install_anchor(snapshot, cancelled, active, basis):
+    """Bind both reviewed rows to one shipment and the one completed first installation."""
+    from app.services.unified_finance_settlement_evidence import installation_match_reviews
+    tables = snapshot['tables']
+    orders = tables['orders']
+    old, = [r for r in orders if r['order_no'] == cancelled]
+    new, = [r for r in orders if r['order_no'] == active]
+    tracking = old.get('tracking_no')
+    if (not basis.strip() or old['status'] != 'cancelled' or new['status'] != 'signed'
+            or len((tracking or '').strip()) < 6 or tracking != new.get('tracking_no')
+            or sum(r.get('tracking_no') == tracking for r in orders) != 2
+            or not (old.get('sku_code') or '').strip() or old['sku_code'] != new.get('sku_code')
+            or any(r.get('is_refill') or r['qty'] != 1 for r in (old, new))
+            or cents(old['refund_amount']) <= 0 or cents(new['paid_amount']) <= 0 or cents(new.get('refund_amount') or 0)
+            or not old['order_date'] <= new['order_date'] <= snapshot['as_of']):
+        raise ValueError('原单与重拍单不再唯一或状态改变')
+    def tickets(row):
+        return set((row.get('install_ticket_no') or '').split())
+    prior, current = tickets(old), tickets(new)
+    if not current or not current <= prior or any(
+            tickets(r) & prior for r in orders if r['order_no'] not in (cancelled, active)):
+        raise ValueError('服务单号缺失或另有引用')
+    bills = sorted((w for w in tables['wanshifu_orders'] if w.get('wsf_order_no') in prior
+                    or w.get('matched_order_no') in (cancelled, active)), key=lambda w: w['id'])
+    if (len(bills) != len(prior) or {w['wsf_order_no'] for w in bills} != prior
+            or any(w['status'] != '交易成功' for w in bills)):
+        raise ValueError('服务单数量、归属或状态改变')
+    job, = [w for w in bills if w['service_type'].endswith('安装')]
+    amount = cents(job['net_amount'])
+    review = installation_match_reviews(
+        {'orders':[old, new], 'wanshifu_orders':[job]}, snapshot.get('installation_match_evidence')
+    )[str(job['id'])]
+    if (not amount or job['matched_order_no'] != cancelled or job['match_method'] != 'remark'
+            or cancelled not in str(job.get('remark') or '') or review.get('state') != 'explicit_reference'
+            or not review.get('allow_cost_write') or not job['finished_time']
+            or not new['order_date'] <= job['finished_time'][:10] <= snapshot['as_of']
+            or any(cents(r['actual_install']) != amount or cents(r['install_fee']) != amount for r in (old,new))):
+        raise ValueError('找不到金额一致的唯一首装')
+    # A repair ticket can also appear on the retained order. Never use its price as installation.
+    for w in bills:
+        if w is not job and (not w['service_type'].endswith('维修') or w['matched_order_no'] != active
+                             or w['wsf_order_no'] not in current or active not in str(w.get('remark') or '')):
+            raise ValueError('存在其他服务费用')
+    if job['wsf_order_no'] not in current and current != prior - {job['wsf_order_no']}:
+        raise ValueError('重拍单服务凭据不完整')
+    fields = 'id order_no order_date status sku_code qty tracking_no paid_amount refund_amount actual_install install_fee est_install install_ticket_no'
+    return digest(['rebook-install-v1', basis, [[r.get(k) for k in fields.split()] for r in (old,new)], bills])
+
+
+def _rebook_install(snapshot, evidence, group, staged):
+    """Both targets come from Feishu. A missing or stale half rejects the entire pair."""
+    n = snapshot['normalized']
+    try:
+        old, = [d for d in group if d['category']=='install' and d['order_id'] not in evidence.orders]
+        new, = [d for d in group if d['category']=='install' and d['order_id'] in evidence.orders]
+        oid, live = old['order_id'], new['order_id']
+        cid = f'inactive-cost:{oid}:install'
+        item, = [r for r in n['components'] if r['id']==cid]
+        gap, = [r for r in n['gaps'] if r.get('component_id')==cid]
+        kept, = evidence.components[live,'install']
+        if (len([d for d in group if d['category']=='install'])!=2 or old['basis'] != new['basis'] or old['proof'] != new['proof']
+                or old['proof'] != rebook_install_anchor(snapshot, oid, live, old['basis'])
+                or item['category']!='取消订单待核费用' or item.get('order_id') is not None
+                or old['month'] != item['month'] or new['month'] != evidence.orders[live]['month']
+                or item['source_basis']['source_id'] != f"orders:{evidence.raw[oid]['id']}:actual_install"
+                or item['actuals'] or evidence.paid[cid] or kept['actuals'] or evidence.paid[kept['id']]
+                or kept['quantity'] != 1 or gap['code']!='inactive_order_incurred_cost' or old['target']!=0
+                or not (old['before']==item['estimate_cents']==item['conservative_cents']==gap['reserve_cents']
+                        ==new['target']==cents(evidence.raw[oid]['actual_install']))):
+            return '重拍首装金额、预留或付款已变化'
+        reason = replace(n,evidence,new,staged)
+        if reason:
+            return reason
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return '重拍首装凭据变化或两行核定不完整'
+    def release():
+        mark_review(item,dict(rule=old['rule'],basis=old['basis'],before_cents=old['before'],
+                             original_estimate_cents=item['estimate_cents'],
+                             original_conservative_cents=item['conservative_cents'],target_cents=old['target']))
+        item.update(estimate_cents=old['target'],conservative_cents=None)
+        n['gaps'].remove(gap)
+    staged.append(release)
+    return None
+
+
 def apply(snapshot):
     n = snapshot.get('normalized',{})
     policy = n.get('cost_policy') if isinstance(n,dict) else None
@@ -371,13 +456,27 @@ def apply(snapshot):
     evidence = Evidence(snapshot)
     changes = []
     groups = defaultdict(list)
+    # A joint proof on two installation rows links the two order groups atomically.
+    joint = {d['proof']:d['order_id'] for d in policy['records']
+             if d['rule']=='打包与送装' and d['category']=='install'
+             and evidence.raw.get(d['order_id'],{}).get('status')=='cancelled'}
+    parents = {d['order_id']:joint[d['proof']] for d in policy['records']
+               if d['rule']=='打包与送装' and d['category']=='install' and d['proof'] in joint}
     for d in policy['records']:
-        groups[d['order_id'],d['rule']].append(d)
+        owner = parents.get(d['order_id'],d['order_id']) if d['rule']=='打包与送装' else d['order_id']
+        groups[owner,d['rule']].append(d)
     for group in groups.values():
         staged = []
         error = None
+        paired = any(d['rule']=='打包与送装' and d['category']=='install' and d['proof'] in joint for d in group)
+        future = paired and any(d['month'] > snapshot['as_of'][:7] for d in group)
+        if paired and policy['switches']['打包与送装'] and not future:
+            error = _rebook_install(snapshot,evidence,group,staged)
         for decision in group:
-            row, reason = assess(snapshot,evidence,decision,staged)
+            row, reason = assess(snapshot,evidence,decision,staged,paired=paired)
+            if future and policy['switches']['打包与送装']:
+                staged.clear()
+                row['status']='未到月份'
             changes.append(row)
             error = error or reason
         if error:
@@ -478,7 +577,7 @@ def _review_cancelled_parts(snapshot, evidence, d, staged):
     return None
 
 
-def assess(snapshot,evidence,decision,staged):
+def assess(snapshot,evidence,decision,staged,*,paired=False):
     n = snapshot['normalized']
     oid, cat, rule = (decision[k] for k in ('order_id','category','rule'))
     order = evidence.orders.get(oid)
@@ -490,6 +589,12 @@ def assess(snapshot,evidence,decision,staged):
         return row, None
     if decision['month'] > snapshot['as_of'][:7]:
         row['status']='未到月份'
+        return row, None
+    if paired and cat == 'install':
+        if not order:
+            row['product_cost'] = False
+            row['component_id'] = f'inactive-cost:{oid}:install'
+        row['status']='已采用'
         return row, None
     if not order and evidence.raw.get(oid, {}).get('status') == 'cancelled' and cat == 'parts':
         row['product_cost'] = False

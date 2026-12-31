@@ -289,3 +289,89 @@ def test_cancelled_parts_conflict_preserves_reserve(mutation):
     assert row['status']==('暂停' if mutation=='inactive' else '待复核')
     assert item['estimate_cents']==item['conservative_cents']==40000
     assert any(g['code']=='inactive_order_incurred_cost' for g in n['gaps'])
+
+
+def _rebook_snapshot():
+    from tests import test_unified_finance_order_rules as t
+    from tests.test_unified_finance_income_policy import policy as income
+    shared = dict(actual_install='65', install_fee='65', est_install='90', tracking_no='TRACK123',
+                  install_ticket_no='P001', actual_parts=None, actual_cost=None,
+                  actual_packing=None, actual_logistics=None, actual_freight=None)
+    raw = t._base_raw([t._order('1001', status='cancelled', refund_amount='5000', **shared),
+                       t._order('1002', status='signed', refund_amount='0', **shared)])
+    raw['tables']['wanshifu_orders'] = [dict(id=77, matched_order_no='1001', wsf_order_no='P001',
+        remark='1001', match_method='remark', status='交易成功', service_type='家具|安装',
+        net_amount='65', finished_time='2026-07-20T12:00:00')]
+    s = t.build_snapshot(source=raw, income_settings=income())
+    basis = '已确认退款重拍，一次首装'
+    proof = policy.rebook_install_anchor(s,'1001','1002',basis)
+    items = [dict(zip(policy.ITEM_FIELDS,[oid,'2026-07','打包与送装','安装',old,new,basis,proof]))
+             for oid,old,new in [('1001',65,0),('1002',90,65)]]
+    rules,_,_=inputs()
+    settings=policy.parse(rules,items,policy.digest(policy.canonical_records(items)))
+    return t.build_snapshot(source=raw,income_settings=income()|settings)
+
+
+def test_rebook_install_pair_formula_and_source(workspace):
+    from tests import test_unified_finance_order_rules as t
+    s = _rebook_snapshot()
+    before = deepcopy(s)
+    result = t.calculate(s)
+    assert before == s
+    reviews = result['datasets']['cost_resolutions']
+    assert sorted(r['effective_cents'] for r in reviews)==[0,6500]
+    assert all(r['status']=='已采用' for r in reviews)
+    assert not any(x['code']=='inactive_order_incurred_cost' for x in result['datasets']['exceptions'])
+    calc = t.FormulaCalculation(t.MemoryFeishu(),'b1')
+    t.install_extension_inputs(calc)
+    calc.install()
+    t.install_extensions(calc)
+    data = {k:v['records'] for k,v in calc.write_inputs(result,write=False).items()}
+    rows = [r for r in data['calculation_01'] if r['逐项核定']]
+    assert sorted(t.eval_feishu_formula(calc.formulas['calculation_01:核算分'],'calculation_01',
+                                        r,data,calc.formulas) for r in rows)==[0,6500]
+
+
+@pytest.mark.parametrize('case',[
+    'old_only','live_only','new_refund','new_payment','paid_inactive','additional_service',
+    'more_orders','missing_ticket','wrong_fee','wrong_month','wrong_before','wrong_target',
+    'bad_anchor','cancelled_service','unverified','qty','sku','new_actual','new_tracking',
+    'disabled','future','missing_refund','earlier_service','different_basis','wrong_old_target'])
+def test_rebook_installs_are_atomic(case):
+    s=_rebook_snapshot()
+    n=s['normalized']
+    a,b=n['cost_policy']['records']
+    old,new=s['tables']['orders']
+    bill,=s['tables']['wanshifu_orders']
+    kept,=policy.Evidence(s).components['1002','install']
+    if case=='old_only': n['cost_policy']['records']=[a]
+    if case=='live_only': n['cost_policy']['records']=[b]
+    if case=='new_refund': new['refund_amount']='1'
+    if case in ('new_payment','paid_inactive'):
+        cid = kept['id'] if case=='new_payment' else 'inactive-cost:1001:install'
+        n.setdefault('allocations',[]).append(dict(component_id=cid,amount_cents=1))
+    if case=='additional_service': s['tables']['wanshifu_orders'].append(dict(bill,id=78))
+    if case=='more_orders': s['tables']['orders'].append(dict(new,id=3,order_no='1003'))
+    if case=='missing_ticket': new['install_ticket_no']=None
+    if case=='wrong_fee': bill['net_amount']='63'
+    if case=='wrong_month': b['month']='2026-06'
+    if case=='wrong_before': b['before']+=1
+    if case=='wrong_target': b['target']=0
+    if case=='wrong_old_target': a['target']=1
+    if case=='bad_anchor': b['proof']='0'*64
+    if case=='cancelled_service': bill['status']='交易关闭'
+    if case=='unverified': s['installation_match_evidence']={}
+    if case=='qty': new['qty']=2
+    if case=='sku': new['sku_code']='new'
+    if case=='new_tracking': new['tracking_no']='TRACK234'
+    if case=='new_actual': kept['actuals'].append(dict(amount_cents=6500,final=True))
+    if case=='disabled': n['cost_policy']['switches']['打包与送装']=False
+    if case=='future': b['month']='2027-01'
+    if case=='missing_refund': old['refund_amount']=None
+    if case=='earlier_service': bill['finished_time']='2026-01-01'
+    if case=='different_basis': a['basis']='新依据'
+    before=deepcopy(n['components'])
+    status={'disabled':'暂停','future':'未到月份'}.get(case,'待复核')
+    assert {r['status'] for r in policy.apply(s)}=={status}
+    assert n['components']==before
+    assert any(g['code']=='inactive_order_incurred_cost' for g in n['gaps'])
