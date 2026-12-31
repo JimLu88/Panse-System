@@ -43,15 +43,26 @@ def build_rows(calc, result):
     for item in result['datasets'].get('purchase_cost_allocations', []):
         known = 'allocated_cents' in item
         row = calc.base_row(item)
+        applied = item['status'] == 'applied'
+        paid = item.get('payment_allocated_cents')
+        cleared = applied and known and (paid is None or paid == item['allocated_cents'])
+        result_text = item.get('reason') or '待核'
+        if applied:
+            if cleared:
+                result_text = '已替换对应预估并核销付款'
+            elif paid:
+                result_text = '已替换对应预估，部分付款'
+            else:
+                result_text = '已替换对应预估，未核销付款'
         row.update({'采购行编号': str(item['purchase_id']), '配件分项': COMPONENT_LABELS.get(item.get('subcomponent'), item.get('subcomponent') or ''),
             '采购单号': item.get('purchase_no') or '', '分配数量': item.get('quantity') or '',
             '采购总数量': item.get('purchase_quantity') or '',
-            '处理结果': '已替换对应预估并核销付款' if item['status']=='applied' else item.get('reason') or '待核',
+            '处理结果': result_text,
             '原票全额分': item.get('bill_total_cents', item.get('amount_cents',0)),
             '账期月数':item.get('period_count',1),'已过月数':item.get('period_start',0),'截至月序':item.get('period_stop',1),
             '采购原额分': item.get('amount_cents',0), '分配数量单位': item.get('weight',0),
             '采购数量单位': item.get('denominator',1), '稳定顺序': item.get('sequence',0),
-            '分摊输入已知': int(known), '已核销': int(item['status']=='applied'),
+            '分摊输入已知': int(known), '已核销': int(cleared),
             '预估替换已知': int(type(item.get('replaced_estimate_cents')) is int),
             '替换原预估分': item.get('replaced_estimate_cents',0)})
         rows.append(row)

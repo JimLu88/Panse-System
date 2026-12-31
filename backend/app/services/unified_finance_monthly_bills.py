@@ -3,10 +3,10 @@
 Rules enforced:
 1. Order-month scoping: covered orders are selected strictly by ``order_date`` month
    (``order['month']``), matching how P&L attributes order revenue and costs.
-2. Cross-year exclusion: for report ``year`` (e.g. 2026), any prior-year months in the
-   bill period (such as full-year 2025 or ``2025-12`` inside ``12-2月``) are excluded
-   from 2026 order costs and P&L, and cleared as prior-year settlement on cash outflow.
-3. Proportional subcomponent replacement: the in-year bill amount is split across all
+2. Split bills at calendar-year boundaries within the configured financial history.
+   Only months before the history start clear as prior-period payments. Keep the
+   future portion unallocated and never spend the same payment twice.
+3. Proportional subcomponent replacement: each year's bill share is split across all
    eligible covered orders in exact proportion to each order's unsettled original
    subcomponent estimate (largest-remainder integer-cent conservation via
    ``allocation_operands``), feeding ``calculation_11 -> foundation_13 -> calculation_01 -> calculation_02``
@@ -492,7 +492,12 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
         return []
 
     year = int(snapshot.get("year") or int(str(snapshot.get("as_of") or "2026")[:4]))
-    year_prefix = f"{year:04d}-"
+    # The same run also builds historical_months. The approved opening year
+    # stays fixed when the reporting year changes.
+    first = (snapshot.get("scope") or {}).get("financial_history_start_year", year)
+    if type(first) is not int or not 2000 <= first <= year:
+        raise ValueError("invalid_financial_history_start_year")
+    cutoff = min(str(snapshot.get("as_of") or "")[:7], f"{year:04d}-12")
 
     psc_by_sku = {
         str(r["sku_code"]): r
@@ -605,11 +610,11 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
 
     for bill in bills:
         all_months = bill["all_months"]
-        months_in_year = [m for m in all_months if m.startswith(year_prefix) and m <= str(snapshot.get("as_of") or "")[:7]]
-        prior_months = [m for m in all_months if m < f"{year:04d}-01"]
+        included = [m for m in all_months if f"{first:04d}-01" <= m <= cutoff]
+        prior_months = [m for m in all_months if m < f"{first:04d}-01"]
         total_cents = int(bill["total_cents"])
 
-        if not months_in_year and prior_months:
+        if prior_months and len(prior_months) == len(all_months):
             # 100% prior-year bill (e.g. 2025年玻璃费用-挚乐): 0 cents enter 2026 P&L!
             for p in bill["payments"]:
                 eid = p["cash_event_id"]
@@ -639,90 +644,114 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
             })
             continue
 
-        if not months_in_year:
+        if not included:
             continue
 
-        # Cross-year split (e.g. 12-2月 -> exclude 2025-12, keep 2026-01 & 2026-02)
-        # Cumulative rounding makes adjacent reporting slices telescope, including odd cents.
-        start = len(prior_months)
-        stop = start + len(months_in_year)
-        in_year_cents = (half_up_cents(total_cents * stop, len(all_months))
-                         - half_up_cents(total_cents * start, len(all_months)))
-        outside = [m for m in all_months if m not in months_in_year]
-        excluded_prior_cents = total_cents - in_year_cents
+        # Allocate each calendar year's original slice independently. Later
+        # orders cannot dilute the prior year's weights. Consume cash once.
+        slices = []
+        outside = prior_months
+        for yyyy in sorted({m[:4] for m in included}):
+            months_in_year = [m for m in included if m[:4] == yyyy]
+            start = all_months.index(months_in_year[0])
+            stop = start + len(months_in_year)
+            in_year_cents = (half_up_cents(total_cents * stop, len(all_months))
+                             - half_up_cents(total_cents * start, len(all_months)))
+            if in_year_cents <= 0:
+                continue
+            fields = SUBCOMPONENT_PRICING_FIELDS[bill["subcomponent"]]
+            order_estimates: dict[str, int] = {}
+            order_fields_used: dict[str, list[str]] = {}
+            candidate_oids = sorted({oid for m_key in months_in_year for oid in order_ids_by_month.get(m_key, ())})
+            for oid in candidate_oids:
+                est_val, used_f = unsettled_subcomponent_estimate(oid, fields)
+                if est_val > 0:
+                    order_estimates[oid] = est_val
+                    order_fields_used[oid] = used_f
 
-        fields = SUBCOMPONENT_PRICING_FIELDS[bill["subcomponent"]]
-        order_estimates: dict[str, int] = {}
-        order_fields_used: dict[str, list[str]] = {}
-        candidate_oids = sorted({oid for m_key in months_in_year for oid in order_ids_by_month.get(m_key, ())})
-        for oid in candidate_oids:
-            est_val, used_f = unsettled_subcomponent_estimate(oid, fields)
-            if est_val > 0:
-                order_estimates[oid] = est_val
-                order_fields_used[oid] = used_f
-
-        if not order_estimates or in_year_cents <= 0:
+            if not order_estimates:
+                # An uncovered year is not a payment for a different year.
+                if len({m[:4] for m in included}) > 1:
+                    norm.setdefault("gaps", []).append(dict(
+                        id=f"bill_scope:{bill['bill_key']}:{yyyy}", code="monthly_weight_unproven",
+                        month=months_in_year[0], blocking=True, message="跨年账单缺当年分摊依据，保留原预估",
+                        action="核该年度订单用量和供应商明细，不能挪至其他年度"))
+                # Keep completed earlier years. Stop here so the unresolved
+                # payment cannot be consumed by a later calendar year.
+                break
+            slices.append((months_in_year, start, stop, in_year_cents, order_estimates, order_fields_used))
+        if not slices:
             continue
-
-        total_est_cents = sum(order_estimates.values())
-        ops = allocation_operands(in_year_cents, order_estimates)
-        purchase_group_id = f"monthly-bill:{bill['bill_key']}"
-
-        # Apply cent-conserving allocations to each covered order's parts component
+        excluded_prior_cents = half_up_cents(total_cents * len(prior_months), len(all_months))
+        # A later month's share is still an advance, never a prior-year clearing.
+        payable_now = excluded_prior_cents + sum(part[3] for part in slices)
         applied_targets: list[tuple[str, int]] = []
-        for oid in sorted(order_estimates):
-            op = ops[oid]
-            e_i = order_estimates[oid]
-            a_i = op["allocated_cents"]
-            link_key = f"monthly:{bill['bill_key']}:{oid}"
-            comp = components_by_id[f"order:{oid}:parts"]
-            est_total = int(comp["estimate_cents"])
-            if int(comp.get("quantity") or 1) == 1 and not comp.get("actuals"):
-                comp["quantity"] = max(1, est_total)
-                comp.setdefault("source_basis", {})["coverage_unit"] = "原预估金额分；不是产品件数"
-            cursor = max((int(a["start"]) + int(a["quantity"]) for a in (comp.get("actuals") or [])), default=0)
+        first_row = len(allocation_rows)
+        for months_in_year, start, stop, in_year_cents, order_estimates, order_fields_used in slices:
+            total_est_cents = sum(order_estimates.values())
+            ops = allocation_operands(in_year_cents, order_estimates)
+            purchase_group_id = f"monthly-bill:{bill['bill_key']}"
 
-            row_id = f"purchase-allocation:{link_key}"
-            comp.setdefault("actuals", []).append({
-                "id": f"purchase-cost:{link_key}",
-                "start": cursor,
-                "quantity": e_i,
-                "amount_cents": a_i,
-                "final": True,
-                "evidence": {
-                    "source": "verified_monthly_supplier_bill",
+            # Feishu ranks residual cents within a purchase line. Two years
+            # have separate denominators and must not compete for those cents.
+            if all_months[0][:4] != all_months[-1][:4]:
+                purchase_group_id += ":" + months_in_year[0][:4]
+
+            # Apply cent-conserving allocations to each covered order's parts component
+            for oid in sorted(order_estimates):
+                op = ops[oid]
+                e_i = order_estimates[oid]
+                a_i = op["allocated_cents"]
+                link_key = f"monthly:{bill['bill_key']}:{oid}"
+                comp = components_by_id[f"order:{oid}:parts"]
+                est_total = int(comp["estimate_cents"])
+                if int(comp.get("quantity") or 1) == 1 and not comp.get("actuals"):
+                    comp["quantity"] = max(1, est_total)
+                    comp.setdefault("source_basis", {})["coverage_unit"] = "原预估金额分；不是产品件数"
+                cursor = max((int(a["start"]) + int(a["quantity"]) for a in (comp.get("actuals") or [])), default=0)
+
+                row_id = f"purchase-allocation:{link_key}"
+                comp.setdefault("actuals", []).append({
+                    "id": f"purchase-cost:{link_key}",
+                    "start": cursor,
+                    "quantity": e_i,
+                    "amount_cents": a_i,
+                    "final": True,
+                    "evidence": {
+                        "source": "verified_monthly_supplier_bill",
+                        "link_key": link_key,
+                        "bill_source": bill["source_ref"],
+                        "bill_period": f"{bill['expense_from']}~{bill['expense_to']}",
+                        "in_year_months": months_in_year,
+                        "formula_id": row_id,
+                        "original": {"component": bill["subcomponent"]},
+                    },
+                })
+                covered_fields_by_order[oid].update(order_fields_used[oid])
+                applied_targets.append((comp["id"], a_i))
+
+                allocation_rows.append({
+                    "id": row_id,
                     "link_key": link_key,
-                    "bill_source": bill["source_ref"],
-                    "bill_period": f"{bill['expense_from']}~{bill['expense_to']}",
-                    "in_year_months": months_in_year,
-                    "formula_id": row_id,
-                    "original": {"component": bill["subcomponent"]},
-                },
-            })
-            covered_fields_by_order[oid].update(order_fields_used[oid])
-            applied_targets.append((comp["id"], a_i))
-
-            allocation_rows.append({
-                "id": row_id,
-                "link_key": link_key,
-                "purchase_id": purchase_group_id,
-                "bill_total_cents": total_cents, "period_count": len(all_months),
-                "period_start": start, "period_stop": stop,
-                "purchase_no": f"{bill['purchase_no']}（{bill['expense_from']}~{bill['expense_to']}）",
-                "order_id": oid,
-                "month": norm_orders_by_id[oid]["month"],
-                "category": "parts",
-                "component_id": comp["id"],
-                "applied_component_id": comp["id"],
-                "subcomponent": bill["subcomponent"],
-                "quantity": f"{e_i / 100:.2f}",
-                "purchase_quantity": f"{total_est_cents / 100:.2f}",
-                "replaced_estimate_cents": e_i,
-                "original_estimate_cents": est_total,
-                "status": "applied",
-                "reason": None,
-                **op,
-            })
+                    "purchase_id": purchase_group_id,
+                    "bill_total_cents": total_cents, "period_count": len(all_months),
+                    "period_start": start, "period_stop": stop,
+                    "purchase_no": f"{bill['purchase_no']}（{bill['expense_from']}~{bill['expense_to']}）",
+                    "order_id": oid,
+                    "month": norm_orders_by_id[oid]["month"],
+                    "category": "parts",
+                    "component_id": comp["id"],
+                    "applied_component_id": comp["id"],
+                    "subcomponent": bill["subcomponent"],
+                    "quantity": f"{e_i / 100:.2f}",
+                    "purchase_quantity": f"{total_est_cents / 100:.2f}",
+                    "replaced_estimate_cents": e_i,
+                    "original_estimate_cents": est_total,
+                    "payment_allocated_cents": 0,
+                    "status": "applied",
+                    "reason": None,
+                    **op,
+                })
 
         # Reconcile payments: prior-year share cleared first, remaining paid amount allocated to orders
         prior_left = excluded_prior_cents
@@ -731,7 +760,10 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
 
         for p in bill["payments"]:
             eid = p["cash_event_id"]
-            flow_left = int(p["amount_cents"])
+            flow_left = min(payable_now, int(p["amount_cents"]))
+            payable_now -= flow_left
+            if flow_left <= 0:
+                continue
             ev = cash_by_id[eid]
             if ev.get("source_category") in {None, "", "customer_payment", "pending_review", "other"}:
                 ev["source_category"] = "parts"
@@ -771,6 +803,7 @@ def apply_monthly_supplier_bills(snapshot: dict[str, Any]) -> list[dict[str, Any
                 take = min(flow_left, target_rem)
                 flow_left -= take
                 target_rem -= take
+                allocation_rows[first_row + target_idx]["payment_allocated_cents"] += take
                 accounted_by_cash[eid] += take
                 seq += 1
                 norm.setdefault("allocations", []).append({

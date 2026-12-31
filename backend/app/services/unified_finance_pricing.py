@@ -400,10 +400,29 @@ def composite_reserve(order, price, tables):
     if not sku or sku!=order.get("sku_code"):
         return
     chair=next(c for c in children if c is not main[0])
-    if chair["status"]!="current_dated":
+    if chair["status"] not in {"current_dated", "historical"} or chair.get("issues"):
         return
     unit=chair["unit_components_cents"]
     records=[r for r in tables.get("pricing_sku",[]) if r.get("sku_code")==chair["sku_code"]]
+    if chair["status"] == "historical":
+        # A catalogue refresh closes the previous interval. Keep the original
+        # order-day price, never the replacement row or a sibling product.
+        day = iso_day(order["order_date"])
+        if not day or chair.get("source") != "pricing_sku_version" or chair.get("effective_on") != day:
+            return
+        versions = [v for v in tables.get("pricing_sku_version", [])
+                    if v.get("sku_code") == chair["sku_code"] and iso_day(v.get("period_start"))
+                    and iso_day(v.get("period_end")) and iso_day(v["period_start"]) <= day < iso_day(v["period_end"])]
+        if (len(versions) != 1 or not versions[0].get("id")
+                or str(versions[0]["id"]) != chair["version_id"]
+                or not versions[0].get("product_code")
+                or len(records) != 1 or records[0].get("product_code") != versions[0]["product_code"]):
+            return
+        try:
+            if any(money_cents(versions[0].get(field)) != unit.get(k) for k, field in COMPONENT_FIELDS.items()):
+                return
+        except ValueError:
+            return
     if (len(records)!=1 or records[0].get("product_code") not in purchased
             or not unit.get("physical") or unit["wood"]!=unit["physical"]
             or any(unit.get(k) not in (None,0) for k in ("parts","packing","logistics","install"))):
