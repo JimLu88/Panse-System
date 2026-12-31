@@ -22,8 +22,8 @@ POLICY_ROWS = [
      'treatment':'仅原流水号、商户单号、账户、对方、时间、全额金额均对应的待核支出自动冲回；部分退款及已有订单费用不套用。原流水保留，跨月冲回原支出，不另记收入。'},
     {'id':'cost','name':'同单同项费用','formula':'应扣费用 = 原预估 - 已替换预估 + 实际费用',
      'treatment':'实账已结清覆盖范围才全部替换；未结清部分保留原预估，额外费用凭据独立登记。'},
-    {'id':'clearing','name':'付款核销','formula':'待核销金额 = 原付款金额 - 已确认分配金额',
-     'treatment':'付款只核销同项，不再次扣利润；尚未对应的付款单独待核，不随意冲抵订单。'},
+    {'id':'clearing','name':'付款核销','formula':'待核销金额 = 原付款金额 - 已确认分配金额 - 账单核销 - 同笔原路退款',
+     'treatment':'同笔付款只核销一次。原件与流水一一对应时，全退核零，部分退款只核未退金额，原订单预估保留。'},
     {'id':'profit','name':'月度及跨月利润','formula':'利润 = 原收入 - 退款 - SUM(订单费用) - SUM(期间费用)',
      'treatment':'各月固定成本均计入；跨月取逐月合计，由飞书区间表与逐月回传相互核对。'},
     {'id':'cash','name':'剩余流水','formula':'预计剩余现金 = 截止日可用现金 + 待收款 - 待付款 - 待退款',
@@ -161,6 +161,7 @@ def install_inputs(calc):
         calc.prepare_fields(key)
     for key in ('foundation_25','foundation_12'):
         calc.ensure_input_field(key,field('原流水关联'))
+    calc.ensure_input_field('foundation_25',field('退款流水关联'))
     calc.ensure_input_field('foundation_12',field('账单核销分',2,formatter='0'))
     for name in ('分类组',):
         calc.ensure_input_field('calculation_01',field(name))
@@ -176,11 +177,13 @@ def install_formulas(calc):
     dest='foundation_25'
     join=[('批次','批次'),('原流水关联','原流水关联')]
     cash=calc.filtered('calculation_16','流出分',dest,[('批次','批次'),('流水编号','原流水关联')])
+    returned=calc.filtered('calculation_16','流入分',dest,[('批次','批次'),('流水编号','退款流水关联')])
     used=calc.filtered('foundation_12','付款分',dest,join)
     settled=calc.filtered('foundation_12','账单核销分',dest,join)
     # An unsupported negative remainder must fail comparison, never clamp it to zero.
     calc.formula(dest,'复核余款分',f'IF({calc.ref(dest,"原流水关联")}="",'
-                 f'{calc.ref(dest,"待核金额分")},{cash}-{used}-{settled})')
+                 f'{calc.ref(dest,"待核金额分")},{cash}-{used}-{settled}'
+                 f'-IF({calc.ref(dest,"退款流水关联")}="",0,{returned}))')
     pending=calc.formula(key,'待核销分',calc.filtered('foundation_25','复核余款分',key,matches))
     calc.formula(key,'风险上限分',f'{calc.ref(key,"应扣费用分")}+{pending}')
     for name, source in DISPLAY_COLUMNS.items():
@@ -192,6 +195,39 @@ def _display_category(value):
     return {'product_formula_adjustment':'整单补差','non_product_charge':'非商品款项'}.get(value,value)
 
 
+def _clearing_rows(result):
+    # Include a zero control for a fully returned payment only in the formula sheet.
+    inputs=result.get('formula_inputs',{})
+    events={r['id']:r for r in inputs.get('cash_events',[])}
+    waiting={r['id']:dict(r) for r in result['datasets'].get('pending_clearings',[])}
+    if len(waiting) != len(result['datasets'].get('pending_clearings',[])):
+        raise ValueError('重复待核款项')
+    for payment in inputs.get('payments',[]):
+        proof=payment.get('statement_refund') or {}
+        identity=proof.get('clearing_id')
+        if not identity:
+            continue
+        debit=events[proof['original_id']]
+        credit=events[proof['refund_id']]
+        if (payment['cash_event_id']!=debit['id'] or payment['refund_cash_event_ids']!=[credit['id']]
+                or waiting.get(identity,{}).get('refund_event_id')):
+            raise ValueError('原路退款重复或流水不一致')
+        if identity not in waiting:
+            if -debit['amount_cents']!=credit['amount_cents']:
+                raise ValueError('部分退款缺少待核余款')
+            waiting[identity]=dict(id=identity,month=debit['date'][:7],category=proof['category'],
+                cash_event_id=debit['id'],paid_evidence=True,pending_cents=0,
+                transaction_no=debit.get('transaction_no'),name=debit.get('name') or identity,
+                treatment='原付款已全退，核对余款为零，无需填写')
+        row=waiting[identity]
+        if row.get('cash_event_id')!=debit['id'] or not row.get('paid_evidence'):
+            raise ValueError('退款对应的待核付款不一致')
+        row['refund_event_id']=credit['id']
+        if row['pending_cents']:
+            row['treatment']='已扣除原路退款，只核对未退部分，原订单预估保留'
+    return list(waiting.values())
+
+
 def build_rows(calc,result,snapshot=None):
     def base(row):
         return calc.base_row(row)
@@ -200,7 +236,7 @@ def build_rows(calc,result,snapshot=None):
     inputs=result.get('formula_inputs',{})
     events={r['id']:r for r in inputs.get('cash_events',[])}
     payments={r['id']:r.get('cash_event_id') for r in inputs.get('payments',[])}
-    waiting=result['datasets'].get('pending_clearings',[])
+    waiting=_clearing_rows(result)
     refs={r['cash_event_id'] for r in waiting if r.get('paid_evidence')}
     if len(refs)!=sum(bool(r.get('paid_evidence')) for r in waiting):
         raise ValueError('同笔实际付款存在多份待核余款')
@@ -224,6 +260,7 @@ def build_rows(calc,result,snapshot=None):
         eid=row.get('cash_event_id') if row.get('paid_evidence') else None
         original=-events[eid]['amount_cents'] if eid else row.get('amount_cents')
         pending.append({**base(row),'内容/订单':row['name'],'分类组':_display_category(row['category']),
+            '退款流水关联':row.get('refund_event_id',''),
             '原流水关联':eid or '', '待核金额分':original if type(original) is int else 0,
             '金额已知':int(type(row['pending_cents']) is int),'原流水号':row.get('transaction_no') or '',
             '处理结果':row['treatment'],'付款月份':row['month']})
@@ -242,7 +279,7 @@ def expected_values(calc,result):
     return {'calculation_10':{f'{calc.batch}:{r["id"]}':{name:r[source] for name,source in mapping.items()}
             for r in result['datasets'].get('category_months',[])},
             'foundation_25':{f'{calc.batch}:{r["id"]}':{'待核金额':r['pending_cents'],'复核余款分':r['pending_cents']}
-            for r in result['datasets'].get('pending_clearings',[])}}
+            for r in _clearing_rows(result)}}
 
 def formula_register(calc):
     """Generated from installed expressions, never a parallel hand-written list."""

@@ -147,7 +147,7 @@ class FormulaCalculation:
             if key in ("calculation_16", "calculation_17", "calculation_19"):
                 actual_name=name+"__g"+digest(["statement-balance-v1",self.topology.generation])[:12]
             if key=='foundation_25' or (key=='calculation_10' and name in ('待核销分','待核销','风险上限分','风险上限')):
-                actual_name=name+"__g"+digest(["clearing-ledger-v1",self.topology.generation])[:12]
+                actual_name=name+"__g"+digest(["clearing-ledger-v2-wallet-refunds",self.topology.generation])[:12]
             compiled={}
             def table_id(referenced):
                 value=self.client.state['tables'][referenced]

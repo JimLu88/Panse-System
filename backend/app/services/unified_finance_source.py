@@ -106,6 +106,20 @@ def _load(path: str | Path | None) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8-sig")) if path else {}
 
 
+def _flag_wallet_recipient_conflicts(flows, recipients):
+    """Preserve conflicting payees as a veto without retaining account data."""
+    groups = defaultdict(set)
+    for row in flows:
+        tx = str(row.get("transaction_no") or "").partition("_")[0]
+        recipient = recipients.get(row.get("id"))
+        if tx and row.get("account") == "主力号" and recipient:
+            groups[tx].add(recipient)
+    for row in flows:
+        tx = str(row.get("transaction_no") or "").partition("_")[0]
+        if row.get("account") == "主力号" and len(groups.get(tx, ())) > 1:
+            row["wallet_recipient_conflict"] = True
+
+
 def _pending_owned_transfers(rows, recipients):
     """Masked recipient similarities are review hints, never evidence of receipt."""
     by_reference, groups = defaultdict(list), defaultdict(list)
@@ -219,6 +233,7 @@ def snapshot_from_session(db) -> dict:
                 for row in db.execute(query.add_columns(table.c.counterparty_account)).mappings():
                     recipients[row['id']] = row['counterparty_account']
                     flows.append(_jsonable(dict(row)))
+                _flag_wallet_recipient_conflicts(flows, recipients)
                 hints = _pending_owned_transfers(flows, recipients)
                 for flow in flows:
                     if flow['id'] in hints:
@@ -3206,6 +3221,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         if name in tables and _digest(tables[name]) != _digest(rows):
             raise ValueError(f"conflicting overlapping source table: {name}")
         tables[name] = rows
+    flows = tables.get("alipay_flows", [])
+    _flag_wallet_recipient_conflicts(flows, {r.get("id"): r.get("counterparty_account") for r in flows})
     permitted_tables = set(SOURCE_TABLES) | set(CATALOG_SOURCE_TABLES)
     raw["tables"] = {name: _jsonable([
         {k:v for k,v in row.items() if k in SOURCE_COLUMN_ALLOWLIST[name]}

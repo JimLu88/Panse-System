@@ -129,7 +129,7 @@ def test_full_original_builders_compile_with_split_self_joins_and_version_fields
             assert name.endswith(balance)
         elif name.startswith('foundation_25:') or name.split('__')[0] in {
                 'calculation_10:待核销分','calculation_10:待核销','calculation_10:风险上限分','calculation_10:风险上限'}:
-            assert name.endswith("g"+digest(["clearing-ledger-v1",calc.topology.generation])[:12])
+            assert name.endswith("g"+digest(["clearing-ledger-v2-wallet-refunds",calc.topology.generation])[:12])
         else:
             assert name.endswith((calc.topology.generation,parity))
     signed=calc.formulas["calculation_16:"+calc.actual_formula_name("calculation_16","有符号分")]
