@@ -655,3 +655,29 @@ def test_ledger_check_book_inconsistent_and_exempt(db_session):
     flow = next(d for d in r.diffs if d.key == "爱群号 2026-03")
     assert flow.severity == "not_available"
     assert "豁免" in flow.message
+
+def test_keep_verified_review_on_identical_scan_and_recheck_changed_totals(db_session):
+    def scan(msg, amount="100"):
+        recon._record_exception(db_session, rule="packing_payment", key="2026-08",
+                                diff_amount=Decimal(amount), message=msg)
+        db_session.flush()
+        return db_session.query(DataException).filter_by(source_pk="packing_payment:2026-08").one()
+
+    row = scan("1100 / 1000")
+    review = dict(scan={**row.context, "message": row.description},
+                  detail="纸单仍差50元", action="核纸单", proof={"page": 2})
+    row.context = {**row.context, "reconciliation_review": review, "unrelated": True}
+    for _ in range(2):
+        current = scan("1100 / 1000")
+        assert current.description == "1100 / 1000 | 核查记录：纸单仍差50元"
+        assert current.suggestion_action == "核纸单"
+        assert current.context["review_state"] == "pending_evidence"
+    for msg, delta in (("1200 / 1100", "100"), ("1100 / 1000", "20")):
+        current = scan(msg, delta)
+        assert current.context["review_state"] == "recheck"
+        assert current.description == msg and current.context["diff"] == delta
+        assert current.context["reconciliation_review"] == review and current.context["unrelated"]
+        assert current.status == "open"
+    current.status = "ignored"
+    assert scan("1100 / 1000").status == "ignored"
+    assert current.context["diff"] == "20"

@@ -179,9 +179,25 @@ def _record_exception(db, *, rule: RuleName, key: str, diff_amount: Decimal, mes
             # 规则/数据修正后 key 往往不变；若继续保留旧 description/context，页面会每天显示
             # 修复前的金额，造成“问题仍在复发”的假象。只刷新机器维护的 open 记录，人工做平不动。
             existing.severity = "warning" if abs(diff_amount) < Decimal("50") else "error"
+            context = dict(existing.context or {})
+            scan = {"rule": rule, "key": key, "diff": str(diff_amount)}
+            review = context.get("reconciliation_review")
+            action = "ai_smoothing_or_manual_review"
+            if isinstance(review, dict):
+                # A note is evidence of an earlier comparison, never a waiver.
+                # Same delta with different input totals is a different comparison.
+                same = review.get("scan") == {**scan, "message": message}
+                detail, todo = review.get("detail"), review.get("action")
+                if same and all(isinstance(v, str) and v.strip() for v in (detail, todo)):
+                    message = f"{message} | 核查记录：{detail}"
+                    action = todo
+                    context["review_state"] = "pending_evidence"
+                else:
+                    action = "对账依据有变化，按本次明细复核。以前的核查记录已保留。"
+                    context["review_state"] = "recheck"
             existing.description = message
-            existing.suggestion_action = "ai_smoothing_or_manual_review"
-            existing.context = {**(existing.context or {}), "rule": rule, "key": key, "diff": str(diff_amount)}
+            existing.suggestion_action = action
+            existing.context = {**context, **scan}
         return
     exception_service.record(
         db,
