@@ -21,6 +21,100 @@ def cents(value):
         return None
 
 
+def aggregate_partial_refunds(tables, as_of):
+    """Recognize a missing customer refund only from an unambiguous billDetail pair.
+
+    A fee reversal is not a customer refund. Return the original amount and
+    event date for the existing order-month formula, without changing cash.
+    """
+    sales, details = defaultdict(list), defaultdict(list)
+    settlements = tables.get("order_settlements", [])
+    counts = Counter(r.get("pay_no") for r in settlements)
+    for r in settlements:
+        if r.get("entry_type") not in {"扣款", "扣款退回"}:
+            sales[r.get("order_no")].append(r)
+    for r in tables.get("order_details", []):
+        details[r.get("order_no")].append(r)
+    blocked = set()
+    for row in tables.get("after_sales", []):
+        blocked.update(re.findall(r"[0-9]{15,22}", str(row.get("platform_order_no") or "")))
+    for row in tables.get("alipay_flows", []):
+        if (row.get("transaction_type") in ("交易付款", "交易退款", "退款（交易 退款）")
+                or row.get("reconciliation_type") in ("refund", "refund_in", "refund_out", "customer_payment")
+                or "退款" in str(row.get("remark") or "")):
+            for field in ("related_order_no", "platform_order_no", "remark"):
+                blocked.update(re.findall(r"[0-9]{15,22}", str(row.get(field) or "")))
+    tz = timezone(timedelta(hours=8))
+    def stamp(r):
+        value = str(r.get("settle_time"))
+        if len(value) < 19:
+            return None
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        return dt.astimezone(tz) if dt.tzinfo else dt.replace(tzinfo=tz)
+
+    proofs = {}
+    for o in tables.get("orders", []):
+        oid = o.get("order_no")
+        pair = sales.get(oid, [])
+        if (len(pair) not in (1, 2) or not re.fullmatch(r"[0-9]{15,22}", oid or "")
+                or oid in blocked or o.get("platform") != "淘宝" or o.get("is_refill")
+                or o.get("status") not in ("signed", "completed") or o.get("refund_date")
+                or o.get("shop_received_amount") is not None
+                or any(o.get(k) is not None and cents(o[k]) != 0 for k in
+                       ("compensation_fee", "compensation_total", "good_review_refund"))
+                or any(d.get("sub_order_no") in blocked for d in details[oid])):
+            continue
+        if len(pair) == 1:
+            # A pre-release item refund may already have reduced the reported
+            # payment. Require the original line, separate freight, refund and
+            # final credit to agree. No extra refund event or new cash.
+            credit = pair[0]
+            released = stamp(credit)
+            recorded = cents(o.get("refund_amount"))
+            freight = cents(o.get("buyer_freight"))
+            goods = cents(o.get("buyer_payable_amount"))
+            net = cents(o.get("paid_amount"))
+            items = [d for d in details[oid] if d.get("amount") is not None or d.get("refund_amount") is not None]
+            if (released and len(items) == 1 and items[0].get("source") == "import"
+                    and items[0].get("sub_order_no") and items[0].get("line_status") == "signed"
+                    and credit.get("source") in ("agent", "wechat") and credit.get("entry_type") == "交易收款"
+                    and credit.get("remark") == "订单{" + oid + "}打款"
+                    and re.fullmatch(r"[0-9]{15,32}", credit.get("pay_no") or "") and counts[credit["pay_no"]] == 1
+                    and iso_day(o.get("order_date")) and iso_day(o["order_date"]) <= released.date().isoformat()
+                    == iso_day(o.get("customer_confirmed_date")) <= as_of
+                    and cents(credit.get("expense")) == 0 and cents(credit.get("income")) == net
+                    and net and net > 0 and freight and freight > 0 and goods and goods > 0
+                    and recorded and 0 < recorded < goods and goods + freight == net + recorded
+                    and cents(items[0].get("amount")) == goods and cents(items[0].get("refund_amount")) == recorded):
+                proofs[oid] = {"already_net": True, "amount_cents": recorded, "receipt_cents": net,
+                               "date": released.date().isoformat(), "settlement_ids": [credit["id"]]}
+            continue
+        if (cents(o.get("refund_amount")) != 0
+                or any((d.get("refund_amount") is not None and cents(d["refund_amount"]) != 0)
+                       or d.get("refund_status") == "退款成功" for d in details[oid])):
+            continue
+        if {r.get("entry_type") for r in pair} != {"交易收款", "交易退款(售后)"}:
+            continue
+        pay, refund = sorted(pair, key=lambda r: r["entry_type"] != "交易收款")
+        start, end = stamp(pay), stamp(refund)
+        day, gross, amount = iso_day(o.get("order_date")), cents(pay.get("income")), cents(refund.get("expense"))
+        if (not day or not start or not end or start > end
+                or not day <= start.date().isoformat() <= end.date().isoformat() <= as_of
+                or pay.get("source") not in ("wechat", "agent") or pay["source"] != refund.get("source")
+                or any(not re.fullmatch(r"[0-9]{15,32}", r.get("pay_no") or "") or counts[r["pay_no"]] != 1
+                       for r in pair)
+                or pay.get("remark") != "订单{" + oid + "}打款" or refund.get("remark") != "订单{" + oid + "}退款"
+                or cents(pay.get("expense")) != 0 or cents(refund.get("income")) != 0
+                or gross != cents(o.get("paid_amount")) or not 0 < (amount or 0) < (gross or 0)):
+            continue
+        proofs[oid] = {"amount_cents": amount, "date": end.date().isoformat(),
+                       "settlement_ids": [pay["id"], refund["id"]]}
+    return proofs
+
+
 def confirmed_child_returns(tables, as_of):
     """Join actual payments, child receipts, the original settlement and refund debits.
 

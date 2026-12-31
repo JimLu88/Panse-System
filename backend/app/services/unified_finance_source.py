@@ -684,6 +684,8 @@ class _Normalizer:
 
     def normalize_orders(self):
         from app.services.unified_finance_settlement_evidence import confirmed_child_returns, split_margin_proof
+        from app.services.unified_finance_settlement_evidence import aggregate_partial_refunds
+        aggregate_returns = aggregate_partial_refunds(self.tables, self.as_of)
         self.child_returns = confirmed_child_returns(self.tables, self.as_of)
         returned = {str(a.get("platform_order_no")) for a in self.tables.get("after_sales", [])
                     if a.get("second_inbound_confirmed") == "已确认"}
@@ -795,6 +797,19 @@ class _Normalizer:
                 if o.get("ship_date"):
                     self.gap("child_return_disposition", "已全额退款，保留发货成本，核实退货去向",
                         key=oid, month=month, blocking=True, action="按退回、报废或工厂分担凭证核实成本")
+            partial = aggregate_returns.get(oid)
+            if partial and partial.get("already_net"):
+                if gross == partial["receipt_cents"] and refund == stored_refund == partial["amount_cents"]:
+                    stored_refund = refund = 0
+                    self.n["manual_decisions"].append({"order_id": oid, "decision": "aggregate_refund_already_net",
+                        "legacy_write": False, **partial})
+            elif partial and refund == 0 and gross == self.amount(o, "paid_amount", oid):
+                refund = partial["amount_cents"]
+                self.n["refunds"].append({"id": f"order:{oid}:refund", "order_id": oid,
+                    "month": month, "amount_cents": refund, "event_date": partial["date"],
+                    "source_basis": "aggregate_settlement_partial_refund"})
+                self.n["manual_decisions"].append({"order_id": oid, "decision": "aggregate_partial_refund",
+                    "legacy_write": False, **partial})
             self.effective_refund_by_oid[oid] = refund or 0
             self.active_orders[oid] = o
             self.n["orders"].append({"id": oid, "month": month, "gross_cents": gross,

@@ -117,6 +117,11 @@ def _whole(total, mode, note, freight=Decimal(0), install=Decimal(0), **evidence
                 install_component=install, cap_mode=mode, cap_label=note, **evidence)
 
 
+class NetSettlementRefund(NamedTuple):
+    paid: Decimal
+    recorded: Decimal
+
+
 class VerifiedSplitRefund(NamedTuple):
     total: Decimal
     recorded: Decimal
@@ -133,6 +138,13 @@ def _child_refunds(db, today, *, include_margin=False):
              for r in db.scalars(select(AlipayFlow).where(AlipayFlow.account.in_(("企业号", "支付宝-企业账号"))))]
     candidates = {m for f in flows if f["transaction_type"] == "交易退款"
                   for m in re.findall(r"T200P([0-9]{15,22})(?![0-9])", str(f["remark"] or ""))}
+    aggregate = set(db.scalars(select(OrderSettlement.order_no).where(
+        OrderSettlement.entry_type == "交易退款(售后)", OrderSettlement.source.in_(("wechat", "agent")),
+        OrderSettlement.order_no.isnot(None))))
+    aggregate.update(db.scalars(select(Order.order_no).where(
+        Order.refund_amount > 0, Order.buyer_freight > 0, Order.paid_amount > 0,
+        Order.buyer_payable_amount + Order.buyer_freight == Order.paid_amount + Order.refund_amount)))
+    candidates.update(aggregate)
     groups = defaultdict(list)
     if include_margin:
         for flow in flows:
@@ -156,6 +168,28 @@ def _child_refunds(db, today, *, include_margin=False):
                                     candidates | {"T200P" + x for x in candidates})}
     result = {k: (Decimal(v["amount_cents"]) / 100, Decimal(0))
               for k, v in confirmed_child_returns(tables, today.isoformat()).items()}
+    if aggregate:
+        from app.services.unified_finance_settlement_evidence import aggregate_partial_refunds
+        evidence = {
+            "orders": subset(Order, "order_no platform status is_refill order_date paid_amount refund_amount "
+                             "refund_date shop_received_amount compensation_fee compensation_total good_review_refund "
+                             "buyer_freight buyer_payable_amount customer_confirmed_date",
+                             values=aggregate),
+            "order_details": subset(OrderDetail, "order_no sub_order_no refund_amount refund_status "
+                                    "line_status source amount", values=aggregate),
+            "order_settlements": subset(OrderSettlement, "id order_no source settle_time pay_no entry_type "
+                                        "income expense remark", values=aggregate),
+            "after_sales": [{"platform_order_no": k} for k in db.scalars(select(AfterSales.platform_order_no))],
+            "alipay_flows": [dict(r) for r in db.execute(select(
+                AlipayFlow.transaction_type, AlipayFlow.reconciliation_type, AlipayFlow.related_order_no,
+                AlipayFlow.platform_order_no, AlipayFlow.remark)).mappings()],
+        }
+        for oid, proof in aggregate_partial_refunds(evidence, today.isoformat()).items():
+            amount = Decimal(proof["amount_cents"]) / 100
+            if proof.get("already_net"):
+                result.setdefault(oid, NetSettlementRefund(Decimal(proof["receipt_cents"]) / 100, amount))
+            else:
+                result.setdefault(oid, (amount, Decimal(0)))
     for order in tables["orders"]:
         oid = order["order_no"]
         debits = groups.get(oid, ())
