@@ -955,7 +955,13 @@ def refill_cost(db: Session, start: date, end: date, coef: dict) -> dict:
 
 def report_terms(o, refunds, aftersales):
     """Apply a verified margin refund to net sales once, removing only its own mirror."""
+    from app.services.legacy_order_evidence import VerifiedSplitRefund
     recorded = _d(o.refund_amount)
+    verified = refunds.get(o.order_no)
+    if isinstance(verified, VerifiedSplitRefund):
+        if recorded == verified.recorded and verified.total == _d(o.paid_amount) and not o.is_refill:
+            return verified.total, aftersales
+        return recorded, aftersales
     amount, mirrored = refunds.get(o.order_no, (Decimal(0), Decimal(0)))
     if (recorded == 0 and 0 < amount <= _d(o.paid_amount) and not o.is_refill
             and 0 <= mirrored <= aftersales):

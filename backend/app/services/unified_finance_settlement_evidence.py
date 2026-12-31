@@ -139,6 +139,95 @@ def margin_order_id(flow):
     return oid
 
 
+def split_margin_proof(tables, order, candidates, as_of):
+    """Verify a partial legacy refund against separate guarantee debits for all children.
+
+    The first debit was copied into both the order and its automatic aftersales row.
+    Only the independently evidenced remainder goes into the Feishu margin column.
+    """
+    oid = str(order.get("order_no") or "")
+    gross, stored = cents(order.get("paid_amount")), cents(order.get("refund_amount"))
+    if (not gross or not stored or not 0 < stored <= gross or order.get("is_refill")
+            or order.get("platform") != "淘宝" or order.get("status") not in {"signed", "completed"}
+            or not order.get("ship_date") or not re.fullmatch(r"\d{15,22}", oid)):
+        return
+    debits = [r for r in candidates if margin_order_id(r) == oid and r.get("account") == "企业号"]
+    if len(debits) != 2:
+        return
+    tx = str(debits[0]["transaction_no"])
+    ref = "T200P" + oid
+    flows = [r for r in tables.get("alipay_flows", []) if r.get("account") in ("企业号", "支付宝-企业账号")
+             and (r.get("transaction_no") == tx or r.get("related_order_no") == ref
+                  or r.get("platform_order_no") == oid or ref in str(r.get("remark") or ""))]
+    paid = [r for r in flows if r.get("transaction_type") == "交易付款"]
+    if (len(paid) != 1 or paid[0].get("transaction_no") != tx or paid[0].get("related_order_no") != ref
+            or paid[0].get("platform_order_no") not in (None, "", oid)
+            or paid[0].get("reconciliation_type") != "customer_payment" or cents(paid[0].get("amount")) != gross
+            or any(r not in debits + paid and (r.get("reconciliation_type") != "platform_fee"
+                   or "退款" in str(r.get("remark") or "") or r.get("transaction_type") == "交易退款")
+                   for r in flows)):
+        return
+    amounts = [cents(r.get("amount")) for r in debits]
+    if (any(not a or a >= 0 for a in amounts) or sum(amounts) != -gross or len(set(amounts)) != 2
+            or len({r.get("id") for r in debits if r.get("id")}) != 2
+            or any(r.get("transaction_no") != tx or r.get("platform_order_no") != oid
+                   or not str(r.get("remark")).endswith("保证金退款-" + tx + "-" + ref) for r in debits)):
+        return
+    def local_stamp(value):
+        stamp = datetime.fromisoformat(str(value))
+        if stamp.tzinfo:
+            stamp = stamp.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
+        return stamp
+    statements = [r for r in tables.get("order_settlements", []) if r.get("order_no") == oid]
+    income = [r for r in statements if r.get("entry_type") == "交易付款"]
+    if (len(income) != 1 or cents(income[0].get("income")) != gross or cents(income[0].get("expense")) != 0
+            or len({r.get("pay_no") for r in statements if r.get("pay_no")}) != len(statements)
+            or any(r.get("entry_type") not in ("交易付款", "交易分账", "分账")
+                   or "退款" in str(r.get("description")) + str(r.get("remark")) for r in statements)):
+        return
+    try:
+        start = local_stamp(paid[0].get("transaction_time"))
+        ordered = sorted(debits, key=lambda r: local_stamp(r.get("transaction_time")))
+        first, last = [local_stamp(r.get("transaction_time")) for r in ordered]
+        if (local_stamp(income[0].get("settle_time")) != start or not start < first < last
+                or first.date() != last.date() or last.date().isoformat() > as_of
+                or local_stamp(order["ship_date"]).date() > first.date()
+                or (order.get("refund_date") and local_stamp(order["refund_date"]).date() != first.date())):
+            return
+    except (ValueError, TypeError, OverflowError):
+        return
+    children = [r for r in tables.get("order_details", []) if r.get("order_no") == oid
+                and r.get("sub_order_no") and r["sub_order_no"] != oid]
+    child_ids = {r["sub_order_no"] for r in children}
+    if (len(children) != 2 or len(child_ids) != 2
+            or any(r.get("order_no") != oid and r.get("sub_order_no") in child_ids
+                   for r in tables.get("order_details", []))
+            or any(str(r.get("related_order_no") or "").partition("_")[0] in child_ids
+                   and (r.get("transaction_type") == "交易退款" or r.get("reconciliation_type") in ("refund","refund_out"))
+                   for r in tables.get("alipay_flows", []))
+            or any(r.get("source") != "import" or r.get("line_status") != "signed"
+                   or cents(r.get("amount")) not in [-a for a in amounts]
+                   or (r.get("refund_amount") is not None and cents(r["refund_amount"]) != 0) for r in children)
+            or sum(cents(r["amount"]) for r in children) != gross):
+        return
+    mirrors = [r for r in tables.get("after_sales", []) if r.get("platform_order_no") in (oid, ref)
+               or r.get("alipay_flow_no") == tx]
+    if len(mirrors) != 1:
+        return
+    mirror = mirrors[0]
+    saved = -cents(ordered[0]["amount"])
+    if (stored not in (saved, gross) or mirror.get("status") != "auto" or mirror.get("payment_link_managed")
+            or mirror.get("platform_order_no") != oid or mirror.get("alipay_flow_no") != tx
+            or cents(mirror.get("out_platform_total")) != saved or cents(mirror.get("direct_compensation")) != 0
+            or mirror.get("reason") != ordered[0].get("remark") or mirror.get("second_inbound_confirmed")
+            or any(r.get("after_sales_id") == mirror.get("id") or r.get("alipay_flow_id") in {d["id"] for d in debits}
+                   for r in tables.get("after_sales_payment_links", []))):
+        return
+    return {"amount_cents": gross, "date": last.date().isoformat(), "flow_ids": [r["id"] for r in ordered],
+            "receipt_id": paid[0]["id"], "child_ids": sorted(r["sub_order_no"] for r in children),
+            "stored_cents": stored, "transaction_no": tx}
+
+
 def margin_mirrors(refunds, aftersales):
     """Match each separate debit only once, including shared transaction IDs."""
     from collections import Counter

@@ -358,6 +358,7 @@ class _Normalizer:
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
         self.margin_refund_by_oid: dict[str, int] = {}
         self.margin_mirror_ids = set()
+        self.split_margin_orders = set()
         self.margin_candidates = defaultdict(list)
         for flow in self.tables.get("alipay_flows", []):
             rel = str(flow.get("related_order_no") or "")
@@ -682,7 +683,7 @@ class _Normalizer:
         return net_body, total_loss, saved_c
 
     def normalize_orders(self):
-        from app.services.unified_finance_settlement_evidence import confirmed_child_returns
+        from app.services.unified_finance_settlement_evidence import confirmed_child_returns, split_margin_proof
         self.child_returns = confirmed_child_returns(self.tables, self.as_of)
         returned = {str(a.get("platform_order_no")) for a in self.tables.get("after_sales", [])
                     if a.get("second_inbound_confirmed") == "已确认"}
@@ -765,6 +766,21 @@ class _Normalizer:
             if gross is not None:
                 gross, gross_evidence = self.verified_refunded_gross(o, gross, stored_refund)
             margin_refund, margin_day, margin_txs = self._detect_margin_order_refund(oid, gross, stored_refund)
+            split_margin = None
+            if (stored_refund and gross and oid not in self.child_returns
+                    and int(self.rule_params["保证金退款归位开关"]) == 1
+                    and len(self.margin_candidates.get(oid, ())) >= 2):
+                split_margin = split_margin_proof(self.tables, o, self.margin_candidates[oid], self.as_of)
+            if split_margin and gross == split_margin["amount_cents"] and stored_refund == split_margin["stored_cents"]:
+                # Both debits have a T200P parent. Receivables already settle them.
+                # Do not also clear them via the unassigned child-payment path.
+                self.split_margin_orders.add(oid)
+                margin_refund = gross - stored_refund
+                margin_day, margin_txs = split_margin["date"], [split_margin["transaction_no"]]
+                self.n["manual_decisions"].append({"order_id": oid, "decision": "split_margin_return",
+                    "legacy_write": False, **split_margin})
+                self.gap("child_return_disposition", "保证金分次退清，保留发货成本，核实退货去向",
+                    key=oid, month=month, blocking=True, action="核实是否回收入库或由工厂承担")
             if margin_refund > 0:
                 self.margin_refund_by_oid[oid] = margin_refund
             refund = (stored_refund or 0) + margin_refund if (stored_refund is not None or margin_refund > 0) else None
@@ -792,7 +808,8 @@ class _Normalizer:
                 **({"gross_evidence": gross_evidence} if gross_evidence else {})})
             if stored_refund and stored_refund > 0:
                 self.n["refunds"].append({"id": f"order:{oid}:refund", "order_id": oid,
-                    "month": month, "amount_cents": stored_refund, "event_date": iso_day(o.get("refund_date")),
+                    "month": month, "amount_cents": stored_refund,
+                    "event_date": iso_day(o.get("refund_date")) or (split_margin or {}).get("date"),
                     "source_basis": "stored_order_refund; order-month operating view"})
             if margin_refund > 0:
                 self.n["refunds"].append({"id": f"order:{oid}:margin_refund", "order_id": oid,
@@ -1068,6 +1085,7 @@ class _Normalizer:
             and refund >= gross
             # 已发货的多子单退款没有回收入库证据，仍按原商品参数保留履约成本。
             and not (oid in getattr(self, "child_returns", {}) and o.get("ship_date"))
+            and oid not in self.split_margin_orders
             and not parent_match
             and BARTER_MARKER not in note
             and not (str(o.get("sku") or "").strip() in CUSTOM_SPECS and "开始制作" in full_note and "抵消" not in note)

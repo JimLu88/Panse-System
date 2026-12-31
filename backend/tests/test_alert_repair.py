@@ -92,6 +92,79 @@ def test_real_legacy_and_shadow_agree(db_session):
     assert db_session.query(OrderSettlement).count() == 1
 
 
+def margin_split():
+    t = make()
+    o = t["orders"][0]
+    o.update(order_date=TIME.date(), ship_date=TIME.date(), qty=1, product_name="木块小样",
+             paid_amount=Decimal("63.03"), refund_amount=Decimal("42.02"))
+    t["order_details"] = t["order_details"][:2]
+    t["order_settlements"][0]["income"] = o["paid_amount"]
+    t["alipay_flows"] = t["alipay_flows"][:3]
+    t["alipay_flows"][0]["amount"] = o["paid_amount"]
+    note = "保证金退款-tx-T200P"+OID
+    for debit, line, value in zip(t["alipay_flows"][1:], t["order_details"], ("42.02", "21.01")):
+        line.update(amount=Decimal(value), line_status="signed")
+        debit.update(transaction_type="其它", related_order_no="T200P"+OID, platform_order_no=OID,
+                     remark=note, amount=-Decimal(value), balance=Decimal("100"))
+    t["after_sales"] = [dict(id=1, status="auto", alipay_flow_no="tx", platform_order_no=OID,
+                             reason=note, out_platform_total=Decimal("42.02"), direct_compensation=Decimal(0))]
+    return t
+
+
+def test_margin_split_legacy_and_shadow(db_session):
+    from app.models.marketing import AfterSales
+    from app.services.order_financials import report_terms
+    from app.services.unified_finance_source import build_snapshot, _jsonable
+    from app.services.unified_finance_engine import calculate
+    t = margin_split()
+    for table, model in (("orders", Order), ("order_details", OrderDetail), ("after_sales", AfterSales),
+                         ("alipay_flows", AlipayFlow), ("order_settlements", OrderSettlement)):
+        db_session.add_all([model(**x) for x in t[table]])
+    db_session.flush()
+    original = db_session.query(Order).one()
+    proof = report_refunds(db_session, today=TIME.date())
+    assert report_terms(original, proof, Decimal(7)) == (Decimal("63.03"), Decimal(7))
+    assert original.refund_amount == Decimal("42.02")
+    source = dict(tables=_jsonable(t), settings=[])
+    for stored in ("42.02", "63.03"):
+        source["tables"]["orders"][0]["refund_amount"] = stored
+        snap = build_snapshot(source=source, as_of=DAY)
+        assert sum(r["amount_cents"] for r in snap["normalized"]["refunds"]) == 6303
+        data = calculate(snap)["datasets"]
+        assert data["orders"][0]["revenue_cents"] == 0
+        assert any(r["category"] == "wood" and r["cost_cents"] > 0 for r in data["components"])
+        debits = [r for r in data["cash_treatment"] if r["id"] in ("alipay:2", "alipay:3")]
+        assert len(debits) == 2 and sum(r["settled_cents"] for r in debits) == 6303
+        assert not any(r["excess_cents"] or r["pending_cents"] for r in debits)
+    source["tables"]["orders"][0]["refund_amount"] = "42.02"
+    source["settings"] = [dict(key="fin_margin_refund_reclassify_on", value_plain="0")]
+    assert sum(r["amount_cents"] for r in build_snapshot(source=source, as_of=DAY)["normalized"]["refunds"]) == 4202
+
+
+@pytest.mark.parametrize("case", ["duplicate", "mixed", "other", "after", "mirror", "cash", "child", "date",
+                                 "future", "statement", "no_shipping", "same_time", "partial", "paired"])
+def test_split_margin_uncertain_stays_open(case):
+    from app.services.unified_finance_settlement_evidence import split_margin_proof
+    t = margin_split()
+    o, flows = t["orders"][0], t["alipay_flows"]
+    day = DAY
+    if case == "duplicate": flows.append(deepcopy(flows[-1]))
+    if case == "mixed": flows[-1]["transaction_no"] = "unknown"
+    if case == "other": flows.append(dict(flows[-1], id=11, transaction_type="交易退款"))
+    if case == "after": t["after_sales"][0]["direct_compensation"] = Decimal(1)
+    if case == "mirror": t["after_sales"] = []
+    if case == "cash": flows[0]["amount"] = Decimal(64)
+    if case == "child": t["order_details"][0]["amount"] = Decimal(42)
+    if case == "date": o["refund_date"] = "2026-12-04"
+    if case == "future": day = "2026-12-04"
+    if case == "statement": t["order_settlements"].append(dict(t["order_settlements"][0]))
+    if case == "no_shipping": o["ship_date"] = None
+    if case == "same_time": flows[-1]["transaction_time"] = flows[1]["transaction_time"]
+    if case == "partial": o["refund_amount"] = Decimal(3)
+    if case == "paired": t["after_sales_payment_links"] = [{"alipay_flow_id": 3}]
+    assert split_margin_proof(t, o, flows[1:], day) is None
+
+
 @pytest.mark.parametrize("case", ["balance", "stamp", "child", "parent", "paid", "earlier", "after",
                                   "missing", "partial", "duplicate", "other", "manual", "mirror"])
 def test_fail_closed(case):
