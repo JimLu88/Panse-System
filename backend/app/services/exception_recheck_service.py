@@ -566,12 +566,11 @@ def _check_factory_bill_on_dead_order(db: Session, exc: DataException) -> Option
         .where(FactoryReconItem.order_no == ono)).scalar() or 0
     if Decimal(str(bill)) <= 0:
         return None   # 账单已改挂走 → 销账
-    paid = Decimal(str(o.paid_amount or 0))
-    refund = Decimal(str(o.refund_amount or 0))
-    dead = (o.status or "") == "cancelled" or (paid > 0 and refund >= paid * Decimal("0.99"))
-    if not dead:
-        return None   # 该单已不再是死单 → 销账
-    return f"工厂账单 ¥{bill} 仍挂在已取消/退款单 {ono} 上, 请「重新匹配」到该客户的有效订单"
+    from app.services.data_quality_service import _factory_bill_review_reason
+    reason = _factory_bill_review_reason(db, o, Decimal(str(bill)))
+    if not reason:
+        return None
+    return f"订单 {ono} {reason}，请核工厂账单 ¥{bill} 对应实物去向及已计成本"
 
 
 def _check_packing_total_mismatch(db: Session, exc: DataException) -> Optional[str]:

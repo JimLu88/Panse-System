@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2026-12-31T17:01:27.705990+00:00",
+  "reviewed_at": "2026-12-31T17:30:58.745018+00:00",
   "sources": {
     "backend/app/api/admin.py": "40d3018ce3c274ba1fa2c7da661346d703778f16f93a1c7a7f3df13319d7b576",
     "backend/app/api/campaigns.py": "3c5500e5815ccb56ad2bcb99cacc99df800b8e7942cc02103b68c73c4fd7633c",
@@ -118,10 +118,10 @@
     "backend/app/services/customer_refund_remark.py": "6b997d88aca48fa4035f3ffd98bda38c796f2d9f44849cd3c40a51f97cefb624",
     "backend/app/services/dashboard_monthly_service.py": "18377f29168a162af70d8acf220d131d0686983f9b003b4b952b4700bfd985af",
     "backend/app/services/data_freshness_service.py": "7f38960e99b98a38f4897ebd59c81cff9cd231a7fe20006f50d13292b5374ac4",
-    "backend/app/services/data_quality_service.py": "b2ff8ccb34bd37292f6e58b48c36a3d961ff9c9f166acdccf678b40f84be5b65",
+    "backend/app/services/data_quality_service.py": "0b2c5dcf6318ab5576d6f7ea54b1eed0b9744b83ef8d1ae3f97e70e2ae74451e",
     "backend/app/services/dated_coupon_cost.py": "d41d06697b03ad66fbb37a2e322722e61ec5c2d7c61bd934722d0eed1e585aeb",
     "backend/app/services/excel_importer.py": "4e81e90a782646072eecac10c6d0b93f8331ee2c6eab583b3e77d05cfb35388e",
-    "backend/app/services/exception_recheck_service.py": "e18dd61402a4f532b35aa6b91399dc9b5313c2a26ae3753dcd773db985adaaab",
+    "backend/app/services/exception_recheck_service.py": "7e0d9dc6fc2870c1ae05eedb07e0545e4051c3e6f77cd4aa017890be738c684d",
     "backend/app/services/expense_flow_match_service.py": "e1c825e278d33a3f2e3e709f066e8f336bad11492da77d61e030a5ec38cb2a6d",
     "backend/app/services/factory_bill_import_service.py": "984a5e1f8c36c0eddd2b020cecfc7b4147b223d850ebd7755dc8dabae93dbd0e",
     "backend/app/services/factory_dispatch_feishu_service.py": "4eb26d8be9dffcc6f02b86018c248bb2545221560977d00e6f9c61dedd7838fc",

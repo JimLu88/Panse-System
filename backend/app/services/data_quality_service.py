@@ -1272,11 +1272,28 @@ def scan_product_missing_taobao_ids(db: Session) -> int:
     return count
 
 
+def _factory_bill_review_reason(db, o, bill):
+    """复用月报纳入条件及实列木作。退回验收和库存处置仍由原单单独核对。"""
+    if bill <= 0:
+        return None
+    if o.status == "cancelled":
+        return "已取消"
+    paid = Decimal(str(o.paid_amount or 0))
+    refund = Decimal(str(o.refund_amount or 0))
+    if paid <= 0 or refund < paid * Decimal("0.99"):
+        return None
+    from app.services import sales_analytics, order_financials
+    if (refund == paid and o.order_date and o.is_refill is False
+            and o.actual_cost == bill and sales_analytics.is_settled_sale(o)):
+        detail = order_financials.physical_cost_breakdown(o, db)
+        if (detail.get("factory_wood") == bill and detail.get("final", 0) >= bill
+                and order_financials.factory_cost_view(o, db)["wood"] == bill):
+            return None
+    return "全额退款" if refund >= paid else "接近全额退款"
+
+
 def scan_factory_bill_on_dead_order(db: Session) -> int:
-    """工厂账单挂在「已取消/全额退款」的订单上 → 异常: 工厂已下单、成本真实发生, 但该销售单作废/退款
-    已被成交口径排除出财务, 成本会"悄悄丢失"或需重新归属到客户的重下单(像那次的床¥3400)。供人工改归属。
-    口径: factory_recon_items.order_no 对应 Order 是 cancelled, 或全额退款(refund≥实付×0.99 且实付>0)。"""
-    from decimal import Decimal
+    """保留未核工厂账。已明确保留且报表木作与原账一致时不重复催改挂。"""
     from sqlalchemy import text
     bills = dict(db.execute(text(
         "SELECT order_no, COALESCE(SUM(settle_price),0) FROM factory_recon_items "
@@ -1286,22 +1303,14 @@ def scan_factory_bill_on_dead_order(db: Session) -> int:
     count = 0
     for o in db.query(Order).filter(Order.order_no.in_(list(bills.keys()))).all():
         bill = Decimal(str(bills.get(o.order_no) or 0))
-        if bill <= 0:
+        reason = _factory_bill_review_reason(db, o, bill)
+        if not reason:
             continue
-        paid = Decimal(str(o.paid_amount or 0))
-        refund = Decimal(str(o.refund_amount or 0))
-        is_cancelled = (o.status or "") == "cancelled"
-        is_full_refund = paid > 0 and refund >= paid * Decimal("0.99")
-        if not (is_cancelled or is_full_refund):
-            continue
-        reason = "已取消" if is_cancelled else "全额退款"
         _record(
             db, source_table="orders", source_pk=o.id,
             exception_type="factory_bill_on_dead_order", severity="warning",
-            description=(f"工厂账单 ¥{bill} 挂在「{reason}」的订单 {o.order_no} 上 —— 工厂已下单、成本真实发生, "
-                        f"但该销售单作废/退款已被排除出财务, 成本会丢失或需重新归属到客户的重下单。"),
-            suggestion_action=("核实工厂这单货是否给了客户的重下单: 是 → 把工厂账单 order_no 改到重下单"
-                               "(或在重下单填 actual_cost); 否(工厂未真做/已退) → 可忽略。"),
+            description=f"订单 {o.order_no} {reason}，工厂账单 ¥{bill}，需核实货品去向和成本归属。",
+            suggestion_action="核对退回入库、原单保留成本或重拍凭证。已入账的成本勿重复扣除。",
             context={"order_no": o.order_no, "factory_bill": str(bill), "status": o.status},
         )
         count += 1
