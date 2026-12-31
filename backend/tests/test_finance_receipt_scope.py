@@ -1,10 +1,11 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from app.models.finance import AlipayFlow
 from app.models.order import Order
+from app.services import reconciliation_service as recon
 from app.services import alipay_amount_match_service as amounts
 from app.services import alipay_backfill_service as reverse
 
@@ -119,3 +120,42 @@ def test_other_entry_requires_explicit_sale(db_session, description, positive):
     db.add(OrderSettlement(order_no=o.order_no, pay_no="X", entry_type="其它", description=description, income=88))
     db.flush()
     assert (o.order_no in amounts.covered_orders(db)) is positive
+
+
+
+@pytest.mark.parametrize("scenario", ["early", "reference", "split", "merge", "remark", "released", "settled"])
+def test_no_backdated_or_already_covered_receipt(db_session, scenario):
+    db = db_session
+    o = setup_order(db)
+    o.order_date = date(2026, 6, 2)
+    early = scenario in ("early", "reference", "split", "merge")
+    if scenario == "merge":
+        other = setup_order(db, "9876543210123456789")
+        other.paid_amount = Decimal("12")
+    if scenario == "split":
+        setup_flow(db, 40, txn="B", day=2)
+    if scenario == "settled":
+        from app.models.settlement import OrderSettlement
+        db.add(OrderSettlement(order_no=o.order_no, pay_no="W", entry_type="交易收款", income=88))
+    if scenario == "released":
+        o.shop_received_amount = Decimal("88")
+    f = setup_flow(db, {"split": 48, "merge": 100}.get(scenario, 88),
+                   day=1 if early else 2, memo="订单 9876543210123456789" if scenario == "remark" else None,
+                   related_order_no=o.order_no if scenario == "reference" else None)
+    assert amounts.analyze(db).matched == amounts.match(db).linked_flow_no == 0
+    assert reverse.backfill(db).filled_flow_no == 0
+    assert not o.alipay_flow_no and f.reconciliation_status != "matched"
+
+
+@pytest.mark.parametrize("age,confirmed,expected_wait", [(90, 0, True), (90, 2, True), (90, 3, False),
+                                                        (9, 4, False), (9, None, True), (90, None, False)])
+def test_monthly_reconciliation_follows_customer_confirmation(db_session, age, confirmed, expected_wait):
+    o = setup_order(db_session)
+    o.order_date = date.today() - timedelta(days=age)
+    o.customer_confirmed_date = None if confirmed is None else date.today() - timedelta(days=confirmed)
+    db_session.flush()
+    result = recon.run_revenue_alipay(db_session, record_exceptions=False)
+    keys = {row.key: row.expected for row in result.diffs}
+    month = o.order_date.strftime("%Y-%m") + " 兜底"
+    assert keys.get("结算窗口内待放款") == (88 if expected_wait else None)
+    assert keys.get(month) == (None if expected_wait else 88)

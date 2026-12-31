@@ -95,18 +95,25 @@ def covered_orders(db: Session, key=None):
     return result
 
 
+def _in_payment_window(order, flow, days_window):
+    day = _flow_date(flow)
+    return bool(day and order.order_date and 0 <= (day - order.order_date).days <= days_window)
+
+
 def _amount_only(flow: AlipayFlow) -> bool:
     # Explicit trade identities belong to the order-reference path. A price
     # coincidence must not override another order, even when the date matches.
     return (is_receipt_candidate(flow) and not flow.platform_order_no
-            and not re.search(r"\d{12,}", re.sub(r"\s+", "", flow.related_order_no or "")))
+            and not re.search(r"\d{12,}", re.sub(r"\s+", "", flow.related_order_no or ""))
+            and not re.search(r"\d{12,}", re.sub(r"\s+", "", flow.remark or "")))
 
 
 def _load_candidates(db: Session, *, include_deprecated: bool):
     """未匹配订单 (有金额、无流水号、未取消) + 未匹配收入流水 (amount>0、未对账)。"""
+    covered = covered_orders(db)
     orders = [
         o for o in db.execute(select(Order)).scalars().all()
-        if o.alipay_flow_no is None
+        if o.alipay_flow_no is None and o.order_no not in covered
         and o.paid_amount is not None and o.paid_amount > 0
         and o.status not in ("cancelled", "closed", "pending_payment")
     ]
@@ -145,8 +152,7 @@ def _compute(db: Session, *, days_window: int, amount_tol: Decimal,
         fs = flow_by_amt.get(amt)
         if len(os) == 1 and fs and len(fs) == 1:
             o, f = os[0], fs[0]
-            if (not o.order_date or not _flow_date(f)
-                    or abs((_flow_date(f) - o.order_date).days) > days_window):
+            if not _in_payment_window(o, f, days_window):
                 continue
             matches.append(AmountMatch(o.order_no, [f.transaction_no], "amount_unique", amt))
             used_order.add(o.order_no); used_flow.add(id(f))
@@ -161,13 +167,13 @@ def _compute(db: Session, *, days_window: int, amount_tol: Decimal,
             if id(f) not in used_flow
             and abs(q(f.amount) - q(o.paid_amount)) <= amount_tol
             and _flow_date(f) is not None
-            and abs((_flow_date(f) - o.order_date).days) <= days_window
+            and _in_payment_window(o, f, days_window)
         ]
         if len(cands) == 1:
             f = cands[0]
             if any(other.order_no != o.order_no and other.order_date
                    and abs(q(other.paid_amount) - q(f.amount)) <= amount_tol
-                   and abs((_flow_date(f) - other.order_date).days) <= days_window
+                   and _in_payment_window(other, f, days_window)
                    for other in orders):
                 continue
             matches.append(AmountMatch(o.order_no, [f.transaction_no], "amount_date", q(o.paid_amount)))
@@ -180,7 +186,7 @@ def _compute(db: Session, *, days_window: int, amount_tol: Decimal,
         if o.order_no in used_order or o.order_date is None:
             continue
         near = [f for f in rem_flows if id(f) not in used_flow and _flow_date(f) is not None
-                and abs((_flow_date(f) - o.order_date).days) <= days_window]
+                and _in_payment_window(o, f, days_window)]
         combos = [(a, b) for a, b in itertools.combinations(near, 2)
                   if abs(q(a.amount) + q(b.amount) - q(o.paid_amount)) <= amount_tol]
         if len(combos) == 1:
@@ -195,7 +201,7 @@ def _compute(db: Session, *, days_window: int, amount_tol: Decimal,
         if id(f) in used_flow or _flow_date(f) is None:
             continue
         near = [o for o in rem_orders if o.order_no not in used_order
-                and abs((_flow_date(f) - o.order_date).days) <= days_window]
+                and _in_payment_window(o, f, days_window)]
         combos = [(a, b) for a, b in itertools.combinations(near, 2)
                   if abs(q(a.paid_amount) + q(b.paid_amount) - q(f.amount)) <= amount_tol]
         if len(combos) == 1:
@@ -239,7 +245,7 @@ def match(db: Session, *, days_window: int = 3, amount_tol: Decimal = _CENT,
             .execution_options(populate_existing=True)).all()
         if (Counter(f.transaction_no for f in selected) != Counter(m.flow_nos)
                 or not all(_amount_only(f) and _flow_date(f)
-                           and abs((_flow_date(f) - o.order_date).days) <= days_window
+                           and _in_payment_window(o, f, days_window)
                            and (f.reconciliation_status != "matched" or
                                 (m.rule == "merge_flows_to_order" and f.transaction_no in attached))
                            for f in selected)):

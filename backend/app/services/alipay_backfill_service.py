@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Optional
 
 from sqlalchemy import select
@@ -63,6 +64,8 @@ class _OrderIndex:
     exact: set[str] = field(default_factory=set)              # 全部订单号
     by_tail: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))  # 尾12位 -> [order_no]
 
+    dates: dict[str, date] = field(default_factory=dict)
+
     def add(self, order_no: str) -> None:
         self.exact.add(order_no)
         if len(order_no) >= _TAIL:
@@ -71,13 +74,15 @@ class _OrderIndex:
 
 def _build_order_index(db: Session) -> _OrderIndex:
     idx = _OrderIndex()
-    for (ono,) in db.execute(
-        select(Order.order_no).where(Order.order_no.isnot(None),
+    for ono, ordered_on in db.execute(
+        select(Order.order_no, Order.order_date).where(Order.order_no.isnot(None),
             Order.status.notin_(("cancelled", "closed", "pending_payment")))
     ).all():
         s = str(ono).strip()
         if s:
             idx.add(s)
+            if ordered_on:
+                idx.dates[s] = ordered_on
     return idx
 
 
@@ -189,7 +194,9 @@ def _scan(db: Session, *, account: Optional[str] = None) -> tuple[dict[str, tupl
             unmatched += 1
             continue
         ident = receipt_identity(f.platform_order_no, f.related_order_no)
+        ordered_on = idx.dates.get(hit.order_no)
         if (hit.rule == "tail_index" or ident is None
+                or (ordered_on and f.transaction_time and f.transaction_time.date() < ordered_on)
                 or (ident and (f.platform_order_no or re.match(r"^(T200P|[0-9]{12,})", str(f.related_order_no or "").strip()))
                     and ident != hit.order_no)
                 or owners[f.transaction_no] - {hit.order_no}):

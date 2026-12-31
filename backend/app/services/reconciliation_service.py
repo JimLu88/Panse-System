@@ -1460,6 +1460,9 @@ def run_revenue_alipay(
     refunds = report_refunds(db)
     after = extra_aftersales_by_order(db) if refunds else {}
     zero = Decimal("0")
+    from app.services.data_quality_service import _payment_check_due
+    today = date.today()
+    awaiting_release = {}
     order_paid, order_month, order_date_by_key, order_status_by_key = {}, {}, {}, {}
     gross, returned = defaultdict(Decimal), defaultdict(Decimal)
     unresolved = set()
@@ -1468,6 +1471,7 @@ def run_revenue_alipay(
     for o in db.execute(select(
         Order.order_no, Order.order_date, Order.paid_amount, Order.buyer_payable_amount,
         Order.refund_amount, Order.buyer_freight, Order.status, Order.is_refill,
+        Order.customer_confirmed_date, Order.platform,
     ).where(Order.status.notin_(["cancelled", "pending_payment"]), Order.order_date.isnot(None))):
         k = _okey(o.order_no)
         if not k:
@@ -1487,6 +1491,8 @@ def run_revenue_alipay(
         order_month[k] = _month_key(d)
         order_date_by_key[k] = d
         order_status_by_key[k] = o.status
+        if o.platform == "淘宝" and o.customer_confirmed_date:
+            awaiting_release[k] = not _payment_check_due(o, today=today)
 
     af_stmt = select(
         AlipayFlow.transaction_time, AlipayFlow.amount, AlipayFlow.related_order_no,
@@ -1715,15 +1721,15 @@ def run_revenue_alipay(
     matched_ok = 0
     unmatched_paid_by_month: dict[str, Decimal] = {}   # 没配到任何流水的订单 → 月兜底
     settling_recent = Decimal("0")                     # 下单<45天、担保放款未到 → 不计兜底(避免假正差)
-    settling_cutoff = date.today() - timedelta(days=_SETTLEMENT_WINDOW_DAYS)
+    settling_cutoff = today - timedelta(days=_SETTLEMENT_WINDOW_DAYS)
     for k, paid in order_paid.items():
         got = flow_income.get(k)
         if got is None:
             if paid > 0:
                 _od = order_date_by_key.get(k)
-                if (_od is not None and _od >= settling_cutoff) or order_status_by_key.get(k) in ("paid", "shipped"):
-                    # 担保未放款不算"未配到流水"(否则当月永远假报):
-                    #   ① 下单<45天 结算窗口内; ② 未签收(paid/shipped) — 淘宝确认收货才放款, 家具交付周期长常>45天。
+                # 有买家确收时间时与逐单缺款检查共用宽限期。缺确收时间才沿用下单窗口。
+                recent = awaiting_release.get(k, _od is not None and _od >= settling_cutoff)
+                if recent or order_status_by_key.get(k) in ("paid", "shipped"):
                     settling_recent += paid
                     continue
                 mk = order_month.get(k, "(无日期)")
@@ -1784,7 +1790,7 @@ def run_revenue_alipay(
     if settling_recent > 0:
         diffs.append(ReconciliationDiff(
             key="结算窗口内待放款", expected=settling_recent, actual=None, diff=None, severity="ok",
-            message=f"下单<{_SETTLEMENT_WINDOW_DAYS}天、担保交易放款未到的订单实付 ¥{settling_recent} "
+            message=f"尚未签收或仍在结算等待期内的订单实付 ¥{settling_recent} "
                     f"已排除出月度兜底(回款到账后自然配上, 非异常)。",
         ))
     # 月度兜底: 两侧各自配不上的部分按月对照 (到账跨月/未导流水/未导订单)
