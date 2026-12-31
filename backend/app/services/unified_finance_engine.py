@@ -267,6 +267,8 @@ class _Calculation:
                            "ROUNDDOWN(estimate_total_cents/estimate_quantity,0)*quantity+MAX(0,MIN(start+quantity,MOD(estimate_total_cents,estimate_quantity))-MIN(start,MOD(estimate_total_cents,estimate_quantity)))"),
                        "actual_formula": "SUM(actual_amounts_cents)",
                        "cost_formula": "IF(final,actual_cents,MAX(estimate_cents,actual_cents))"}
+                if source_basis.get("fee_operands"):
+                    row["fee_operands"] = copy.deepcopy(source_basis["fee_operands"])
                 if source_basis.get("card_refund"):
                     row["card_refund"] = copy.deepcopy(source_basis["card_refund"])
                 if source_basis.get("review"):
@@ -999,7 +1001,8 @@ class _Calculation:
                     "订单代垫" if active else "结算待核", debit_cents=line["debit"], credit_cents=line["credit"],
                     coupon_clearing_cents=line["debit"]-line["credit"] if active else 0,
                     merchant_cents=line["debit"]-line["credit"] if merchant else 0,
-                    platform_credit_cents=0))
+                    platform_credit_cents=0, **({"history":line["history"],
+                        "business_date":line["history"]["payment_day"]} if line.get("history") else {})))
         datasets["coupon_clearing"] = clearing
         if "price_formula_rows" in self.normalized:
             datasets["price_calculations"] = copy.deepcopy(self.normalized["price_formula_rows"])

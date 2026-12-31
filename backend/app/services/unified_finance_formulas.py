@@ -347,6 +347,19 @@ class FormulaCalculation:
                 row.update({'原预估分':review.get('original_estimate_cents') or 0,
                             '保守分':review.get('original_conservative_cents') or 0})
             spans.append(row)
+            if item.get("fee_operands"):
+                lines = item["fee_operands"]
+                if (item["category"] != "platform" or item["actual_ids"] != ["settlement-fee:"+item["order_id"]]
+                        or len({k for k,v in lines}) != len(lines)
+                        or not all(k.startswith("order_settlements:") and type(v) is int for k,v in lines)
+                        or item["actual_amounts_cents"] != [sum(v for k,v in lines)]):
+                    raise ValueError("历史全资券费用分录不一致")
+                for key, signed in lines:
+                    a = self.base_row({**item, "id":"platform-line:"+key})
+                    a.update({"覆盖编号":self.batch+":"+item["id"], "实际分":signed,
+                              "内容/订单":"平台结算 "+key.split(":")[-1]})
+                    actuals.append(a)
+                continue
             credit = item.get('card_refund')
             if credit:
                 # Two statement operands. Feishu sums these signed lines by coverage.

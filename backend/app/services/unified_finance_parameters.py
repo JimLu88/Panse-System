@@ -140,6 +140,80 @@ def plan_store_scope(rows, spec):
     return dict(append=None, verified_spec={**spec, "shape": shape(rows)})
 
 
+def plan_coupon_history(rows, spec, proof):
+    """Resume only the missing official windows. Verify Feishu results before activation."""
+    original = [row for row in rows if not row["规则"].startswith("历史全资券·")]
+    by_name = {row["规则"]: row for row in rows}
+    if (len(by_name) != len(rows) or not original or
+            spec.get("coupon_history", proof) != proof or
+            shape(rows if "coupon_history" in spec else original) != spec["shape"]):
+        raise ValueError("原参数表或凭证范围改变，停止升级")
+    live = {k: check(r) for k, r in by_name.items()}
+    primary = dict(start_date=date.fromisoformat(str(live[WINDOW[0]])).isoformat(),
+                   end_date=date.fromisoformat(str(live[WINDOW[1]])).isoformat(),
+                   estimate_rate=str(Decimal(live[WINDOW[2]]).scaleb(-6)))
+    expected = {}
+    for index, pair in enumerate(proof["scope"]["verified_intervals"], 1):
+        for suffix, day in zip(("起始日", "截止日"), pair, strict=True):
+            name = f"历史全资券·{index:02}{suffix}"
+            setting = date.fromisoformat(day).strftime("%Y%m%d")
+            expected[name] = {"规则": name, "设置": setting, "类型": DAY,
+                              "处理说明": "含当天，按淘宝付款日匹配已核实的券费及退回，不套用临时预估率"}
+    missing = []
+    for name, expected_row in expected.items():
+        if name not in by_name:
+            missing.append(expected_row)
+            by_name[name] = {**expected_row, RESULT: int(expected_row["设置"])}
+        elif any(by_name[name].get(k) != v for k, v in expected_row.items()):
+            raise ValueError("历史全资券日期或说明被修改")
+    candidate = {**spec, "shape": shape(rows), "coupon_history": proof}
+    coupon_history(by_name, candidate, primary)
+    return dict(append=missing, verified_spec=None if missing else candidate)
+
+
+def coupon_history(by_name, spec, primary):
+    """Only an authenticated master plus the matching official statement set can opt in."""
+    proof = spec.get("coupon_history")
+    names = {k for k in by_name if k.startswith("历史全资券·")}
+    if proof is None and not names:
+        return {}
+    if not isinstance(proof, dict) or not names:
+        raise ValueError("缺历史全资券参数或付款名录")
+    scope = proof["scope"]
+    if (cost.digest(scope) != proof["digest"] or not scope.get("documents") or not scope.get("orders")
+            or not scope.get("verified_intervals") or len(set(scope["documents"])) != len(scope["documents"])):
+        raise ValueError("历史券费原件清单有变")
+    if not all(re.fullmatch("[0-9a-f]{64}", x) for x in [*scope["documents"], scope["fee_screen_sha256"]]):
+        raise ValueError("缺少官方扣费依据")
+    from app.services.dated_coupon_cost import validate_windows
+    windows = []
+    for i in range(1, len(names)//2 + 1):
+        prefix = f"历史全资券·{i:02}"
+        pair = [prefix + tail for tail in ("起始日", "截止日")]
+        if not set(pair) <= names:
+            raise ValueError("历史全资券参数缺行")
+        windows.append([date.fromisoformat(str(check(by_name[k]))).isoformat() for k in pair])
+    if len(names) != 2 * len(windows) or windows != scope["verified_intervals"]:
+        raise ValueError("历史全资券区间与店铺凭证不符")
+    validate_windows([dict(primary, mode="full")] + [
+        dict(start_date=a, end_date=b, mode="full", estimate_rate="0") for a,b in windows])
+    history = {}
+    used = set()
+    for oid, fact in scope["orders"].items():
+        paid = date.fromisoformat(fact["payment_day"]).isoformat()
+        matching = [(a,b) for a,b in windows if a <= paid <= b]
+        if len(matching) != 1 or not fact["lines"] or not oid:
+            raise ValueError("付款日或扣费清单不符合全资期")
+        for key, day, debit, credit in fact["lines"]:
+            if (key in used or not re.fullmatch(r"order_settlements:[1-9][0-9]*", key) or
+                    not all(type(n) is int and n >= 0 for n in (debit, credit)) or
+                    (debit > 0) == (credit > 0) or date.fromisoformat(day).isoformat() < paid):
+                raise ValueError("消费券凭证重复、早于付款或金额无效")
+            used.add(key)
+        history[oid] = dict(fact, start=matching[0][0], end=matching[0][1])
+    return {"coupon_history":history, "coupon_history_digest":proof["digest"]}
+
+
 def parse(rows, items, spec):
     by_name = {r["规则"]: r for r in rows}
     if len(by_name) != len(rows) or shape(rows) != spec["shape"]:
@@ -195,9 +269,13 @@ def parse(rows, items, spec):
     if len(folded) != len(set(folded)):
         raise ValueError("不同科目出现相同关键词")
     scope = {"external_store_names": words[OTHER_STORE]} if OTHER_STORE in words else {}
+    scope.update(coupon_history(by_name, spec, window))
+    version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
+    if "coupon_history_digest" in scope:
+        version_rows.append(("coupon_history_digest", scope["coupon_history_digest"], 1))
     result[KEY] = cost.encode(dict(**scope, **({"bill_rules":bill} if bill else {}), aliases=aliases, guards={k: words[k] for k in GROUPS},
         window=window, rent=live["房租年额（元）"], rent_start=day("房租生效日"),
-        source=spec["source"], url=spec["url"], version=cost.digest(sorted((k,r["设置"],live[k]) for k,r in by_name.items()))))
+        source=spec["source"], url=spec["url"], version=cost.digest(version_rows)))
     return result
 
 
@@ -281,6 +359,9 @@ def readback_amounts(observed, result, prefix):
                     "platform_credit_cents":got["未归单返款分"]}
             if any(type(v) is not int or item.get(k)!=v for k,v in data.items()):
                 raise ValueError("消费券清算与独立复核不符")
+            if item.get("history") and (type(got.get("历史全资核对分")) is not int
+                    or got["历史全资核对分"] != data["merchant_cents"]):
+                raise ValueError("历史全资券核对不符")
             coupons[item["id"]]=data
         if len(values)!=len(coupons) or len(coupons)!=len(datasets["coupon_clearing"]):
             raise ValueError("消费券记录重复或缺少")

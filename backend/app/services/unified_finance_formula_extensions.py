@@ -42,7 +42,8 @@ INPUT_FIELDS = {
     "calculation_16": SPECIAL["calculation_16"],
     "calculation_17": SPECIAL["calculation_17"],
     "calculation_15": [field(n,2) for n in ("起月","止月",*KNOWN_FLAGS["calculation_15"].values())],
-    "calculation_14": [field("入账日"),field("业务日"),field("扣款分",2),field("返还分",2)],
+    "calculation_14": [field("入账日"),field("业务日"),field("扣款分",2),field("返还分",2),
+                       field("原件付款日",2),field("全资起始日",2),field("全资截止日",2)],
     "foundation_14": [field("预算编号"), field("事件类型"), field("事件金额分", 2)],
     "foundation_21": [field(name, 2) for name in ("净到账分", "实扣费用分", "到账已核", "扣费已核")],
     "calculation_01": [field("预算编号"), field("预算预留", 2), field("产品公式编号"), field("使用产品公式", 2)],
@@ -132,6 +133,9 @@ def install_extensions(calc):
         calc.formula(key,name,f'IF({flag}=1,{calc.ref(key,name+"分")}/100,"待核金额")')
     key = "calculation_14"
     r = lambda n: calc.ref(key,n)
+    calc.formula(key, "历史全资核对分",
+                 f'IF(AND({r("原件付款日")}>0,{r("原件付款日")}>={r("全资起始日")},'
+                 f'{r("原件付款日")}<={r("全资截止日")}),{r("扣款分")}-{r("返还分")},0)')
     calc.formula(key,"待清算分",f'IF({r("分类")}="订单代垫",{r("扣款分")}-{r("返还分")},0)')
     calc.formula(key,"商家实扣分",f'IF({r("分类")}="商家实扣",{r("扣款分")}-{r("返还分")},0)')
     calc.formula(key,"未归单返款分",f'IF({r("分类")}="平台返款待归单",{r("返还分")},0)')
@@ -271,6 +275,8 @@ def build_extension_rows(calc, result, snapshot):
             row[flag] = int(all(type(m.get(MONTH[name])) is int for m in group))
         rows["calculation_15"].append(row)
     rows["calculation_14"] = [{**calc.base_row(item), "入账日":item.get("date") or "",
+        **{name:int(item.get("history",{}).get(k,"0").replace("-",""))
+           for name,k in [("原件付款日","payment_day"),("全资起始日","start"),("全资截止日","end")]},
         "业务日":item.get("business_date") or "", "扣款分":item["debit_cents"], "返还分":item["credit_cents"]}
         for item in result["datasets"].get("coupon_clearing",[])]
     rows.update(purchase_formulas.build_rows(calc, result))
@@ -351,6 +357,7 @@ def expected_extension_values(calc, result):
         expected["calculation_15"][f"{calc.batch}:{first}~{last}"] = values
     expected["calculation_14"] = {f"{calc.batch}:{item['id']}":{
         "待清算分":item["coupon_clearing_cents"],"商家实扣分":item["merchant_cents"],
+        "历史全资核对分":item["merchant_cents"] if item.get("history") else 0,
         "未归单返款分":item["platform_credit_cents"]} for item in result["datasets"].get("coupon_clearing",[])}
     for row in expected["calculation_14"].values():
         row.update({name:row[name+"分"] for name in ("待清算","商家实扣","未归单返款")})

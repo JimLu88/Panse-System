@@ -352,7 +352,7 @@ class _Normalizer:
             required = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS, *income_policy.KEYS}
             if any(self.settings.get(k) in (None, '') for k in required):
                 raise ValueError('参数总表不完整，禁止回退默认值')
-            self.n['master_controls'] = copy.deepcopy(self.master)
+            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k != 'coupon_history'}
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
@@ -2791,6 +2791,34 @@ class _Normalizer:
                 self.overlap_candidate(f'aftersales-remainder:{event_id}', event['date'][:7],
                     '售后', remainder, event['source_id'], event)
 
+    def apply_coupon_history(self, statements):
+        # History changes only proved actuals. Never extend a temporary reserve
+        # rate outside its own window or infer the pay day from order creation.
+        for oid, fact in (self.master or {}).get("coupon_history", {}).items():
+            order = self.active_orders.get(oid)
+            rows = statements.get(oid, [])
+            coupons = [r for r in rows if r.get("coupon")]
+            observed = sorted([r["source_id"], iso_day(r["settle_time"]), r["expense"], r["income"]]
+                              for r in coupons)
+            component = self.components_by_id.get(f"order:{oid}:platform")
+            if (not order or order.get("platform") not in ("淘宝", "天猫", "taobao", "tmall")
+                    or not component or self.coupon_window(order)
+                    or any(a["amount_cents"] != 0 for a in component["actuals"])
+                    or any(r["income"] is None or r["expense"] is None for r in rows)
+                    or any(r["expense"] and not (r["coupon"] or r["is_fee"] or r["is_refund"]) for r in rows)
+                    or any(r["source"] not in ("alipay", "agent", "wechat") for r in rows)
+                    or not coupons or observed != sorted(fact["lines"])
+                    or len({r["source"] for r in rows}) != 1
+                    or not any(r["payment"] and not r["coupon"] for r in rows)
+                    or sum(r["expense"] - r["income"] for r in coupons) < 0):
+                self.gap("coupon_history_stale", "历史全资券与本次订单、付款或退款不一致，须重核原件",
+                         key=oid, month=fact["payment_day"][:7], blocking=True,
+                         action="核对付款日、全部结算明细和独立核定费用，保留原口径")
+                continue
+            for r in coupons:
+                r.update(is_fee=True, coupon_fee=True, is_coupon_advance=False,
+                         history={k:fact[k] for k in ("payment_day","start","end")})
+
     def normalize_receivables(self):
         statements = defaultdict(list)
         seen = set()
@@ -2825,6 +2853,7 @@ class _Normalizer:
                 "is_refund": "退款" in str(row.get("entry_type") or "") or "退款" in text,
                 "entry_type": row.get("entry_type"), "settle_time": str(row.get("settle_time")),
                 "pay_no": row.get("pay_no")})
+        self.apply_coupon_history(statements)
         from app.services.unified_finance_classification import receipt_allowed, receipt_identity
         raw_receipts = {}
         exact = defaultdict(list)
@@ -2946,6 +2975,13 @@ class _Normalizer:
                         component["actuals"] = [{"id": f"settlement-fee:{oid}", "start": 0, "quantity": 1,
                             "amount_cents": fee, "final": False, "evidence": {"source_ids": [r["source_id"] for r in fee_rows],
                                 "basis": "explicit_software_service_fee; activity_estimate_not_released"}}]
+                    if any(r.get("history") for r in fee_rows):
+                        if previous or len(component["actuals"]) != 1 or component["actuals"][0]["id"] != f"settlement-fee:{oid}":
+                            raise ValueError("历史全资券存在独立核定费用，禁止覆盖")
+                        component["actuals"][0]["evidence"]["basis"] = (
+                            "verified_full_coupon_and_statement_fees; activity_estimate_not_released")
+                        component["source_basis"]["fee_operands"] = [
+                            [r["source_id"], r["expense"] - r["income"]] for r in fee_rows]
                     allocations = [{"id": f"settled-fee:{oid}", "component_id": cid, "amount_cents": fee,
                                     "evidence": {"source_ids": [r["source_id"] for r in fee_rows]}}]
                 if unknown:
@@ -2984,7 +3020,8 @@ class _Normalizer:
             advances = [r for r in rows if r["is_coupon_advance"] and not r["is_fee"]]
             cleared = {}
             coupon_lines = [dict(source_id=r["source_id"], day=iso_day(r["settle_time"]),
-                                 debit=r["expense"], credit=r["income"], merchant=r["is_fee"])
+                                 debit=r["expense"], credit=r["income"], merchant=r["is_fee"],
+                                 **({"history": r["history"]} if r.get("history") else {}))
                             for r in rows if r.get("coupon") and r["expense"] is not None and r["income"] is not None]
             if coupon_lines:
                 cleared["coupon_lines"] = coupon_lines
