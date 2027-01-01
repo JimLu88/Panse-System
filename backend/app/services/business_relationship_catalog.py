@@ -296,7 +296,7 @@ EDGES = [
     edge('finance.installation_review','finance.actual','安装实际费兜底先核归属','原安装费用空且共享复核允许',
          '只补空，旧误绑不自动删除或重新分摊','services/order_fee_actual_service.py','def sync_fee_components'),
     edge('finance.installation_review','finance.unified_settlement_evidence','冻结账单重放相同匹配检查','统一源只读记录',
-         '待核不能证明实际费用覆盖；保留旧金额、现金及保守预估，异常单列','services/unified_finance_settlement_evidence.py','def installation_match_reviews'),
+         '待核保留原金额和预估。服务挂补差单时，仅双向归属备注、同笔工厂结算及原件均吻合才核销主单预留，保留原绑定','services/unified_finance_settlement_evidence.py','def installation_match_reviews'),
     edge('product.sku','product.taobao_links','按精确编码读取当前淘宝映射','产品精选/全列/SKU展开','不拼接不同款式ID，不用历史备用SKU；缺失与冲突可见','services/product_taobao_links.py','def build_link_maps'),
     edge('finance.agg_settlement','finance.unified_source','核对多子单退款与聚合售后','同单唯一打款，原扣款、退款与子单分别核对',
          '子单全退保留发货成本；聚合原件部分退款仅补缺，含邮费已退款净收不二扣','services/unified_finance_settlement_evidence.py','def aggregate_partial_refunds'),

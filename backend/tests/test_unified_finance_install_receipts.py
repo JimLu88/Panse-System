@@ -142,3 +142,102 @@ def test_install_never_infers_discount_or_claims_unclear_receipt(key,value):
     snap = build_snapshot(source=raw, cash_direction_evidence=ev)
     assert not snap['normalized']['allocations']
     assert any(g['code'] == 'expense_allocation_required' for g in snap['normalized']['gaps'])
+
+
+@pytest.mark.parametrize("conflict", [
+    None, "unrelated", "same_amount", "cancel", "refund", "wrong_parent", "different_product",
+    "factory_source", "factory_amount", "two_items", "two_services", "two_payments",
+    "extra_order", "different_settlement", "existing_payment", "after_sales", "before_shipping",
+    "no_discount_proof", "wrong_order_id", "unpaid", "wrong_merchant", "different_ship_day",
+])
+def test_installation_on_confirmed_topup_only_clears_original_reserved_main(conflict):
+    from copy import deepcopy
+    from tests.test_unified_finance_formula_extensions import calculation
+    raw, ev = discounted()
+    t = raw['tables']
+    base, child = "123456789012345678", "223456789012345678"
+    common = dict(ship_date="2026-06-26", product_name="实木茶几")
+    parent = order(**common, order_no=base, actual_install="76", install_fee="76", est_install="70",
+                   actual_cost="200", actual_logistics="90", actual_packing="40",
+                   remark=child+"补差价单费用归入：打包40、物流90、安装76元")
+    addon = order(**common, id=2, order_no=child, actual_install="0", install_fee="0",
+                  remark="用户确认补差价无独立成本，成本归主订单 "+base)
+    t['orders'] = [parent, addon]
+    a = dict(id=11, source_order_id=1, platform_order_no=base, factory_bill_amount="200",
+             settlement_payment_id=4, payment_status="paid", factory_cost_type="normal")
+    b = dict(a, id=12, source_order_id=2, platform_order_no=child, related_primary_order_no=base,
+             factory_cost_type="same_order_topup", factory_bill_amount="0")
+    t['factory_orders'] = [a, b]
+    rec = dict(id=9, order_no=base, extra_order_no1=child, qty=1, settle_price="200", source_file_hash="d"*64)
+    t['factory_recon_items'] = [rec]
+    cash, = t['alipay_flows']
+    cash["platform_order_no"] = base
+    bill, = t['wanshifu_orders']
+    bill.update(matched_order_no=child, created_time="2026-06-30")
+    proof, = ev['installation_receipts']
+    proof.update(order_no=base, service_order_no=child, service_order_id=2,
+                 factory_item_id=9, factory_sha256="d"*64)
+    if conflict == "unrelated":
+        parent['remark'] = ''
+    elif conflict == "same_amount":
+        addon['remark'] = ''
+    elif conflict == "cancel":
+        addon['status'] = 'cancelled'
+    elif conflict == "refund":
+        addon['refund_amount'] = '1'
+    elif conflict == "wrong_parent":
+        b['related_primary_order_no'] = 'other'
+    elif conflict == "different_product":
+        addon['product_name'] = '衣架'
+    elif conflict == "factory_source":
+        rec['source_file_hash'] = 'a'*64
+    elif conflict == "factory_amount":
+        rec['settle_price'] = '199'
+    elif conflict == "two_items":
+        t['factory_recon_items'].append(dict(rec, id=10))
+    elif conflict == "two_services":
+        t['wanshifu_orders'].append(dict(bill, id=4, matched_order_no=base, wsf_order_no="S4"))
+    elif conflict == "two_payments":
+        t['alipay_flows'].append(dict(cash, id=2, transaction_no="2"*28, platform_order_no=child))
+    elif conflict == "extra_order":
+        rec['extra_order_no2'] = "third"
+    elif conflict == "different_settlement":
+        b["settlement_payment_id"] = 3
+    elif conflict == "existing_payment":
+        t['supplier_bill_payments'] = [dict(id=5, flow_id=1, bill_id=9, amount='75.99')]
+    elif conflict == "after_sales":
+        t['after_sales'] = [dict(id=8, platform_order_no=child)]
+    elif conflict == "before_shipping":
+        bill['created_time'] = '2026-06-10'
+    elif conflict == "no_discount_proof":
+        del proof['service_original']
+    elif conflict == "wrong_order_id":
+        proof['service_order_id'] = 99
+    elif conflict == "unpaid":
+        b['payment_status'] = 'open'
+    elif conflict == "wrong_merchant":
+        proof['merchant_no'] = 'other'
+    elif conflict == "different_ship_day":
+        addon['ship_date'] = '2026-06-24'
+    ev['installation_digest'] = canonical_digest([proof])
+    original = deepcopy(raw)
+    previous = build_snapshot(source=raw)
+    current = build_snapshot(source=raw, cash_direction_evidence=ev)
+    old = calculate(previous)
+    result = calculate(current)
+    assert original == raw
+    assert old['datasets']['cash_events'] == result['datasets']['cash_events']
+    if conflict:
+        assert previous['normalized']['allocations'] == current['normalized']['allocations']
+        for key in ('cash_treatment', 'payments', 'components'):
+            assert old['datasets'][key] == result['datasets'][key]
+        return
+    install, = [r for r in result['datasets']['components'] if r['category'] == 'install']
+    assert install['order_id'] == base
+    assert install['month'] == '2026-06'
+    assert install['cost_cents'] == install['actual_cents'] == install['paid_cents'] == 7599
+    assert not result['datasets']['cash_treatment'][0]['needs_review']
+    lines = calculation().write_inputs(result, write=False)['foundation_13']['records']
+    operands = [r for r in lines if '万师傅第34行' in r.get('内容/订单','')]
+    assert sorted(r['实际分'] for r in operands) == [-1,7600]
+    assert len({r['覆盖编号'] for r in operands}) == 1

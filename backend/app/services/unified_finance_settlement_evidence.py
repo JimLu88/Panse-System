@@ -693,6 +693,69 @@ def _installation_original(packet, proof, bill, order):
     return gross, row
 
 
+def _transferred_installation(n, proof, parent, service_order, component, gross):
+    """Only recognize an existing, mutually documented cost. Never move the service order."""
+    child = proof['service_order_no']
+    oid = parent['order_no']
+    pair = {child, oid}
+    if (not all(re.fullmatch(r'[0-9]{12,30}', k) for k in pair) or len(pair) != 2
+            or service_order.get('id') != proof.get('service_order_id')
+            or any(o.get('qty') != 1 or o.get('status') != 'signed' or o.get('is_refill')
+                   or o.get('is_custom') or cents(o.get('refund_amount')) != 0
+                   or not iso_day(o.get('order_date')) or not iso_day(o.get('ship_date'))
+                   or not iso_day(o['order_date']) <= iso_day(o['ship_date']) <= n.as_of
+                   for o in (parent, service_order))
+            or parent['ship_date'] != service_order['ship_date']
+            or not parent.get('product_name') or parent['product_name'] != service_order.get('product_name')
+            or cents(service_order.get('actual_install')) != 0 or cents(service_order.get('install_fee')) != 0
+            or cents(parent.get('install_fee')) != gross or component.get('actuals')
+            or component.get('conservative_cents') != gross or n.install_review_by_order.get(oid)
+            or (child, 'install') in n.service_holds):
+        return None
+    # Explicit source and destination statements, not a customer/amount match.
+    if (not re.fullmatch(r'用户确认补差价无独立成本，成本归主订单\s*' + oid + r'(?:；平台扣点及税费不变)?',
+                         str(service_order.get('remark') or '').strip())
+            or not (note := re.fullmatch(child + r'补差价单费用归入：打包(\d+(?:\.\d{1,2})?)、物流(\d+(?:\.\d{1,2})?)、安装(\d+(?:\.\d{1,2})?)元',
+                                         str(parent.get('remark') or '').strip()))
+            or [cents(v) for v in note.groups()] != [cents(parent.get('actual_packing')),
+                                                     cents(parent.get('actual_logistics')), gross]):
+        return None
+    transfers = [r for r in n.n['manual_decisions'] if r.get('order_id') == child
+                 and r.get('decision') == 'confirmed_cost_on_primary_order']
+    tables = n.tables
+    if (len(transfers) != 1 or transfers[0].get('primary_order_id') != oid
+            or any(r.get('order_id') == child and r.get('category') == 'install' for r in n.n['components'])
+            or any(r.get('platform_order_no') in pair for r in tables.get('after_sales', []))
+            or any(r.get('order_id') in (parent['id'], service_order['id'])
+                   for r in tables.get('after_sales_payment_links', []))):
+        return None
+    records = [r for r in tables.get('factory_orders', [])
+               if r.get('platform_order_no') in pair or r.get('related_primary_order_no') in pair]
+    by_no = {r.get('platform_order_no'): r for r in records}
+    items = [r for r in tables.get('factory_recon_items', [])
+             if pair.intersection(r.get(k) for k in ('order_no', 'extra_order_no1', 'extra_order_no2'))]
+    if len(records) != 2 or by_no.keys() != pair or len(items) != 1:
+        return None
+    base, addon, item = by_no[oid], by_no[child], items[0]
+    if (any(r.get('voided_at') or r.get('payment_status') != 'paid' for r in records)
+            or base.get('factory_cost_type') != 'normal' or base.get('source_order_id') != parent['id']
+            or not base.get('settlement_payment_id') or base['settlement_payment_id'] != addon.get('settlement_payment_id')
+            or addon.get('source_order_id') != service_order['id'] or addon.get('factory_cost_type') != 'same_order_topup'
+            or addon.get('related_primary_order_no') != oid or cents(addon.get('factory_bill_amount')) != 0
+            or item.get('order_no') != oid or item.get('extra_order_no1') != child or item.get('extra_order_no2')
+            or item.get('qty') != 1 or item.get('id') != proof.get('factory_item_id')
+            or not re.fullmatch('[0-9a-f]{64}', str(item.get('source_file_hash') or ''))
+            or item['source_file_hash'] != proof.get('factory_sha256')
+            or (cents(item.get('settle_price')) or 0) <= 0
+            or cents(item['settle_price']) != cents(base.get('factory_bill_amount'))
+            or cents(item['settle_price']) != cents(parent.get('actual_cost'))):
+        return None
+    return {'id': component['id'] + ':actual', 'start': 0, 'quantity': 1, 'final': True,
+            'amount_cents': gross, 'evidence': {'source': 'matched_original_service_bills',
+            'source_ids': [f"wanshifu_orders:{proof['service_id']}"], 'service_order_no': child,
+            'factory_item_id': item['id'], 'coverage': 'confirmed_cost_on_primary_order'}}
+
+
 def clear_phone_installations(n):
     """Apply signed, previously reviewed mobile receipts against one final service component.
 
@@ -721,10 +784,13 @@ def clear_phone_installations(n):
         eid = 'alipay:' + str(proof['flow_id'])
         event = n.cash_by_id.get(eid)
         amount = proof['amount_cents']
+        service_oid = proof.get('service_order_no', oid)
+        if not isinstance(service_oid, str) or not service_oid:
+            continue
         sources = [r for r in t.get('alipay_flows', []) if r.get('transaction_no') == tx or
                    str(r.get('transaction_no') or '').startswith(tx + '_') or
-                   (r.get('platform_order_no') == oid and r.get('reconciliation_type') == 'install')]
-        bills = n.install_review_by_order.get(oid, [])
+                   (r.get('platform_order_no') in (oid, service_oid) and r.get('reconciliation_type') == 'install')]
+        bills = n.install_review_by_order.get(service_oid, [])
         costs = [r for r in n.n['components'] if r.get('order_id') == oid and r['category'] == 'install']
         orders = [r for r in t.get('orders', []) if r.get('order_no') == oid]
         overlaps = [r for r in n.n['period_expense_candidates'] if r.get('cash_event_id') == eid]
@@ -741,9 +807,21 @@ def clear_phone_installations(n):
                 or not iso_day(bill.get('finished_time')) or iso_day(bill['finished_time']) > n.as_of
                 or order['id'] != proof['order_id'] or order.get('status') != 'signed'
                 or order.get('is_refill') or cents(order.get('actual_install')) != gross
-                or (oid, 'install') in n.service_holds or len(component.get('actuals', [])) != 1):
+                or (oid, 'install') in n.service_holds):
             continue
-        actual = component['actuals'][0]
+        if service_oid != oid:
+            children = [r for r in t['orders'] if r.get('order_no') == service_oid]
+            ship = iso_day(children[0].get('ship_date')) if len(children) == 1 else None
+            created = iso_day(bill.get('created_time'))
+            if not original or not ship or not created or not ship <= created <= iso_day(bill['finished_time']):
+                continue
+            actual = _transferred_installation(n, proof, order, children[0], component, gross)
+            if not actual:
+                continue
+        elif len(component.get('actuals', [])) == 1:
+            actual = component['actuals'][0]
+        else:
+            continue
         basis = actual.get('evidence') or {}
         if (basis.get('source') != 'matched_original_service_bills'
                 or basis.get('source_ids') != [f"wanshifu_orders:{bill['id']}"]
@@ -783,6 +861,12 @@ def clear_phone_installations(n):
             # the independent comparison uses the verified mobile payment.
             actual['amount_cents'] = amount
             component['source_basis']['installation_original'] = dict(original)
+            if service_oid != oid:
+                component['actuals'].append(actual)
+                component['source_basis']['service_order_no'] = service_oid
+                for line in n.n['actual_cost_evidence']:
+                    if line.get('order_id') == oid and line.get('category') == 'install':
+                        line.update(coverage_confirmed=True, payment_confirmed=True, service_order_no=service_oid)
         n.allocate_payment(event, component['id'], amount, component['id'] + ':phone')
         n.n['period_expense_candidates'].remove(candidate)
         n.n['gaps'] = [r for r in n.n['gaps'] if not (
