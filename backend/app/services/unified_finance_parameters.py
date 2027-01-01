@@ -15,6 +15,8 @@ KEY = "fin_master_controls_v1"
 COLS = ("规则", "设置", "类型", "处理说明")
 RESULT = "生效值"
 PREVIEW = "总表开关试算利润变化"
+DELIVERY_REVIEW = "清算·已核送装原件单列物流待核"
+DELIVERY_HELP = "仅限原件、支付宝流水和未确认送装记录一致的旧配件付款。保留原分类，待核首次、追加或退返，不自动扣费或绑定订单。"
 SLAB_PAYEES = "采购·岩板收款方全称"
 SLAB_HELP = "按账单收款方全称填写，多项用竖线分隔。须有本笔原单和同户已付记录佐证，只列配件待分配，不新增费用或核销。"
 OTHER_STORE = "清算·历史其他店全称"
@@ -74,7 +76,7 @@ def item_expression(tid, fields, items, item_fields):
 
 
 def unit_for(name):
-    if name in cost.RULES or name in (PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
+    if name in cost.RULES or name in (DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
         return FLAG
     if name.endswith("（元）"):
         return MONEY
@@ -127,14 +129,45 @@ def check(row):
     return effective
 
 
+def delivery_scope(rows, spec):
+    row = rows.get(DELIVERY_REVIEW)
+    if row is None and "delivery_documents" not in spec:
+        return {}
+    if not row or row.get("处理说明") != DELIVERY_HELP:
+        raise ValueError("缺送装核对开关或说明不符")
+    digest, keys = _receipt_keys(spec.get("delivery_documents"), "送装")
+    return dict(delivery_document_digest=digest, delivery_payment_keys=keys if check(row) else [])
+
+
+def plan_delivery_review(rows, spec, proof):
+    """Prepare the additive switch. Only its formula readback can enable it."""
+    _receipt_keys(proof, "送装")
+    old = [r for r in rows if r["规则"] != DELIVERY_REVIEW]
+    if (not old or "delivery_documents" in spec or shape(old) != spec["shape"]
+            or len({r["规则"] for r in rows}) != len(rows)):
+        raise ValueError("原参数范围或送装记录不符")
+    for row in rows:
+        check(row)
+    target = {"规则": DELIVERY_REVIEW, "设置": "启用", "类型": FLAG, "处理说明": DELIVERY_HELP}
+    if len(old) == len(rows):
+        return dict(append=target, verified_spec=None)
+    spec = {**spec, "shape": shape(rows), "delivery_documents": proof}
+    delivery_scope({r["规则"]:r for r in rows}, spec)
+    return dict(append=None, verified_spec=spec)
+
+
 def slab_scope(spec):
+    digest, keys = _receipt_keys(spec.get("slab_documents"), "岩板")
+    return dict(slab_document_digest=digest, slab_payment_keys=keys)
+
+
+def _receipt_keys(proof, purpose):
     """Only reviewed source documents can support a classification, never an allocation."""
-    proof = spec.get("slab_documents")
     if not isinstance(proof, dict) or not isinstance(proof.get("facts"), list) or not proof["facts"]:
-        raise ValueError("缺岩板原单范围")
+        raise ValueError(f"缺{purpose}原单范围")
     facts = proof["facts"]
     if cost.digest(facts) != proof.get("digest"):
-        raise ValueError("岩板单据已变化")
+        raise ValueError(f"{purpose}单据已变化")
     seen = set()
     for fact in facts:
         if (not isinstance(fact, dict) or not isinstance(fact.get("payment"), str)
@@ -142,9 +175,9 @@ def slab_scope(spec):
                 or not isinstance(fact.get("documents"), list) or not fact["documents"]
                 or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v)
                        for v in fact["documents"])):
-            raise ValueError("岩板原单或流水无效或重复")
+            raise ValueError(f"{purpose}原单或流水无效或重复")
         seen.add(fact["payment"])
-    return dict(slab_document_digest=proof["digest"], slab_payment_keys=sorted(seen))
+    return proof["digest"], sorted(seen)
 
 
 def plan_slab_payees(rows, spec, names, proof):
@@ -378,9 +411,12 @@ def parse(rows, items, spec):
     if SLAB_PAYEES in words:
         scope.update(slab_scope(spec))
         scope["slab_payees"] = words[SLAB_PAYEES]
+    scope.update(delivery_scope(by_name, spec))
     scope.update(coupon_history(by_name, spec, window))
     scope.update(prior_sales_scope(by_name, spec))
     version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
+    if "delivery_document_digest" in scope:
+        version_rows.append(("delivery_document_digest", scope["delivery_document_digest"], 1))
     if "slab_document_digest" in scope:
         version_rows.append(("slab_document_digest", scope["slab_document_digest"], 1))
     if "prior_sales_digest" in scope:

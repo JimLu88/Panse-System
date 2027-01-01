@@ -134,6 +134,59 @@ def slab_payment_key(flow, event):
                    "counterparty", "remark", "reconciliation_type")] + [event["date"], event["amount_cents"]])
 
 
+def delivery_payment_key(flow, event, link):
+    from app.services.unified_finance_cost_policy import digest
+    return digest(["delivery_proposal_v1", slab_payment_key(flow, event), flow.get("transaction_time"),
+                   [link.get(k) for k in ("id", "version", "alipay_flow_id", "order_id",
+                                         "category", "accounting_target", "match_method", "decision_note")]])
+
+
+def delivery_review_ids(tables, cash, master):
+    """Route only a reviewed proposed service. Never decide the order or the expense."""
+    keys = set((master or {}).get("delivery_payment_keys", ()))
+    if not keys:
+        return set()
+    links, tx = defaultdict(list), defaultdict(list)
+    for link in tables.get("after_sales_payment_links", []):
+        links[link.get("alipay_flow_id")].append(link)
+    for flow in tables.get("alipay_flows", []):
+        tx[str(flow.get("transaction_no") or "").split("_")[0]].append(flow)
+    occupied = {r.get("alipay_flow_no") for table in (
+        "part_purchases", "daily_operations", "orders", "after_sales", "factory_settlement_payments",
+        "factory_reconciliations", "delivery_notes", "outsourcing_expenses", "promotion_flows", "refill_records")
+        for r in tables.get(table, [])}
+    booked = {r.get("flow_id") for r in tables.get("supplier_bill_payments", [])}
+    booked.update(r.get("alipay_flow_id") for r in tables.get("packing_payment_allocations", []))
+    reviewed = set()
+    for number, rows in tx.items():
+        if not number or len(rows) != 1 or number in occupied:
+            continue
+        flow = rows[0]
+        fid = flow.get("id")
+        if (fid in booked or number != flow.get("transaction_no") or len(links[fid]) != 1
+                or flow.get("reconciliation_type") != "boguan_payment" or flow.get("reconciliation_status") != "open"
+                or flow.get("platform_order_no") or flow.get("related_order_no")):
+            continue
+        link = links[fid][0]
+        event = cash.get(f"alipay:{fid}")
+        if (not event or event.get("kind") != "unclassified" or event.get("transfer_id")
+                or event.get("account_id") != "account:" + str(flow.get("account"))
+                or event.get("transaction_no") != number or event.get("source_id") != f"alipay_flows:{fid}"
+                or event.get("source_category") != "boguan_payment" or event["amount_cents"] >= 0
+                or link.get("status") != "proposed" or any(link.get(k) is not None for k in
+                    ("decided_at", "decided_by", "after_sales_id", "wanshifu_order_id"))
+                or (link.get("category"), link.get("accounting_target")) not in
+                    {("onsite_service", "order_install"), ("return_service", "aftersales")}
+                or delivery_payment_key(flow, event, link) not in keys):
+            continue
+        try:
+            if money_cents(link.get("allocated_amount")) == -event["amount_cents"]:
+                reviewed.add(event["id"])
+        except (ArithmeticError, ValueError, TypeError):
+            continue
+    return reviewed
+
+
 def slab_payment_routes(tables, cash, master):
     """A supplier is a routing hint, never evidence that an order cost has been paid."""
     from app.services.unified_finance_pricing import iso_day

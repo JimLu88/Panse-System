@@ -367,7 +367,7 @@ class _Normalizer:
             required = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS, *income_policy.KEYS}
             if any(self.settings.get(k) in (None, '') for k in required):
                 raise ValueError('参数总表不完整，禁止回退默认值')
-            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys')}
+            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys')}
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
@@ -2637,7 +2637,8 @@ class _Normalizer:
         returned_purchases = fully_refunded_pending_purchases(self.tables, self.n['cash_events'])
         used_cash = {key for payment in self.n['payments'] for key in
             [payment.get('cash_event_id'), *payment.get('refund_cash_event_ids', [])]}
-        from app.services.unified_finance_classification import rule_for, infer_remarked_flow_rule, slab_payment_routes
+        from app.services.unified_finance_classification import rule_for, infer_remarked_flow_rule, slab_payment_routes, delivery_review_ids
+        delivery_ids = delivery_review_ids(self.tables, self.cash_by_id, self.master) - used_cash
         slab_routes = slab_payment_routes(self.tables, self.cash_by_id, self.master)
         from app.services.unified_finance_order_rules import is_beech_wood_freight_flow
         beech_pct = int(self.rule_params["榉木运费我方比例百分数"])
@@ -2666,6 +2667,8 @@ class _Normalizer:
                     continue
             recon = event.get('source_category')
             rule = rule_for(recon)
+            if event["id"] in delivery_ids and event["id"] not in self.budget_cash_ids:
+                rule = rule_for("logistics")
             if recon in {"pending_review", "other"}:
                 inferred = infer_remarked_flow_rule(row) or slab_routes.get(event["id"])
                 if inferred is not None:
