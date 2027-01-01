@@ -728,7 +728,7 @@ EDGES += [
     edge('finance.unified_calculation_center','finance.unified_cost_tables','逐费用覆盖段分表','同批同组件同数量范围','每段仅进入一个类别表；不改原始凭据或费用','services/unified_finance_calculation_center.py','def attach'),
     edge('finance.unified_cost_tables','finance.unified_adapter','独立表引用原公式','批次与计算行编号完全匹配','逐字段回读与Python核对；付款核销不混入利润','services/unified_finance_cost_tables.py','def install_formulas'),
     edge('finance.unified_calculation_center','finance.unified_adapter','飞书分类公式和实际公式注册','按同批次月份类别读取原组件公式','逐字段回读与Python对照；缺金额不展示假0','services/unified_finance_calculation_center.py','def install_formulas'),
-    edge('finance.unified_classification','finance.unified_source','统一分类驱动费用处理','沿用原ERP分类及精确核销证据','分类不是已核销，不更改旧流水；本金和费用分开','services/unified_finance_source.py','def normalize_flow_expenses'),
+    edge('finance.unified_classification','finance.unified_source','统一分类驱动费用处理','沿用原ERP分类和明确用途，岩板按总表全称、本笔原单和同户已付整票交叉核验','匹配供应商只列待分配，不核销订单，不按姓名判打包，不改原流水','services/unified_finance_source.py','def normalize_flow_expenses'),
     edge('finance.unified_classification','finance.unified_engine','逐账户逐月支出完整性检查','每笔支出金额拆为关联费用/核销/预留/非费用/待核','超额覆盖保留差异并阻止核平，检查不新增利润费用','services/unified_finance_engine.py','def finish',kind='protect'),
     edge('finance.unified_classification','finance.unified_directory','规则与流水去向投影到原有独立表','foundation_24与foundation_02共用本批结果','不新建重复账套，原批次保留','services/unified_finance_directory.py','def foundation_rows'),
     edge('finance.unified_source','finance.unified_price_formula','本单配件明细优先并逐项加总','单件、无组合子单、有效明细合计等于已保存估值','保留原SKU价格；不冒认实付；整项参考额同步替换配件避免补回差额','services/unified_finance_source.py','def physical'),

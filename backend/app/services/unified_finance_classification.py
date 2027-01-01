@@ -9,7 +9,7 @@ from hashlib import md5
 import re
 from app.services.unified_finance_pricing import money_cents
 
-VERSION = 'cash-classification-20261204-v1'
+VERSION = 'cash-classification-20270101-v2'
 
 # code, readable category, adapter route, accounting treatment
 _RULES = (
@@ -100,7 +100,7 @@ def infer_remarked_flow_rule(row: dict) -> dict | None:
                 'version': VERSION}
 
     # 3. Packing master settlements & packing materials (covered by order est_packing)
-    if cp.startswith('和国(') or cp == '和国' or any(k in rmk for k in ('打包', '包材', '包才')):
+    if any(k in rmk for k in ('打包', '包材', '包才')):
         return rule_for('packing')
 
     # 4. Woodworking / raw lumber / upholstery factory payments (covered by order wood cost)
@@ -126,6 +126,71 @@ def infer_remarked_flow_rule(row: dict) -> dict | None:
         return rule_for('parts')
 
     return None
+
+
+def slab_payment_key(flow, event):
+    from app.services.unified_finance_cost_policy import digest
+    return digest([flow.get(k) for k in ("id", "account", "transaction_no", "transaction_type",
+                   "counterparty", "remark", "reconciliation_type")] + [event["date"], event["amount_cents"]])
+
+
+def slab_payment_routes(tables, cash, master):
+    """A supplier is a routing hint, never evidence that an order cost has been paid."""
+    from app.services.unified_finance_pricing import iso_day
+    configured = set((master or {}).get("slab_payees", ()))
+    receipts = set((master or {}).get("slab_payment_keys", ()))
+    by_tx, papers = defaultdict(list), defaultdict(list)
+    for flow in tables.get("alipay_flows", []):
+        if flow.get("transaction_no"):
+            by_tx[flow["transaction_no"]].append(flow)
+    for line in tables.get("part_purchases", []):
+        if line.get("alipay_flow_no"):
+            papers[line["alipay_flow_no"]].append(line)
+    verified = set()
+    for tx, lines in papers.items():
+        if len(by_tx.get(tx, ())) != 1 or not any(
+                x.get("purchase_type") == "岩板纸单逐单已付" and x.get("related_order_no") for x in lines):
+            continue
+        flow, = by_tx[tx]
+        party = flow.get("counterparty")
+        event = cash.get("alipay:" + str(flow.get("id")))
+        if (not party or not flow.get("account") or not event or event["amount_cents"] >= 0
+                or event.get("kind") != "unclassified" or flow.get("reconciliation_type") not in ("parts", "boguan_payment")
+                or len({x.get("id") for x in lines}) != len(lines)):
+            continue
+        try:
+            if any(x.get("supplier") != party or x.get("payment_status") != "paid"
+                   or x.get("purchase_type") not in ("岩板纸单逐单已付", "岩板纸单待分配")
+                   or not x.get("id") or iso_day(x.get("payment_date")) != event["date"]
+                   or (money_cents(x.get("amount")) or 0) <= 0 for x in lines):
+                continue
+            if sum(money_cents(x["amount"]) for x in lines) == -event["amount_cents"]:
+                verified.add((flow["account"], party))
+        except (ArithmeticError, ValueError, TypeError):
+            continue
+    routes = {}
+    for tx, group in by_tx.items():
+        for flow in group:
+            if flow.get("reconciliation_type") not in ("pending_review", "other"):
+                continue
+            party = flow.get("counterparty")
+            proved = (flow.get("account"), party) in verified
+            event = cash.get("alipay:" + str(flow.get("id")))
+            if not event or event["amount_cents"] >= 0 or event.get("kind") != "unclassified":
+                continue
+            referenced = slab_payment_key(flow, event) in receipts
+            conflict = len(group) > 1 and party in configured and any(
+                line.get('supplier') == party and line.get('payment_status') == 'paid'
+                for line in papers.get(tx, ()))
+            if not proved and not referenced and not conflict:
+                continue
+            # Without both checks, do not turn the old unallocated payment into
+            # a new miscellaneous expense or guess an order from the payee.
+            rule = rule_for("parts")
+            if not (proved and referenced and party in configured and len(group) == 1):
+                rule["category"] = "供应商付款待核"
+            routes[event["id"]] = rule
+    return routes
 
 
 def infer_daily_operation_overlap(row: dict) -> str | None:

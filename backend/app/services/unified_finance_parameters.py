@@ -15,6 +15,8 @@ KEY = "fin_master_controls_v1"
 COLS = ("规则", "设置", "类型", "处理说明")
 RESULT = "生效值"
 PREVIEW = "总表开关试算利润变化"
+SLAB_PAYEES = "采购·岩板收款方全称"
+SLAB_HELP = "按账单收款方全称填写，多项用竖线分隔。须有本笔原单和同户已付记录佐证，只列配件待分配，不新增费用或核销。"
 OTHER_STORE = "清算·历史其他店全称"
 OTHER_STORE_ROW = {"规则": OTHER_STORE, "设置": "淘宝孚格家居", "类型": "关键词",
                    "处理说明": "仅原备注整名匹配、无本店订单且佣金整组实付相符时，分出其他店往来。"}
@@ -80,7 +82,7 @@ def unit_for(name):
         return RATE
     if name.endswith(("起始日", "截止日", "生效日", "日整数")):
         return DAY
-    if name.startswith("备注·") or name in GROUPS or name in BILL_RULES or name == OTHER_STORE:
+    if name.startswith("备注·") or name in GROUPS or name in BILL_RULES or name in (OTHER_STORE, SLAB_PAYEES):
         return TEXT
     return INT
 
@@ -99,6 +101,10 @@ def check(row):
         tokens = value.split("|")
         if any(not x.strip() or x != x.strip() for x in tokens) or len(set(tokens)) != len(tokens):
             raise ValueError("关键词为空或重复：" + name)
+        if name == SLAB_PAYEES and (row.get("处理说明") != SLAB_HELP or
+                any(not re.fullmatch(r"[一-龥A-Za-z0-9]{2,50}(?:\([一-龥A-Za-z0-9*]{2,32}\))?", x)
+                    for x in tokens)):
+            raise ValueError("请按原账单完整填写岩板收款方")
         if name == OTHER_STORE and any(len(x) < 5 or '畔色' in x or
                                        not re.fullmatch(r'[一-龥A-Za-z0-9]+', x) for x in tokens):
             raise ValueError("须填写完整其他店名称，不能是本店、简称或表达式")
@@ -119,6 +125,48 @@ def check(row):
     if effective != expected:
         raise ValueError("飞书参数公式未完成或精度不符：" + name)
     return effective
+
+
+def slab_scope(spec):
+    """Only reviewed source documents can support a classification, never an allocation."""
+    proof = spec.get("slab_documents")
+    if not isinstance(proof, dict) or not isinstance(proof.get("facts"), list) or not proof["facts"]:
+        raise ValueError("缺岩板原单范围")
+    facts = proof["facts"]
+    if cost.digest(facts) != proof.get("digest"):
+        raise ValueError("岩板单据已变化")
+    seen = set()
+    for fact in facts:
+        if (not isinstance(fact, dict) or not isinstance(fact.get("payment"), str)
+                or not re.fullmatch("[0-9a-f]{64}", fact["payment"]) or fact["payment"] in seen
+                or not isinstance(fact.get("documents"), list) or not fact["documents"]
+                or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v)
+                       for v in fact["documents"])):
+            raise ValueError("岩板原单或流水无效或重复")
+        seen.add(fact["payment"])
+    return dict(slab_document_digest=proof["digest"], slab_payment_keys=sorted(seen))
+
+
+def plan_slab_payees(rows, spec, names, proof):
+    """Add one editable parameter only after an authenticated read of the original shape."""
+    slab_scope({"slab_documents": proof})
+    if "slab_documents" in spec or not isinstance(names, (list, tuple)):
+        raise ValueError("原核验范围已存在或收款方不完整")
+    old = [r for r in rows if r["规则"] != SLAB_PAYEES]
+    new = [r for r in rows if r["规则"] == SLAB_PAYEES]
+    if (not old or len({r["规则"] for r in rows}) != len(rows)
+            or shape(old) != spec["shape"] or not names or any("|" in name for name in names)):
+        raise ValueError("原参数范围或岩板收款方不符")
+    for row in rows:
+        check(row)
+    setting = "|".join(sorted(names))
+    target = {"规则": SLAB_PAYEES, "设置": setting, "处理说明": SLAB_HELP, "类型": TEXT}
+    check({**target, RESULT: len(setting)})
+    if not new:
+        return dict(append=target, verified_spec=None)
+    if any(new[0][k] != v for k, v in target.items()):
+        raise ValueError("岩板收款方与核验范围不符")
+    return dict(append=None, verified_spec={**spec, "shape": shape(rows), "slab_documents": proof})
 
 
 def plan_store_scope(rows, spec):
@@ -325,9 +373,16 @@ def parse(rows, items, spec):
     if len(folded) != len(set(folded)):
         raise ValueError("不同科目出现相同关键词")
     scope = {"external_store_names": words[OTHER_STORE]} if OTHER_STORE in words else {}
+    if (SLAB_PAYEES in words) != ("slab_documents" in spec):
+        raise ValueError("岩板参数与原单范围不一致")
+    if SLAB_PAYEES in words:
+        scope.update(slab_scope(spec))
+        scope["slab_payees"] = words[SLAB_PAYEES]
     scope.update(coupon_history(by_name, spec, window))
     scope.update(prior_sales_scope(by_name, spec))
     version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
+    if "slab_document_digest" in scope:
+        version_rows.append(("slab_document_digest", scope["slab_document_digest"], 1))
     if "prior_sales_digest" in scope:
         version_rows.append(("prior_sales_digest", scope["prior_sales_digest"], 1))
     if "coupon_history_digest" in scope:
