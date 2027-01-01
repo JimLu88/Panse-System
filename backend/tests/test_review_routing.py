@@ -52,6 +52,26 @@ def test_update_preserves_snapshot_without_reassigning_or_closing(db_session):
     assert same.status == "open" and f.amount == Decimal("-10.00")
 
 
+@pytest.mark.parametrize('merchant', ['123456789012345678', 'T200P123456789012345678', 'W-payment', None])
+def test_flow_review_never_uses_merchant_as_sales_order(db_session, merchant):
+    f = AlipayFlow(account="主力号", transaction_no="merchant-only", amount=Decimal("-10.00"),
+                   related_order_no=merchant)
+    db_session.add(f)
+    db_session.flush()
+    row, created = flow_review(db_session, f)
+    assert created and row.context['order_no'] is None
+    assert row.context['related_order_no'] == merchant
+    row.context = dict(row.context, order_no=merchant, prior_evidence={'status': 'review'})
+    for sales in ['sale1', None]:
+        f.platform_order_no = sales
+        db_session.flush()
+        updated, created = flow_review(db_session, f)
+        assert updated.id == row.id and not created and updated.status == 'open'
+        assert updated.context['order_no'] == sales
+        assert updated.context['related_order_no'] == merchant == f.related_order_no
+        assert updated.context['prior_evidence'] == {'status': 'review'}
+
+
 def test_open_count_split_retains_all_alerts(db_session):
     db = db_session
     for n, (kind, severity, status) in enumerate([

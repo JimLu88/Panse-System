@@ -69,7 +69,10 @@ def upsert(db, *, source_table, source_pk, exception_type, description, action, 
 def flow_review(db, flow, *, reason=None, category=None, cost_status=None, evidence=None):
     ctx = {'account': flow.account, 'flow_id': flow.id, 'transaction_no': flow.transaction_no,
            'amount': str(flow.amount), 'transaction_time': str(flow.transaction_time),
-           'remark': flow.remark, 'order_no': flow.platform_order_no or flow.related_order_no,
+           # The Alipay merchant reference can denote a recharge, a service or
+           # a purchase. Only the platform link identifies a sales order.
+           'remark': flow.remark, 'order_no': flow.platform_order_no or None,
+           'related_order_no': flow.related_order_no,
            'suggested_category': category or flow.reconciliation_type,
            'cost_status': cost_status or DEFAULT_COST,
            'evidence': evidence or [], 'owner': FLOW_OWNER,
