@@ -407,11 +407,25 @@ def route_alipay_settlements(db: Session, *, default_year: Optional[int] = None)
         if (_rt in ("refund", "refund_out", "refund_in", "aftersales")
                 or any(k in _txt for k in ("退款", "退货", "售后支付", "售后赔付", "售后补偿"))):
             continue
+        yr = (f.transaction_time.year if f.transaction_time else None) or default_year or date.today().year
+        parsed = parse_settlement_remark(f.remark, year=yr)
+        # 同一收款人也代收运费、打包和样品款。先判用途，禁止仅凭别名改类或销整月。
+        # 仍允许旧的客户付款误标、货款户和未分类流水进入货款识别。
+        if _rt not in ("", "customer_payment", "boguan_payment", "factory_payment", "other", "pending_review"):
+            continue
+        if f.reconciliation_status not in (None, "open", "mismatched"):
+            continue
+        if parsed["action"] == "fee":
+            # 货款定金仍归货款，但不能触发整月结清。
+            if "货款" not in _txt or any(k in _txt for k in _FEE_KEYWORDS if k != "定金"):
+                continue
+        if "货款" not in _txt:
+            from app.services import mixed_account_classification as mixed, smart_matching_service as smart
+            if mixed.purpose(f) or smart._matches(f.remark, smart.LOGISTICS_KEYS):
+                continue
         if f.reconciliation_type != "factory_payment":
             f.reconciliation_type = "factory_payment"   # 纠正: 这是付工厂货款, 非客户回款
             flagged += 1
-        yr = (f.transaction_time.year if f.transaction_time else None) or default_year or date.today().year
-        parsed = parse_settlement_remark(f.remark, year=yr)
         if parsed["action"] != "settle" or not parsed["months"]:
             continue
         for m in parsed["months"]:
