@@ -264,3 +264,41 @@ def test_reject_ambiguous_historical_slip(invalid):
     if invalid=='supplier':q['supplier']='other'
     if invalid=='missing_remark':o['remark']=''
     assert not calculate(build_snapshot(source=raw))['datasets'].get('purchase_cost_allocations')
+
+
+@pytest.mark.parametrize('changes', [
+    {'material_code':'different'}, {'order_id':9}, {'order_no':'other'},
+    {'qty_required':'2'}, {'qty_required':None}, {'part_purchase_id':9},
+    {'is_factory_provided':True}, {'duplicate':True},
+])
+def test_rock_slip_conflict_never_retires_cash_or_changes_estimate(changes):
+    raw = rock_receipt()
+    item = dict(id=1, order_id=1, order_no='O1', material_code='M', qty_required='1.00')
+    items = [dict(item, **changes)] if 'duplicate' not in changes else [item,dict(item,id=2)]
+    raw['tables']['order_accessory_items'] = items
+    before = deepcopy(raw)
+    result = calculate(build_snapshot(source=raw))
+    line, = parts(result)
+    assert (line['paid_cents'],line['cost_cents']) == (0,23280)
+    pending, = result['datasets']['pending_clearings']
+    assert pending['pending_cents'] == 132000 and pending['profit_added_cents'] == 0
+    proof, = result['datasets']['purchase_cost_allocations']
+    assert proof['status'] == 'pending_review' and '保留预估' in proof['reason']
+    from app.services.unified_finance_purchase_formulas import build_rows
+    calc = calculation()
+    check, = build_rows(calc, result)['calculation_11']
+    assert check['已核销'] == 0 and check['预估替换已知'] == 0
+    assert check['采购原额分'] == 22000
+    assert raw == before
+
+
+def test_rock_slip_exact_accessory_clears_only_the_verified_piece():
+    raw = rock_receipt()
+    raw['tables']['order_accessory_items'] = [
+        dict(id=1, order_id=1, order_no='O1', material_code='M', qty_required='1.00',part_purchase_id=1),
+        dict(id=2, order_id=2, order_no='O2', material_code='M', qty_required=8)]
+    result = calculate(build_snapshot(source=raw))
+    c, = parts(result)
+    assert (c['paid_cents'],c['cost_cents']) == (22000,23280)
+    proof, = result['datasets']['purchase_cost_allocations']
+    assert proof['status'] == 'applied'

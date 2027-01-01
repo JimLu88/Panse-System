@@ -842,7 +842,7 @@ EDGES += [
     edge('finance.unified_source','finance.unified_purchase','按本批事实重放采购','订单、SKU、数量、原票、付款和原估算同时一致',
         '原估算不相符或已有实际覆盖时保留原结果并列出原因','services/unified_finance_purchase_evidence.py','def apply_purchase_evidence'),
     edge('finance.unified_purchase','finance.unified_inventory','排除重复付款汇总','同一笔真实流水和完整纸单拆分','保留拆分余款和实付凭据，独立入库或退货冲突不合并','services/unified_finance_purchase_evidence.py','def purchase_mirrors'),
-    edge('finance.verified_parts','finance.unified_purchase','核对已付岩板纸单','按原发货备注、精确SKU、完整原票和唯一付款，仅替换岩板份额',
+    edge('finance.verified_parts','finance.unified_purchase','核对已付岩板纸单','按原发货备注、精确SKU、完整原票和唯一付款，已有配件清单须同单同编码同数量，冲突保留预估',
         '退款、退货、付款不符或存在其他采购关联时不自动核销','services/unified_finance_purchase_evidence.py','def _rock_slips'),
     edge('finance.unified_purchase','finance.unified_engine','同项实账与付款分别入表','不超原预估范围、不超支出、不重复占用',
         '一张采购票不能整票复制给每个订单，退款订单重新核范围','services/unified_finance_engine.py','def calculate'),

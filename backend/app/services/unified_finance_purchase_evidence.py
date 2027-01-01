@@ -180,8 +180,30 @@ def _rock_slips(snapshot, rows, eligible, cash, components):
                    source_basis=dict(component='rock_slab', purchase_id=p['id'], flow_id=flow['id'],
                                      basis='recorded_order_component_decision', sku_code=sku),
                    cash_event_id=eid, status='pending_review', reason=None)
+        # A paid paper line proves cash, not which material it replaced.
+        # Preserve the historical path for snapshots without an accessory list.
+        related = [a for a in t.get('order_accessory_items', [])
+                   if a.get('order_id') == order['id'] or a.get('order_no') == oid]
+        if related:
+            matching = [a for a in related if a.get('material_code') == p['material_code']]
+            if (len(matching) != 1 or matching[0].get('order_id') not in (None, order['id'])
+                    or matching[0].get('order_no') not in (None, '', oid)
+                    or matching[0].get('part_purchase_id') not in (None, p['id'])
+                    or matching[0].get('is_factory_provided')):
+                row['reason'] = '岩板采购编码与订单配件未唯一对应，核对原单和物料，保留预估'
+            else:
+                try:
+                    if Decimal(str(matching[0].get('qty_required'))) != qty:
+                        row['reason'] = '岩板采购数量与订单配件不一致，保留预估'
+                except (ValueError, ArithmeticError):
+                    row['reason'] = '岩板订单配件数量缺失，保留预估'
+            row['source_basis']['material_code'] = p['material_code']
+            if row['reason']:
+                # The paid line amount remains visible, but the replacement is unknown.
+                row.pop('replaced_estimate_cents')
         rows.append(row)
-        eligible[cid].append(row)
+        if not row['reason']:
+            eligible[cid].append(row)
 
 
 def apply_purchase_evidence(snapshot):
