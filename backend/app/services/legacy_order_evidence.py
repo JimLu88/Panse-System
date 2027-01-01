@@ -342,6 +342,9 @@ def exclude_duplicate_estimates(db, o, result):
             or not o.order_date or not o.paid_amount or o.paid_amount < 0 or o.refund_amount
             or o.parts_override or result.get("parts_evidence") or result["final"] <= 0):
         return result
+    if (result["cap_mode"] == "推演封顶85" and o.remark
+            and ("本单无独立商品成本" in o.remark or "本单不重复计成本" in o.remark)):
+        return _billed_topup(db, o, result)
     if (result["cap_mode"] == "实配件分项" and result["final"] == o.est_parts
             and o.actual_cost == o.actual_parts == o.actual_logistics == o.actual_install == o.actual_packing == 0
             and not any((o.actual_freight, o.install_fee, o.upstairs_fee))):
@@ -354,6 +357,83 @@ def exclude_duplicate_estimates(db, o, result):
             and result["final"] == o.actual_cost + o.est_parts + o.est_packing + o.actual_logistics + o.actual_install):
         return _retained_packing(db, o, result)
     return result
+
+
+def _billed_topup(db, order, result):
+    """An empty cost column alone never transfers a charge to a different order."""
+    from app.models.factory_recon_item import FactoryReconItem
+    from app.models.order import FactoryOrder, PartPurchase
+    from app.models.finance import PackingBill, LogisticsBill, WanshifuOrder
+    from app.services.unified_finance_order_rules import detect_primary_order_transfer
+
+    if (order.status not in ("signed", "completed") or order.qty != 1 or not order.ship_date
+            or not order.tracking_no or not order.product_code or not order.platform
+            or order.refund_status not in (None, "", "没有申请退款")
+            or order.paid_amount <= 0 or order.install_ticket_no
+            or any(v is not None for v in (order.actual_cost, order.actual_parts, order.actual_logistics,
+                   order.actual_install, order.actual_packing, order.actual_freight, order.install_fee,
+                   order.upstairs_fee, order.custom_surcharge))):
+        return result
+    no = order.order_no
+    links = list(db.scalars(select(FactoryOrder).where(FactoryOrder.platform_order_no == no)))
+    if len(links) != 1:
+        return result
+    link = links[0]
+    ref = link.related_primary_order_no
+    if (not ref or ref == no or link.voided_at or link.source_order_id != order.id
+            or link.factory_cost_type != "same_order_topup" or link.factory_bill_amount != 0
+            or not link.settlement_payment_id or link.payment_status != "paid"
+            or not re.fullmatch(r"[0-9]{12,30}", ref)):
+        return result
+    note = order.remark.strip()
+    if not re.fullmatch(
+        rf"(?:追加补差价，本单无独立商品成本，成本计入主订单\s*{ref}|"
+        rf"定制追加：[^，。]+，成本已含在主订单\s*{ref}的[0-9]+月工厂账单，本单不重复计成本。)", note
+    ):
+        return result
+    facts = _fields(order, "remark seller_memo buyer_message")
+    if (re.search(r"插座|另付|另计|单独计|独立费用|补运费|补安装", " ".join(str(v or "") for v in facts.values()))
+            or detect_primary_order_transfer(facts, no, {ref: {}}) != ref):
+        return result
+    main = db.scalar(select(Order).where(Order.order_no == ref))
+    if (not main or main.is_refill or main.platform != order.platform or main.product_code != order.product_code
+            or main.status not in ("signed", "completed") or main.refund_amount
+            or main.refund_status not in (None, "", "没有申请退款")
+            or main.order_date != order.order_date or main.ship_date != order.ship_date
+            or main.tracking_no != order.tracking_no or not main.paid_amount or main.paid_amount <= order.paid_amount
+            or not main.actual_cost or main.actual_cost <= 0):
+        return result
+    mains = list(db.scalars(select(FactoryOrder).where(FactoryOrder.platform_order_no == ref)))
+    if (len(mains) != 1 or mains[0].voided_at or mains[0].source_order_id != main.id
+            or mains[0].factory_cost_type != "normal" or mains[0].payment_status != "paid"
+            or mains[0].settlement_payment_id != link.settlement_payment_id
+            or mains[0].factory_bill_amount != main.actual_cost):
+        return result
+    bills = list(db.scalars(select(FactoryReconItem).where(
+        FactoryReconItem.order_no.in_((no, ref)) | FactoryReconItem.extra_order_no1.in_((no, ref))
+        | FactoryReconItem.extra_order_no2.in_((no, ref)))))
+    if len(bills) != 1:
+        return result
+    bill = bills[0]
+    if (bill.order_no != ref or (bill.extra_order_no1, bill.extra_order_no2).count(no) != 1
+            or bill.settle_price != main.actual_cost or bill.parent_item_id or bill.source != "import"
+            or bill.resolution_kind or bill.resolved
+            or db.scalar(select(FactoryReconItem.id).where(FactoryReconItem.parent_item_id == bill.id).limit(1))
+            or not re.fullmatch(r"[a-fA-F0-9]{64}", bill.source_file_hash or "")):
+        return result
+    for table, condition in (
+        (PackingBill, (PackingBill.order_no == no) | (PackingBill.matched_order_no == no)),
+        (LogisticsBill, LogisticsBill.order_no == no),
+        (WanshifuOrder, WanshifuOrder.matched_order_no == no),
+        (PartPurchase, PartPurchase.related_order_no.contains(no)),
+    ):
+        if db.scalar(select(table.id).where(condition).limit(1)) is not None:
+            return result
+    from app.services.order_financials import _legacy_physical_cost_breakdown
+    original = _legacy_physical_cost_breakdown(main, db, allow_regular_size=False)
+    if original["factory_wood"] != main.actual_cost or original["final"] < main.actual_cost:
+        return result
+    return _whole(Decimal(0), "补差已含在主单", f"工厂账单 {bill.id} 已计入主订单 {ref}，本单仅保留收入、税和平台费")
 
 
 def _linked_topup(db, order, result):

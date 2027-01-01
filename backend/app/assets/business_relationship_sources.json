@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2027-01-01T13:28:30.643525+00:00",
+  "reviewed_at": "2027-01-01T13:50:03.545324+00:00",
   "sources": {
     "backend/app/api/admin.py": "40d3018ce3c274ba1fa2c7da661346d703778f16f93a1c7a7f3df13319d7b576",
     "backend/app/api/campaigns.py": "3c5500e5815ccb56ad2bcb99cacc99df800b8e7942cc02103b68c73c4fd7633c",
@@ -90,7 +90,7 @@
     "backend/app/services/automation_pipeline_service.py": "074fabac052974bd322bad75e4695e84ecb29c4209b3d61b7c664aab37fe317a",
     "backend/app/services/backup_service.py": "3cfd5d4b57adaa1692919264b6575e0eed89dcdeaad41a2fedb274876b285012",
     "backend/app/services/bed_cost_curve.py": "94f92358555146f5dcd56258a851e16a9442678293f0221bdc6addfdb72e4c8b",
-    "backend/app/services/business_relationship_catalog.py": "aedc940da2c0ab8a1e17279683d8ae964b49639aa65e5018735466ff6abcdc19",
+    "backend/app/services/business_relationship_catalog.py": "4d1c4fc2fde07b247ffe49886a2e6bf342e7ace42eb5b89387b9534957d0e2d7",
     "backend/app/services/business_relationship_index.py": "3fe59dfb01482d53d8b648b5385936312302a421fd0e3a4edaef0ec8c748a929",
     "backend/app/services/business_relationship_service.py": "247ca3e4e757c1d27f704a82b912d1bb2beaeac4846ac94ccf0abf1c66d562fe",
     "backend/app/services/campaign_automation_service.py": "1045ac6e09a71b2fed81a109dd803f6a89c450631c593e670718894b6beff859",
@@ -153,7 +153,7 @@
     "backend/app/services/interaction_notice_service.py": "96ec32706eccd9c45f840216c7a516f72f4f821395d46755359a33bbff36c51b",
     "backend/app/services/inventory_demand_service.py": "3c679d00429330629b19e5f021e4ecb596532753b7077dae0fea2665dd41bb94",
     "backend/app/services/inventory_lock_service.py": "1d9e7b7b57272cfc4c2fa94530332781b77c25d6f23a9363574a9622c3e9c5da",
-    "backend/app/services/legacy_order_evidence.py": "2d28298818f8e3037e2ddb57b56f54e7c57b6482622b8107b7d3d00aa53ab62d",
+    "backend/app/services/legacy_order_evidence.py": "26fa27d60b3d80519817ad53e617f29cb8a0ea1050c02f6229f9cfc5905a17d4",
     "backend/app/services/merged_factory_cost.py": "938454ab3995a9a0051a70cc1a9e3714a18df4a2ec92766f2f3489b51c899078",
     "backend/app/services/mixed_account_classification.py": "41d306f2f06963625de9d882d7f8bd69b112a1ae6bc48eddb70ba6530cf31785",
     "backend/app/services/multi_child_closeout_service.py": "05840a40441b3791420d25fa0db94405fa6d5e734df31e807ff0fa60cec23079",

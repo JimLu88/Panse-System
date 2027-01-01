@@ -408,6 +408,7 @@ EDGES = [
     edge('order.parent','finance.legacy_evidence','核对已确认独立配件及履约','已确认插座数量、单价和实付或用户明确撤销整柜估算','只取现有实付与核定金额，发现冲突保留原值','services/legacy_order_evidence.py','def _reviewed_fragment'),
     edge('finance.legacy_evidence','automation.alert','明确零配件与缺价分开','双零字段且有原核定说明','其他定制单保留缺价提醒','services/data_quality_service.py','def _custom_parts_missing_qualifies'),
     edge('order.linked_topup','automation.alert','主单已计成本不再报补差缺价','五项为零及原主单证据','保留补差收入与税费','services/order_cost_service.py','def _flag_cost_exceptions',kind='protect'),
+    edge('factory.merged_cost','finance.legacy_evidence','已结工厂账单核实补差归属','同运单、明确主单、唯一原件、同笔工厂结算且主单实计木作','仅移除重复整单预估，有独立费用或凭证冲突保留原值','services/legacy_order_evidence.py','def _billed_topup'),
     edge('order.linked_topup','finance.legacy_evidence','补差不重复扣整件配件','唯一工厂关联与主单备注一致','五项明确为零且主单已计成本，保留补差收入及实账','services/legacy_order_evidence.py','def _linked_topup'),
     edge('order.child','finance.legacy_evidence','核实完整子单与已退子件','实付与子单、运费、已退金额分别闭合','排除主单汇总重复，实发规格按历史价保留打包，实际费用不变','services/legacy_order_evidence.py','def _retained_packing'),
     edge('finance.unified_price','finance.legacy_evidence','按原单日核定规格','只接受完整分项或同规格一致的外购组合暂估','不以现价补历史','services/legacy_order_evidence.py','def missing_import_cost'),

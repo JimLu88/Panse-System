@@ -392,3 +392,76 @@ def test_reviewed_zero_not_missing(case):
     if case=='parts': o.actual_parts=D('1')
     if case=='new_evidence': o.parts_override={'fee':1}
     assert _custom_parts_missing_qualifies(o)==(case!='ok')
+
+
+@pytest.mark.parametrize("case", [
+    "exact", "drawer", "no_bill", "wrong_bill", "conflicting_bill", "split", "missing_source",
+    "different_tracking", "refund", "other_main", "not_paid", "different_payment", "memo_changed",
+    "other_fee", "new_parts", "own_factory_fee", "socket", "lost_wood", "rebound", "pending",
+])
+def test_settled_supplement(db_session, case):
+    from app.models.order import FactoryOrder
+    from app.models.factory_recon_item import FactoryReconItem
+    ref = "1222222222222222222"
+    common = dict(status="signed", product_code="TABLE", tracking_no="F12345678",
+                  ship_date=date(2026, 11, 11), qty=1)
+    main = Order(**parent(**common, order_no=ref, paid_amount=D(3000), actual_cost=D(900),
+                          est_parts=D(520), wood_cost_est=D(900), theoretical_cost=D(1420)))
+    addon = Order(**parent(**common, paid_amount=D(205), theoretical_cost=D(2800), est_parts=D(240),
+                           wood_cost_est=D(950), remark="追加补差价，本单无独立商品成本，成本计入主订单 "+ref))
+    db_session.add_all([main, addon])
+    db_session.flush()
+    def factory(o, code, value, kind, primary=None):
+        return FactoryOrder(factory_order_no=code, platform_order_no=o.order_no, source_order_id=o.id,
+                            factory_cost_type=kind, factory_bill_amount=D(value), payment_status="paid",
+                            settlement_payment_id=9, related_primary_order_no=primary)
+    a = factory(main, "same-1", 900, "normal")
+    b = factory(addon, "same-2", 0, "same_order_topup", ref)
+    bill = FactoryReconItem(source="import", source_file_hash="a"*64, order_no=ref,
+                            extra_order_no1=OID, settle_price=D(900), source_sheet="8月")
+    db_session.add_all([a,b])
+    if case != "no_bill":
+        db_session.add(bill)
+    if case == "drawer":
+        addon.remark = f"定制追加：开门柜改多抽柜，成本已含在主订单{ref}的8月工厂账单，本单不重复计成本。"
+    if case == "wrong_bill":
+        bill.settle_price = D(901)
+    if case == "conflicting_bill":
+        db_session.add(FactoryReconItem(order_no=OID, settle_price=D(5)))
+    if case == "split":
+        db_session.flush()
+        db_session.add(FactoryReconItem(parent_item_id=bill.id, settle_price=D(900)))
+    if case == "missing_source":
+        bill.source_file_hash = None
+    if case == "different_tracking":
+        addon.tracking_no = "DIFFERENT"
+    if case == "refund":
+        main.refund_amount = D(1)
+    if case == "other_main":
+        b.related_primary_order_no = OID
+    if case == "not_paid":
+        b.payment_status = "unpaid"
+    if case == "different_payment":
+        a.settlement_payment_id = 11
+    if case == "memo_changed":
+        addon.remark += "，另付"
+    if case == "other_fee":
+        addon.actual_freight = D(10)
+    if case == "new_parts":
+        addon.actual_parts = D(55)
+    if case == "own_factory_fee":
+        b.factory_bill_amount = D(2)
+    if case == "socket":
+        addon.seller_memo = "插座"
+    if case == "lost_wood":
+        main.actual_cost = None
+    if case == "rebound":
+        b.source_order_id = main.id
+    if case == "pending":
+        main.status = "pending_payment"
+    db_session.flush()
+    baseline = old._legacy_physical_cost_breakdown(addon, db_session, allow_regular_size=False)
+    assert baseline["final"] > 0
+    value = old.physical_cost_breakdown(addon, db_session, allow_regular_size=False)
+    assert value["final"] == (0 if case in ("exact","drawer") else baseline["final"])
+    assert addon.paid_amount == D(205) and not db_session.dirty
