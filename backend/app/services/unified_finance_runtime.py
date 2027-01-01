@@ -381,7 +381,7 @@ def poll_feishu_notes_job(_legacy_session=None):
             checkpoint_store=CheckpointStore(path)
             if not checkpoint_store.exists():
                 return {'state':'not_initialized','_run_status':'skipped','skipped':'not_initialized'}
-            workspace=checkpoint_store.load()
+            workspace=checkpoint_store.load_note_index()
             batch_id=workspace.get('last_result_batch_id')
             if not batch_id:
                 return {'state':'awaiting_first_result','_run_status':'skipped','skipped':'awaiting_first_result'}

@@ -47,6 +47,38 @@ def _content_hash(metadata, rolling, has_rolling):
         'rolling': {key: value['sha256'] for key, value in rolling.items()}})
 
 
+def _compact_columns(partition):
+    """Share immutable strings within a shard, never lists or editable values."""
+    if not isinstance(partition, dict) or not isinstance(partition.get("rows"), dict):
+        return
+    pool = {}
+    for row in partition["rows"].values():
+        if not isinstance(row, dict):
+            continue
+        for field in ("names", "numeric"):
+            names = row.get(field)
+            if isinstance(names, list):
+                for i, name in enumerate(names):
+                    if isinstance(name, str) and len(name) <= 256 and len(pool) < 4096:
+                        names[i] = pool.setdefault(name, name)
+        for field in ("batch_id", "record_batch_id"):
+            value = row.get(field)
+            if isinstance(value, str) and len(value) <= 64 and len(pool) < 4096:
+                row[field] = pool.setdefault(value, value)
+
+
+def _note_partition(partition):
+    """Only the four identity fields read by pull_feishu_notes. Fail closed on bad owners."""
+    if not isinstance(partition, dict) or not isinstance(partition.get("rows", {}), dict):
+        raise ValueError("checkpoint_note_partition_invalid")
+    rows = {}
+    for logical, row in partition.get("rows", {}).items():
+        if not isinstance(row, dict):
+            raise ValueError("checkpoint_note_owner_invalid")
+        rows[logical] = {k: row[k] for k in ("record_id", "batch_id", "record_batch_id", "retired") if k in row}
+    return {"rows": rows}
+
+
 class CheckpointStore:
     def __init__(self, bootstrap_path):
         self.legacy_path = Path(bootstrap_path)
@@ -98,6 +130,13 @@ class CheckpointStore:
             return json.load(stream)
 
     def load(self):
+        return self._load(notes_only=False)
+
+    def load_note_index(self):
+        """Verify every shard as usual. Never bind a reduced view to a writer."""
+        return self._load(notes_only=True)
+
+    def _load(self, *, notes_only):
         if self.manifest_path.exists():
             manifest = self._read_manifest()
             workspace = self._read_blob(manifest['metadata'], 'metadata')
@@ -108,7 +147,12 @@ class CheckpointStore:
                 part = self._read_blob(entry, 'rolling')
                 if not isinstance(part, dict) or part.get('key') != key or not isinstance(part.get('value'), dict):
                     raise ValueError('checkpoint_shard_identity_mismatch')
-                rolling[key] = part['value']
+                if notes_only:
+                    rolling[key] = _note_partition(part['value'])
+                else:
+                    _compact_columns(part['value'])
+                    rolling[key] = part['value']
+                del part
             if manifest['has_rolling']:
                 workspace['rolling'] = rolling
             elif rolling:
@@ -116,6 +160,8 @@ class CheckpointStore:
             legacy_hash = manifest.get('legacy_sha256')
             if self.legacy_path.exists() and legacy_hash and _hash_file(self.legacy_path) != legacy_hash:
                 raise ValueError('checkpoint_legacy_backup_changed')
+            if notes_only:
+                return workspace
             self._manifest = manifest
             self._legacy_sha256 = legacy_hash
         else:
@@ -123,13 +169,20 @@ class CheckpointStore:
                 raise ValueError('checkpoint_committed_manifest_missing')
             if not self.legacy_path.is_file():
                 raise ValueError('verified_feishu_workspace_binding_required')
-            self._legacy_sha256 = _hash_file(self.legacy_path)
+            legacy_hash = _hash_file(self.legacy_path)
             with self.legacy_path.open('r', encoding='utf-8') as stream:
                 workspace = json.load(stream)
             if not isinstance(workspace, dict):
                 raise ValueError('checkpoint_legacy_invalid')
             if 'rolling' in workspace and not isinstance(workspace['rolling'], dict):
                 raise ValueError('checkpoint_legacy_rolling_invalid')
+            if notes_only:
+                if 'rolling' in workspace:
+                    workspace['rolling'] = {key: _note_partition(v) for key, v in workspace['rolling'].items()}
+                return workspace
+            self._legacy_sha256 = legacy_hash
+            for value in workspace.get('rolling', {}).values():
+                _compact_columns(value)
             self._manifest = None
         self.workspace = workspace
         self._rolling = workspace.get('rolling')
