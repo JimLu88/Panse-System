@@ -347,6 +347,22 @@ class FormulaCalculation:
                 row.update({'原预估分':review.get('original_estimate_cents') or 0,
                             '保守分':review.get('original_conservative_cents') or 0})
             spans.append(row)
+            if item.get('installation_original'):
+                original = item['installation_original']
+                gross, discount = original['gross_cents'], original['random_discount_cents']
+                if (item['category'] != 'install' or not item['final'] or len(item['actual_ids']) != 1
+                        or item.get('fee_operands') or item.get('card_refund')
+                        or any(type(x) is not int for x in (gross, discount, original['cash_cents']))
+                        or not 0 <= discount < gross or gross - discount != original['cash_cents']
+                        or item['actual_amounts_cents'] != [original['cash_cents']]):
+                    raise ValueError('installation_original_scope_invalid')
+                for suffix, signed, label in (('service', gross, '安装费'), ('discount', -discount, '随机立减')):
+                    if signed:
+                        a = self.base_row({**item, 'id':item['actual_ids'][0]+':'+suffix})
+                        a.update({'覆盖编号':self.batch+':'+item['id'], '实际分':signed,
+                                  '内容/订单':f"万师傅第{original['line']}行 {label}"})
+                        actuals.append(a)
+                continue
             if item.get("fee_operands"):
                 lines = item["fee_operands"]
                 if (item["category"] != "platform" or item["actual_ids"] != ["settlement-fee:"+item["order_id"]]

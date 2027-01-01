@@ -271,6 +271,8 @@ class _Calculation:
                     row["fee_operands"] = copy.deepcopy(source_basis["fee_operands"])
                 if source_basis.get("card_refund"):
                     row["card_refund"] = copy.deepcopy(source_basis["card_refund"])
+                if source_basis.get("installation_original"):
+                    row["installation_original"] = copy.deepcopy(source_basis["installation_original"])
                 if source_basis.get("review"):
                     row["cost_review"] = copy.deepcopy(source_basis["review"])
                 if item.get("budget_formula"):

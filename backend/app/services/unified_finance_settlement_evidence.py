@@ -669,6 +669,30 @@ def verified_service_actual(index, oid, category, actual):
             'source_ids': [key for _, key in rows], 'coverage': 'stored_order_actual_equals_all_matched_bills'}
 
 
+def _installation_original(packet, proof, bill, order):
+    """Read the two original service operands. Missing concessions are never inferred."""
+    paid = proof['amount_cents']
+    if 'service_original' not in proof:
+        return paid, None
+    row = proof['service_original']
+    if not isinstance(row, dict):
+        return None, None
+    sha = row.get('document_sha256')
+    doc = packet.get('documents', {}).get(sha) or {}
+    gross, discount = row.get('gross_cents'), row.get('random_discount_cents')
+    if (not isinstance(sha, str) or not re.fullmatch('[a-f0-9]{64}', sha)
+            or doc.get('verified_original') is not True or doc.get('kind') != 'wanshifu_annual'
+            or sha == proof['document_sha256'] or type(row.get('line')) is not int or row['line'] < 1
+            or not row.get('service_no') or row['service_no'] != bill.get('wsf_order_no')
+            or bill.get('service_type') != '家具|安装' or row.get('primary_only') is not True
+            or cents(order.get('refund_amount')) != 0
+            or any(type(v) is not int for v in (gross, discount, paid, row.get('cash_cents')))
+            or discount < 0 or paid <= 0 or gross != paid + discount or row['cash_cents'] != paid
+            or cents(bill.get('service_fee')) != gross):
+        return None, None
+    return gross, row
+
+
 def clear_phone_installations(n):
     """Apply signed, previously reviewed mobile receipts against one final service component.
 
@@ -684,6 +708,11 @@ def clear_phone_installations(n):
         raise ValueError('installation_receipt_digest')
     for field in ('flow_id', 'service_id', 'order_id', 'transaction_no', 'source_line'):
         if len({p[field] for p in receipts}) != len(receipts):
+            raise ValueError('installation_receipt_duplicate')
+    originals = [p['service_original'] for p in receipts if isinstance(p.get('service_original'), dict)]
+    for refs in ([(v.get('document_sha256'), v.get('line')) for v in originals],
+                 [v.get('service_no') for v in originals]):
+        if len(refs) != len(set(refs)):
             raise ValueError('installation_receipt_duplicate')
     t = n.tables
     for proof in receipts:
@@ -705,19 +734,20 @@ def clear_phone_installations(n):
             continue
         flow, component, order, candidate = sources[0], costs[0], orders[0], overlaps[0]
         bill, review = bills[0]
-        if (review.get('state') not in ('verified_auto', 'explicit_reference') or not review.get('allow_cost_write')
+        gross, original = _installation_original(packet, proof, bill, order)
+        if (gross is None or review.get('state') not in ('verified_auto', 'explicit_reference') or not review.get('allow_cost_write')
                 or bill['id'] != proof['service_id'] or bill.get('status') != '交易成功'
-                or cents(bill.get('net_amount')) != amount or not _installation_service(bill)
+                or cents(bill.get('net_amount')) != gross or not _installation_service(bill)
                 or not iso_day(bill.get('finished_time')) or iso_day(bill['finished_time']) > n.as_of
                 or order['id'] != proof['order_id'] or order.get('status') != 'signed'
-                or order.get('is_refill') or cents(order.get('actual_install')) != amount
+                or order.get('is_refill') or cents(order.get('actual_install')) != gross
                 or (oid, 'install') in n.service_holds or len(component.get('actuals', [])) != 1):
             continue
         actual = component['actuals'][0]
         basis = actual.get('evidence') or {}
         if (basis.get('source') != 'matched_original_service_bills'
                 or basis.get('source_ids') != [f"wanshifu_orders:{bill['id']}"]
-                or not actual.get('final') or actual.get('amount_cents') != amount
+                or not actual.get('final') or actual.get('amount_cents') != gross
                 or type(amount) is not int or amount <= 0
                 or event['amount_cents'] != -amount or event.get('transfer_id')
                 or event['account_id'] != 'account:主力号' or flow['id'] != proof['flow_id']
@@ -744,6 +774,15 @@ def clear_phone_installations(n):
                 continue
         elif candidate['source_id'] != event['source_id']:
             continue
+        if original:
+            if (component['quantity'] != 1 or actual.get('quantity') != 1
+                    or sum(v.get('related_order_no') == proof['merchant_no'] for v in t['alipay_flows']) != 1
+                    or sum(v.get('wsf_order_no') == original['service_no'] for v in t['wanshifu_orders']) != 1):
+                continue
+            # Preserve the source bill. Feishu receives both original signed lines;
+            # the independent comparison uses the verified mobile payment.
+            actual['amount_cents'] = amount
+            component['source_basis']['installation_original'] = dict(original)
         n.allocate_payment(event, component['id'], amount, component['id'] + ':phone')
         n.n['period_expense_candidates'].remove(candidate)
         n.n['gaps'] = [r for r in n.n['gaps'] if not (
