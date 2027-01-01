@@ -117,6 +117,9 @@ def classify(db, flow):
             return 'aftersales'
         if re.search(r'客户返款|客户返费|女士返款|退差价', remark):
             return 'refund'
+        from app.services.accessory_capture_service import board_purchase_with_freight
+        if board_purchase_with_freight(remark) and not sm._matches(flow.counterparty or "", sm.LOGISTICS_KEYS):
+            return None  # Keep the complete payment for the purchase router.
         desc = ' '.join((remark, flow.counterparty or ''))
         if sm._matches(desc, sm.LOGISTICS_KEYS) or re.search(r'运费|安装费|送装|送货费|闪装家居|货拉拉', desc):
             return 'logistics'

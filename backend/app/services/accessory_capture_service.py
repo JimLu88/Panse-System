@@ -33,9 +33,23 @@ def _purchase_text(p: PartPurchase) -> str:
     return f"{p.material_name or ''} {p.remark or ''} {p.spec or ''}"
 
 
+def board_purchase_with_freight(name: str) -> bool:
+    """Recognize an itemized board purchase. This gives neither a SKU nor an order."""
+    text = re.sub(r"\s+", "", name or "")
+    if re.search(r"退款|售后|维修|退回|退货|仅付|单付|另付|只付|单独|仅运费|补运费|到付|叉车|拆装|安装|送装|配送费|快递|代付|样品|打样", text):
+        return False
+    if not re.search(r"(?:大板|木皮|贴皮|海洋板|多层板)", text):
+        return False
+    if not re.search(r"(?<![\d.])[1-9]\d*(?:张|块)", text):
+        return False
+    return bool(re.search(r"(?:含|[+＋])运费", text))
+
+
 def service_payment(name: str) -> bool:
     """An installation or delivery description is not a material identity."""
-    return any(k in name for k in ("送装", "拆装", "返货", "叉车费", "安装费", "物流费", "运费", "配送费"))
+    if board_purchase_with_freight(name):
+        return False
+    return any(k in name for k in ("补发安装", "送装", "拆装", "返货", "叉车费", "安装费", "物流费", "运费", "配送费"))
 
 
 def receipt_material(name: str, materials) -> str | None:

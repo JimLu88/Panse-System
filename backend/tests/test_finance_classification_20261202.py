@@ -173,3 +173,27 @@ def test_mobile_debit_rejects_ambiguous_or_owned_receipt(db_session):
     assert mixed.paired_transfer(db_session, a)
     flow(db_session, 'mirror', '-1.01', account='企业号')
     assert not mixed.paired_transfer(db_session, a)
+
+def test_itemized_material_and_freight_go_to_one_purchase(db_session):
+    from app.services.alipay_flow_router_service import create_purchases_from_unclassified
+    from app.models.order import PartPurchase
+    from sqlalchemy import select
+    db = db_session
+    for n, memo in enumerate(("大板5块-含运费", "9mm 12张贴皮1440 买木皮+运费", "大板 5 块-不含运费")):
+        f = flow(db, f"mixed-{n}", -1340, memo)
+        assert mixed.classify(db, f) is None
+    assert create_purchases_from_unclassified(db) == 3
+    assert create_purchases_from_unclassified(db) == 0
+    rows = db.scalars(select(PartPurchase)).all()
+    assert len(rows)==3 and all(p.total_amount==D("1340") and not p.material_code for p in rows)
+
+
+def test_itemized_boards_do_not_override_freight_only_or_refunds(db_session):
+    from app.services.accessory_capture_service import board_purchase_with_freight, service_payment
+    for n, memo in enumerate(("大板5块运费", "多层板3张另付运费", "木皮5张只付运费", "木皮12张补运费",
+                              "贴皮12张+运费退款", "顶柜玻璃补发安装", "大板含运费")):
+        assert not board_purchase_with_freight(memo)
+        assert service_payment(memo)
+    assert mixed.classify(db_session, flow(db_session,"freight", -50,"大板5块运费"))=="logistics"
+    assert mixed.classify(db_session, flow(db_session,"refund", -50,"贴皮12张+运费退款"))=="refund"
+    assert mixed.classify(db_session, flow(db_session,"courier",-50,"大板5块含运费","德邦"))=="logistics"
