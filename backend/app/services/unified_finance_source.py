@@ -2211,6 +2211,10 @@ class _Normalizer:
             if not peer_id:
                 continue
             peer=self.cash_by_id.get(f"alipay:{peer_id}")
+            basis = event["direction_basis"]
+            if basis.get("basis") == "statement_transfer_credit":
+                event["original_related_order_id"] = event["related_order_id"]
+                event["related_order_id"] = basis["verified_reference"]
             if (not peer or peer.get("transfer_id") or event.get("transfer_id")
                     or peer["amount_cents"]!=-event["amount_cents"] or peer["account_id"]==event["account_id"]
                     or event.get("related_order_id")!=peer.get("transaction_no")):
@@ -2218,7 +2222,8 @@ class _Normalizer:
             for side in (event,peer):
                 side["transfer_id"]="transfer:"+_digest([event["id"],peer["id"]])[:20]
                 side["kind"]="internal_transfer"
-                side["pairing_basis"]="balance_credit_exact_peer_reference"
+                side["pairing_basis"] = ("original_cell_exact_peer_reference"
+                        if basis.get("basis") == "statement_transfer_credit" else "balance_credit_exact_peer_reference")
 
     def exact_payment(self, number, amount, *, account=None):
         if not number or amount is None or amount <= 0:

@@ -163,6 +163,7 @@ def migration_facts(tables, evidence, date_evidence):
             source_category="refund" if flow["reconciliation_type"]=="refund" else "internal_transfer" if paired else "pending_review",
             row=pos, previous_row=pos+1, previous_time=previous_time,
             reason="原表相邻两行的交易后余额增加，按收入方向核对资金，不增加销售")
+    _documented_transfers(facts, origins, flows, by_reference, incoming, tables)
     signed = facts["signed"]
     if not signed or any(a[0]+1!=b[0] or a[4]-a[3]!=b[4] or a[1]<b[1] for a,b in zip(signed,signed[1:])):
         raise ValueError("migration_balance_chain")
@@ -191,6 +192,104 @@ def migration_facts(tables, evidence, date_evidence):
             dates[key]=dict(row=pos, original_erp_transaction_time=stamp, transaction_time=day,
                 document_sha256=facts["sha256"], scope="statement_day_only")
     return incoming, dates, mirrors
+
+
+
+def transfer_source_digest(flow):
+    """Bind both raw legs, including the old reference, without exporting account numbers."""
+    from app.services.unified_finance_source import _digest
+    bound = {k:flow.get(k) for k in (
+        "id", "account", "transaction_no", "transaction_time", "transaction_type", "amount",
+        "balance", "related_order_no", "counterparty", "remark", "platform_order_no",
+        "reconciliation_status", "reconciliation_type")}
+    if bound["transaction_time"]:
+        value = datetime.fromisoformat(bound["transaction_time"])
+        if value.tzinfo:
+            bound["transaction_time"] = value.astimezone(_CHINA).isoformat()
+    return _digest(bound)
+
+
+def transfer_cell_digest(document_hash, source, proof):
+    """Freeze the workbook cell address with the independently imported receipt row."""
+    from app.services.unified_finance_source import _digest
+    return _digest([document_hash, source, "G", proof["reference_row"], proof["reference"]])
+
+
+def _documented_transfers(statement, origins, flows, by_reference, incoming, tables):
+    """Use individually reconciled cells. Never shift a column at runtime or match by date alone."""
+    reserved = {v["peer_id"] for v in incoming.values() if v.get("peer_id")}
+    if not statement.get("transfer_cells"):
+        return
+    claimed_numbers = {r.get("alipay_flow_no") for rows in tables.values() for r in rows
+                       if r.get("alipay_flow_no")}
+    claimed_numbers.update(r.get("pay_no") for r in tables.get("prepay_ledgers", []))
+    claimed_ids = {r.get("alipay_flow_id") for rows in tables.values() for r in rows
+                   if r.get("alipay_flow_id")}
+    claimed_ids.update(r.get("flow_id") for r in tables.get("supplier_bill_payments", []))
+    from collections import Counter
+    numbers = Counter(str(v.get("transaction_no") or "").split("_", 1)[0] for v in flows.values())
+    used, cells, receipt_rows = set(), set(), set()
+    for proof in statement.get("transfer_cells", []):
+        key, peer_id = proof["receipt_id"], proof["payment_id"]
+        flow, peer = flows.get(key, {}), flows.get(peer_id, {})
+        item = origins.get(key, {})
+        src = item.get("source", {})
+        pos, ref_row = proof["receipt_row"], proof["reference_row"]
+        tx = proof["reference"]
+        amount = money_cents(flow.get("amount"))
+        balance = money_cents(flow.get("balance"))
+        if (type(key) is not int or type(peer_id) is not int or key in used or peer_id in reserved
+                or type(pos) is not int or type(ref_row) is not int or min(pos, ref_row) < 3
+                or pos in receipt_rows or ref_row in cells
+                or proof.get("cell_digest") != transfer_cell_digest(statement["sha256"], src, proof)
+                or proof["document_id"] != src.get("document_id")
+                or _invalid_source_row(flow, item, src, pos) or flow.get("transaction_type") != "转账"
+                or flow.get("reconciliation_type") != "customer_payment"
+                or peer.get("account") not in ("主力号", "佳宝号")
+                or peer.get("transaction_type") not in ("转账红包", "手机账单支出")
+                or peer.get("reconciliation_type") != "internal_transfer"
+                or peer.get("balance") is not None or peer.get("related_order_no")
+                or any(v.get("platform_order_no") or v.get("reconciliation_status") != "open"
+                       for v in (flow,peer))
+                or not isinstance(tx, str) or not tx.isdigit() or not flow.get("transaction_no")
+                or key in claimed_ids or peer_id in claimed_ids
+                or tx in claimed_numbers or flow["transaction_no"] in claimed_numbers
+                or numbers[tx] != 1 or numbers[flow["transaction_no"]] != 1
+                or by_reference.get(tx) != [peer]
+                or by_reference.get(flow["transaction_no"]) != [flow]
+                or not amount or amount >= 0 or amount != money_cents(peer.get("amount"))
+                or amount != item.get("expected_amount_cents") or -amount != money_cents(src.get("original_amount"))
+                or balance is None or balance != money_cents(src.get("original_balance"))
+                or balance != item.get("expected_balance_cents")
+                or transfer_source_digest(flow) != proof["receipt_digest"]
+                or transfer_source_digest(peer) != proof["payment_digest"]):
+            raise ValueError("migration_transfer_cell_stale")
+        if not peer.get("transaction_time") or not src.get("original_transaction_time"):
+            raise ValueError("migration_transfer_cell_time")
+        when = datetime.fromisoformat(src["original_transaction_time"])
+        paid = datetime.fromisoformat(peer["transaction_time"])
+        if paid.tzinfo is None:
+            raise ValueError("migration_transfer_cell_timezone")
+        paid = paid.astimezone(_CHINA).replace(tzinfo=None)
+        if (when.tzinfo is not None or type(proof["elapsed_seconds"]) is not int
+                or when.date() != paid.date() or when < paid or not tx.startswith(when.strftime("%Y%m%d"))
+                or (when-paid).total_seconds() != proof["elapsed_seconds"]):
+            raise ValueError("migration_transfer_cell_time")
+        prior = incoming.get(key)
+        if prior and (prior.get("peer_id") or prior["amount_cents"] != -amount):
+            raise ValueError("migration_transfer_cell_conflict")
+        used.add(key)
+        reserved.add(peer_id)
+        cells.add(ref_row)
+        receipt_rows.add(pos)
+        incoming[key] = {
+            **(prior or {}), "row":pos, "reference_row":ref_row,
+            "original_amount_cents":amount, "amount_cents":-amount,
+            "document_sha256":statement["sha256"], "peer_id":peer_id,
+            "source_category":"internal_transfer", "basis":"statement_transfer_credit",
+            "verified_reference":tx,
+            "reason":f"原账第{pos}行收款与第{ref_row}行关联单号及付款流水逐笔核实，内部本金不计销售或费用",
+        }
 
 
 def _invalid_source_row(flow, original, src, pos):

@@ -716,7 +716,7 @@ NODES += [
     node('finance.unified_checkpoint','分表耐久检查点','sync','逐表所有权/pending/原子清单','services/unified_finance_checkpoint.py','','写前意图必须落盘；崩溃后先按原记录回读，不重复创建。'),
 ]
 EDGES += [
-    edge('finance.unified_source','finance.unified_cash_bridge','迁移原账余额与日期','同号同额同余额绑定原表，冲突停用','企业号按原表日，退款镜像仅计一次。个人号按连续余额复核方向，不凭相似备注核销。','services/unified_finance_cash_direction.py','def migration_facts'),
+    edge('finance.unified_source','finance.unified_cash_bridge','迁移原账余额与日期','同号同额同余额绑定原表，冲突停用','企业号按原表日，退款镜像仅计一次。个人号按连续余额或逐笔核验证据复核方向。迁移错列只取已核单元格、唯一转出和等额收款，保留导入原值。','services/unified_finance_cash_direction.py','def migration_facts'),
     edge('finance.unified_engine','finance.unified_cash_bridge','核对每月收支与账面利润','原流水与订单分开','按完工期留存错挂安装费。暂计收入仅影响经营报表，不写收款。','services/unified_finance_engine.py','def calculate'),
     edge('finance.unified_cash_bridge','finance.unified_formula_extra','飞书计算后回传','核对批次、行标识、金额和空值','收支、库存、暂计、应收付逐项比对，凭证失效不展示。','services/unified_finance_bridge.py','def readback'),
     edge('finance.unified_engine','finance.unified_calculation_center','唯一费用组件投影分类月表','逐项原预估与实账已验证','不另外生成一套费用，待核付款独立列示','services/unified_finance_engine.py','def finish'),

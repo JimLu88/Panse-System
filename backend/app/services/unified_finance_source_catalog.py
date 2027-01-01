@@ -29,7 +29,7 @@ CATALOG_TABLE_COLUMNS = {
     'refill_records': ('id', 'order_no', 'refill_date', 'product_code', 'sku', 'qty', 'order_amount', 'refill_cost', 'refill_freight', 'platform_fee', 'commission', 'total_cost', 'supplier_payment', 'created_at'),
     'sales_daily_rollup': ('id', 'day', 'product_code', 'sku_code', 'platform', 'order_count', 'qty', 'revenue', 'cost', 'net_profit'),
     'suppliers': ('id', 'supplier_type', 'is_active', 'created_at'),
-    'delivery_notes': ('id', 'supplier_id', 'note_no', 'delivery_date', 'total_amount', 'status', 'reconciled_at', 'paid_at', 'created_at'),
+    'delivery_notes': ('id', 'supplier_id', 'note_no', 'delivery_date', 'total_amount', 'status', 'reconciled_at', 'paid_at', 'created_at', 'alipay_flow_no'),
     'delivery_note_lines': ('id', 'delivery_note_id', 'line_no', 'unit', 'qty', 'unit_price', 'amount', 'matched_order_no'),
     'system_health_logs': ('id', 'check_name', 'status', 'duration_ms', 'created_at'),
     'scheduled_job_runs': ('id', 'job_id', 'status', 'duration_ms', 'started_at', 'completed_at'),

@@ -145,7 +145,7 @@ class FormulaCalculation:
                      and name in {"异常核查提示","规则核算商品分","原收入分","收入分","利润分","最保守利润分","常规核算利润分","净销售额","净利润","收入","利润","固定费用合计"})):
                 actual_name=name+"__g"+digest(["parity-v1",self.topology.generation])[:12]
             if key in ("calculation_16", "calculation_17", "calculation_19"):
-                actual_name=name+"__g"+digest(["statement-balance-v1",self.topology.generation])[:12]
+                actual_name=name+"__g"+digest(["statement-balance-v2-transfer-cell",self.topology.generation])[:12]
             if key=='foundation_25' or (key=='calculation_10' and name in ('待核销分','待核销','风险上限分','风险上限')):
                 actual_name=name+"__g"+digest(["clearing-ledger-v2-wallet-refunds",self.topology.generation])[:12]
             compiled={}
