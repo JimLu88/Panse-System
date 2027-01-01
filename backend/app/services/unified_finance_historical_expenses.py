@@ -266,6 +266,85 @@ def _reviewed_groups(n):
         n.claimed_expense_flows.add(cash['id'])
 
 
+def _settled_base_fees(n, eligible):
+    """Recover only an unambiguous service charge whose imported platform ID was blank."""
+    from app.services.unified_finance_classification import exact_settlement_mirrors
+    from app.services.unified_finance_pricing import iso_day
+    from app.services.unified_finance_platform_extras import statement_key
+
+    bills = defaultdict(list)
+    fees = defaultdict(list)
+    by_id = Counter()
+    for row in n.tables.get('order_settlements', []):
+        bills[row.get('order_no')].append(row)
+        by_id[row.get('id')] += 1
+    flows = n.tables.get('alipay_flows', [])
+    # The credit and its service debit share the original Alipay transaction number.
+    by_tx = defaultdict(list)
+    other_claims = {r['alipay_flow_no'] for table in ('after_sales', 'refill_records', 'daily_operations',
+        'part_purchases', 'outsourcing_expenses', 'brand_marketing', 'promotion_flows', 'orders')
+        for r in n.tables.get(table, []) if r.get('alipay_flow_no')}
+    pay_counts = Counter(r.get('pay_no') for r in n.tables.get('order_settlements', []))
+    flow_counts = Counter(f.get('id') for f in flows)
+    for f in flows:
+        by_tx[str(f.get('transaction_no') or '').split('_')[0]].append(f)
+        if f.get('account') != '企业号':
+            continue
+        code = str(f.get('related_order_no') or '')
+        if f.get('transaction_type') != '交易付款':
+            for oid in {f.get('platform_order_no'), code[5:] if code.startswith('T200P') else None}:
+                if oid:
+                    fees[oid].append(f)
+    consumed, targets = {}, {}
+    for record, order, _ in eligible.values():
+        oid = record.get('order_no')
+        if (not order or order.get('platform') != '淘宝' or order.get('status') != 'signed'
+                or amount(order.get('refund_amount')) != 0 or order.get('refund_status')
+                or not isinstance(oid, str) or not re.fullmatch(r'[0-9]{15,25}', oid)
+                or iso_day(record.get('refill_date')) != iso_day(order.get('order_date'))
+                or len(bills[oid]) != 2 or len(fees[oid]) != 1):
+            continue
+        flow = fees[oid][0]
+        number = flow.get('transaction_no')
+        text = str(flow.get('remark') or '')
+        if (flow.get('platform_order_no') or flow.get('related_order_no') != 'T200P' + oid
+                or flow.get('transaction_type') != '交易分账' or flow.get('reconciliation_type') != 'platform_fee'
+                or not number or number in other_claims or len(by_tx[number]) != 2 or flow_counts[flow.get('id')] != 1
+                or flow.get('balance') is None or not flow.get('transaction_time')
+                or not iso_day(order.get('order_date'))
+                or not text.endswith(f'基础软件服务费({oid})扣款')
+                or text.count('基础软件服务费') != 1 or any(k in text for k in ('返还', '退款', '冲正', '撤销'))
+                or set(re.findall(r'(?<![0-9])[0-9]{15,25}(?![0-9])', text)) != {oid}):
+            continue
+        lines = {r.get('entry_type'): r for r in bills[oid]}
+        if set(lines) != {'交易付款', '交易分账'}:
+            continue
+        sale, charge = lines['交易付款'], lines['交易分账']
+        credit, = (r for r in by_tx[number] if r is not flow)
+        gross = amount(order.get('paid_amount'))
+        if (credit.get('transaction_no') != number or credit.get('transaction_type') != '交易付款'
+                or credit.get('account') != '企业号' or credit.get('related_order_no') != 'T200P' + oid
+                or credit.get('platform_order_no') not in (None, '', oid)
+                or amount(credit.get('amount')) != gross or credit.get('balance') is None
+                or flow_counts[credit.get('id')] != 1 or sale.get('pay_no') != statement_key(credit)
+                or str(credit.get('transaction_time')) != str(sale.get('settle_time'))):
+            continue
+        if (not gross or amount(record.get('order_amount')) != gross or amount(sale.get('income')) != gross
+                or amount(sale.get('expense')) != 0 or not amount(charge.get('expense'))
+                or charge.get('remark') != text or any(r.get('source') != 'alipay' or not r.get('id')
+                    or by_id[r['id']] != 1 or not r.get('pay_no') or pay_counts[r['pay_no']] != 1
+                    or not iso_day(order.get('order_date')) <= (iso_day(r.get('settle_time')) or '') <= n.as_of
+                    for r in bills[oid])):
+            continue
+        ref = 'order_settlements:' + str(charge['id'])
+        consumed[ref] = oid
+        targets['alipay:' + str(flow['id'])] = ref
+    if not consumed:
+        return {}
+    return {key: link for key, link in exact_settlement_mirrors(n.tables, consumed).items()
+            if targets.get(key) == link['source_id']}
+
+
 def normalize(normalizer):
     n = normalizer
     records = n.tables.get('refill_records', [])
@@ -300,9 +379,12 @@ def normalize(normalizer):
         eligible[row['id']] = (row, matches[0] if valid_order or closed_payment_candidate else None, month)
 
     fee_events, fee_conflicts = defaultdict(list), set()
+    mirrored = _settled_base_fees(n, eligible)
     for flow in n.tables.get('alipay_flows', []):
         oid = str(flow.get('platform_order_no') or '')
         event = n.cash_by_id.get(f'alipay:{flow.get("id")}')
+        if not oid and event and event['id'] in mirrored:
+            oid = mirrored[event['id']]['order_id']
         text = str(flow.get('remark') or '')
         if (not event or event['account_id'] != 'account:企业号'
                 or flow.get('reconciliation_type') != 'platform_fee'
@@ -451,7 +533,9 @@ def normalize(normalizer):
                 component['actuals'] = [{'id': prefix + ':platform:' + e['id'], 'start': 0, 'quantity': 1,
                     'amount_cents': -e['amount_cents'], 'final': False,
                     'evidence': {'basis': 'exact_historical_platform_fee_original',
-                        'source_id': e['source_id'], 'cash_event_id': e['id']}} for e in fees]
+                        'source_id': e['source_id'], 'cash_event_id': e['id'],
+                        **({'settlement_source_id': mirrored[e['id']]['source_id']}
+                           if e['id'] in mirrored else {})}} for e in fees]
             for e in fees:
                 n.allocate_payment(e, component['id'], -e['amount_cents'], prefix + ':' + e['id'])
                 n.claimed_expense_flows.add(e['id'])

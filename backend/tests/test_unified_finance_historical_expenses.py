@@ -304,3 +304,74 @@ def test_historical_fees_share_original_rate_rule_and_visible_formulas():
     assert values['B:historical-expense:1:platform:formula']['核算分']==1060
     assert values['B:historical-expense:1:tax:formula']['核算分']==200
     assert not snap['normalized']['orders']
+
+def settled_fee_pair():
+    from app.services.unified_finance_platform_extras import statement_key
+    raw = source()
+    t = raw['tables']
+    order, = t['orders']
+    order.update(platform='淘宝', refund_amount='0')
+    t['refill_records'][0]['order_amount'] = '100'
+    no = order['order_no']
+    common = dict(account='企业号', transaction_time='2026-09-01T10:00:00',
+                  transaction_no='PAIR', related_order_no='T200P'+no)
+    credit = dict(common, id=2, transaction_type='交易付款', amount='100', balance='302',
+                  reconciliation_type='customer_payment')
+    fee = dict(common, id=3, transaction_type='交易分账', amount='-0.60', balance='301.40',
+               reconciliation_type='platform_fee', remark=f'原件 基础软件服务费({no})扣款')
+    t['alipay_flows'].extend([credit, fee])
+    t['order_settlements'] = [
+        dict(id=f['id'], order_no=no, source='alipay', settle_time=f['transaction_time'],
+             entry_type=f['transaction_type'], pay_no=statement_key(f), remark=f.get('remark'),
+             expense=expense, income=income)
+        for f, expense, income in ((credit,'0','100'), (fee,'0.60','0'))]
+    return raw
+
+
+def test_historical_exact_fee_mirror_clears_only_paid_portion():
+    raw = settled_fee_pair()
+    before = deepcopy(raw)
+    snap = build_snapshot(source=raw)
+    ds = calculate(snap)['datasets']
+    assert raw == before
+    fee, = [c for c in ds['components'] if c['category']=='platform']
+    assert fee['cost_cents']==260 and fee['paid_cents']==60 and fee['outstanding_cents']==200
+    assert not fee['all_confirmed']
+    assert fee['month']=='2026-07'
+    debit, = [r for r in ds['cash_treatment'] if r['id']=='alipay:3']
+    assert not debit['needs_review'] and debit['allocated_cents']==60 and debit['pending_cents']==0
+    component, = [c for c in historical(snap) if c['id']==fee['id']]
+    assert component['actuals'][0]['evidence']['settlement_source_id']=='order_settlements:3'
+
+
+@pytest.mark.parametrize('case', ['same_debit','suffix','second_charge','duplicate_bill','sale_id',
+    'credit_amount','cent','other_order','competing_id','wrong_time','reversed','refund','no_sale',
+    'no_bill','unrelated','wrong_label','missing_date','other_shop','other_ledger','cash_account','claimed_tx'])
+def test_historical_fee_requires_both_unique_mirrors(case):
+    raw = settled_fee_pair()
+    t = raw['tables']
+    _, credit, debit = t['alipay_flows']
+    sale, bill = t['order_settlements']
+    if case=='same_debit': t['alipay_flows'].append(dict(debit,id=4))
+    if case=='suffix': t['alipay_flows'].append(dict(debit,id=4,transaction_no='PAIR_1'))
+    if case=='second_charge': t['alipay_flows'].append(dict(debit,id=4,transaction_no='OTHER'))
+    if case=='duplicate_bill': t['order_settlements'].append(dict(bill,id=11))
+    if case=='sale_id': sale['pay_no']='OTHER'
+    if case=='credit_amount': credit['amount']='99.99'
+    if case=='cent': bill['expense']='0.59'
+    if case=='other_order': bill['order_no']='1000000000000000'
+    if case=='competing_id': debit['platform_order_no']='1000000000000000'
+    if case=='wrong_time': bill['settle_time']='2026-09-01T10:00:01'
+    if case=='reversed': bill['remark']=debit['remark']='返还'+debit['remark']
+    if case=='refund': t['orders'][0]['refund_amount']='0.01'
+    if case=='no_sale': t['alipay_flows'].remove(credit)
+    if case=='no_bill': t['order_settlements'].remove(bill)
+    if case=='unrelated': debit['related_order_no']='T200P1000000000000000'
+    if case=='wrong_label': bill['remark']='其他支出'
+    if case=='missing_date': sale['settle_time']=None
+    if case=='other_shop': t['orders'][0]['platform']='小红书'
+    if case=='other_ledger': sale['source']='wechat'
+    if case=='cash_account': debit['account']='主力号'
+    if case=='claimed_tx': t['part_purchases']=[dict(id=1,alipay_flow_no='PAIR')]
+    snap=build_snapshot(source=raw)
+    assert not any(a.get('payment_id')=='payment:alipay:3' for a in snap['normalized']['allocations'])
