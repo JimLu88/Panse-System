@@ -196,12 +196,31 @@ def _display_category(value):
 
 
 def _clearing_rows(result):
-    # Include a zero control for a fully returned payment only in the formula sheet.
+    # Fully cleared payments get a zero check only on the formula sheet.
     inputs=result.get('formula_inputs',{})
     events={r['id']:r for r in inputs.get('cash_events',[])}
     waiting={r['id']:dict(r) for r in result['datasets'].get('pending_clearings',[])}
     if len(waiting) != len(result['datasets'].get('pending_clearings',[])):
         raise ValueError('重复待核款项')
+    claims = set()
+    for debit in events.values():
+        parent = debit.get('principal_payment_id')
+        if not parent:
+            continue
+        principal = events.get(parent, {})
+        lines = principal.get('principal_receipts')
+        if not lines or parent in claims:
+            raise ValueError('历史本金缺原收款或重复核销')
+        claims.add(parent)
+        for item, label in ((principal,'历史本金'), (debit,'历史佣金')):
+            identity = 'historical-clearing:' + item['id']
+            if identity in waiting:
+                raise ValueError('历史核销重复')
+            waiting[identity] = dict(id=identity, month=item['date'][:7], category=label,
+                cash_event_id=item['id'], paid_evidence=True, pending_cents=0,
+                transaction_no=item['transaction_no'], name=label, treatment='核对原账余款为零，无需填写')
+    if claims != {k for k,r in events.items() if r.get('principal_receipts')}:
+        raise ValueError('历史本金缺独立费用流水')
     for payment in inputs.get('payments',[]):
         proof=payment.get('statement_refund') or {}
         identity=proof.get('clearing_id')
@@ -245,6 +264,14 @@ def build_rows(calc,result,snapshot=None):
         if eid in refs:
             clearing.append({'记录编号':calc.batch+':'+line['id'],'原流水关联':eid})
     seen=set()
+    for eid,event in events.items():
+        for receipt in event.get('principal_receipts', []):
+            ident, value = receipt['source_id'], receipt['amount_cents']
+            if ident in seen or not ident.startswith('order_settlements:') or type(value) is not int or value <= 0:
+                raise ValueError('历史本金收款重复或无效')
+            seen.add(ident)
+            clearing.append({**base({'id':'principal-proof:'+ident,'month':event['date'][:7]}),
+                '内容/订单':'本金收回 '+ident, '原流水关联':eid, '账单核销分':value, '付款分':0})
     for line in (snapshot or {}).get('normalized',{}).get('period_expense_candidates',[]):
         eid=line.get('cash_event_id')
         if eid not in refs or line.get('treatment')!='existing_accrual_settlement_not_new_expense':

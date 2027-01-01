@@ -409,6 +409,17 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             except ValueError as exc:
                 problems.append(str(exc))
         accounted = allocated + cleared + reserved + settled + budget
+        principal = event.get('principal_receipts')
+        if principal:
+            if (accounted or noncost or problems or candidates[identity] or paired
+                    or event.get('source_category') != 'refill_compensation'
+                    or len({r['source_id'] for r in principal}) != len(principal)
+                    or any(type(r['amount_cents']) is not int or r['amount_cents'] <= 0 for r in principal)
+                    or sum(r['amount_cents'] for r in principal) != amount):
+                problems.append('历史本金与已用款项或原收款不一致')
+            else:
+                noncost = amount
+                evidence.extend(r['source_id'] for r in principal)
         if not accounted and not problems and (event.get('kind') == 'internal_transfer' or rule['route'] == 'balance'):
             noncost = amount
         deposit = event.get('promotion_deposit')
@@ -435,6 +446,9 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
         parts = []
         shown = '内部划账' if paired else rule['category']
+        if principal and noncost and not problems:
+            shown = '历史本金已收回'
+            parts.append('逐单收款与本金付款一致，佣金单独核销')
         if any(c.get('id','').startswith('wallet-refund:') for c in clearings[identity]):
             shown = '原路退款' if not pending else '部分退款待核'
             parts.append('退款已对冲原付款，未退部分继续核对' if pending else '原付款已全部退回')

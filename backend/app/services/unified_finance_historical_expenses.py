@@ -86,6 +86,186 @@ def other_store_cents(event):
     return total
 
 
+def historical_cash_key(row):
+    from app.services.unified_finance_hash import canonical_digest
+    return canonical_digest([row.get(key) for key in (
+        'id', 'transaction_no', 'account', 'transaction_type', 'reconciliation_type',
+        'counterparty', 'remark', 'related_order_no')])
+
+
+def _reviewed_groups(n):
+    """Two original debits, explicit membership and one settled receipt per order.
+
+    The signed source identifies the group. Never select by a similar amount,
+    a payee name, or a calendar day. No order or transaction is created here.
+    """
+    from app.services.unified_finance_hash import canonical_digest
+    from app.services.unified_finance_pricing import iso_day
+    packet = n.source.get('cash_direction_evidence') or {}
+    checks = packet.get('historical_groups', [])
+    if not checks:
+        return
+    if packet.get('historical_digest') != canonical_digest(checks):
+        raise ValueError('historical_group_digest')
+    for keys in ([p[role]['flow_id'] for p in checks for role in ('principal','fee')],
+                 [(p['document_sha256'], p[role]['source_line']) for p in checks for role in ('principal','fee')],
+                 *([line[field] for p in checks for line in p['lines']]
+                   for field in ('record_id','order_no','receipt_id','pay_no'))):
+        if len(keys) != len(set(keys)):
+            raise ValueError('historical_group_reused')
+
+    tables = n.tables
+    def index(table, key):
+        result = defaultdict(list)
+        for row in tables.get(table, []):
+            result[row.get(key)].append(row)
+        return result
+    flows = index('alipay_flows','id')
+    transactions = Counter(str(v.get('transaction_no') or '').split('_')[0]
+                           for v in tables.get('alipay_flows', []))
+    details = index('refill_records','order_no')
+    referenced = index('refill_records','alipay_flow_no')
+    orders = index('orders','order_no')
+    settlements = index('order_settlements','order_no')
+    pay_refs = index('order_settlements','pay_no')
+    other_numbers, other_ids = set(), set()
+    for key in ('daily_operations', 'part_purchases', 'after_sales', 'orders', 'outsourcing_expenses',
+                'factory_settlement_payments', 'factory_orders', 'factory_reconciliations',
+                'promotion_flows', 'delivery_notes', 'after_sales_payment_links', 'packing_payment_allocations'):
+        for row in tables.get(key, []):
+            if row.get('alipay_flow_no'):
+                other_numbers.update(re.split(r'[;；,，\s]+', str(row['alipay_flow_no'])))
+            if row.get('alipay_flow_id'):
+                other_ids.add(row['alipay_flow_id'])
+    other_ids.update(r.get('flow_id') for r in tables.get('supplier_bill_payments', []))
+    other_numbers.update(r.get('pay_no') for r in tables.get('prepay_ledgers', []))
+    candidates = defaultdict(list)
+    for row in n.n['period_expense_candidates']:
+        candidates[row.get('cash_event_id')].append(row)
+
+    def wallet(entry):
+        fid = entry['flow_id']
+        key = f'alipay:{fid}'
+        event = n.cash_by_id.get(key)
+        if (not event or len(flows[fid]) != 1 or fid in other_ids
+                or key in n.budget_cash_ids or event.get('transfer_id') or event.get('possible_transfer')
+                or event.get('other_store_shares') or event.get('promotion_deposit')):
+            return
+        row = flows[fid][0]
+        tx = row.get('transaction_no')
+        if (not tx or transactions[tx] != 1 or tx in other_numbers or row.get('platform_order_no')
+                or row.get('wallet_recipient_conflict') or not row.get('counterparty')
+                or row.get('reconciliation_status') not in ('open','matched')
+                or row.get('account') != '主力号' or event['account_id'] != 'account:主力号'
+                or event.get('transaction_no') != tx or historical_cash_key(row) != entry.get('key')
+                or entry.get('state') != '交易成功' or entry.get('direction') != '支出'
+                or type(entry.get('source_line')) is not int or entry['source_line'] < 1
+                or type(entry.get('paid_cents')) is not int or entry['paid_cents'] <= 0
+                or event['amount_cents'] != -entry['paid_cents']
+                or money_cents(row.get('amount')) != event['amount_cents']
+                or event.get('date') != entry.get('paid_day') or not event.get('date')):
+            return
+        return row, event
+
+    def operands(line, day):
+        oid = line['order_no']
+        if (not oid or len(orders[oid]) != 1 or len(details[oid]) != 1
+                or type(line['gross_cents']) is not int or type(line['fee_cents']) is not int):
+            return
+        order, record = orders[oid][0], details[oid][0]
+        gross, commission = amount(record.get('order_amount')), amount(record.get('commission'))
+        if (not gross or not commission or record['id'] != line['record_id'] or order['id'] != line['order_id']
+                or iso_day(record.get('refill_date')) != day or iso_day(order.get('order_date')) != day
+                or order.get('status') != 'signed' or order.get('is_refill') is not True
+                or order.get('platform') != '淘宝'
+                or amount(order.get('paid_amount')) != gross or amount(order.get('refund_amount')) != 0
+                or gross != line['gross_cents'] or commission != line['fee_cents']):
+            return
+        receipts = [r for r in settlements[oid] if r.get('entry_type') not in ('交易分账','扣款')]
+        if len(receipts) != 1 or any(amount(v.get('income')) != 0 or not amount(v.get('expense'))
+                                     for v in settlements[oid] if v.get('entry_type') in ('交易分账','扣款')):
+            return
+        sale = receipts[0]
+        if ((sale.get('source'),sale.get('entry_type')) not in
+                (('alipay','交易付款'),('agent','交易收款'),('wechat','交易收款'))
+                or sale.get('id') != line['receipt_id'] or sale.get('pay_no') != line['pay_no']
+                or not line['pay_no'] or len(pay_refs[line['pay_no']]) != 1
+                or not day <= (iso_day(sale.get('settle_time')) or '') <= n.as_of
+                or amount(sale.get('income')) != gross or amount(sale.get('expense')) != 0):
+            return
+        return record
+
+    for proof in checks:
+        sha = proof['document_sha256']
+        if (not re.fullmatch('[a-f0-9]{64}', sha)
+                or packet.get('documents',{}).get(sha,{}).get('verified_original') is not True
+                or not proof['lines'] or not iso_day(proof.get('day'))):
+            continue
+        principal, charge = wallet(proof['principal']), wallet(proof['fee'])
+        if not principal or not charge:
+            continue
+        debit, cash = principal
+        fee, paid = charge
+        pending = candidates[paid['id']]
+        if candidates[cash['id']] or len(pending) > 1:
+            continue
+        if pending:
+            line = pending[0]
+            if (line.get('deduplication_confirmed') is not False or line.get('category') != '历史佣金'
+                    or line.get('source_id') != paid['source_id'] or line['id'] != 'cash-cost:'+str(fee['id'])
+                    or sum(g['id']=='expense_allocation_required:'+paid['id'] for g in n.n['gaps']) != 1
+                    or line.get('amount_cents') != -paid['amount_cents']
+                    or line.get('treatment') != 'existing_cost_reserve_pending_allocation'):
+                continue
+        if (cash['date'] != paid['date'] or cash['date'] < proof['day']
+                or debit['counterparty'] != fee['counterparty']
+                or debit.get('reconciliation_type') not in ('refill_transfer','refill_compensation')
+                or fee.get('reconciliation_type') not in ('refill_transfer','pending_review')
+                or referenced[debit['transaction_no']] or cash['id'] in n.claimed_expense_flows
+                or 'payment:'+cash['id'] in n.payment_ids):
+            continue
+        lines = proof['lines']
+        records = [operands(line, proof['day']) for line in lines]
+        if (not all(records) or sum(line['gross_cents'] for line in lines) != -cash['amount_cents']
+                or sum(line['fee_cents'] for line in lines) != -paid['amount_cents']):
+            continue
+        fee_no = fee['transaction_no']
+        linked = referenced[fee_no]
+        components = {f"historical-expense:{r['id']}:commission": amount(r['commission']) for r in records}
+        allocations = [a for a in n.n['allocations'] if a['component_id'] in components
+                       or a['payment_id'] == 'payment:'+paid['id']]
+        if linked:
+            if (len(linked) != len(records) or any(r.get('alipay_flow_no') != fee_no for r in records)
+                    or len(allocations) != len(components)
+                    or {a['component_id']:a['amount_cents'] for a in allocations} != components
+                    or any(a['payment_id'] != 'payment:'+paid['id'] for a in allocations)):
+                continue
+        else:
+            if (any(r.get('alipay_flow_no') for r in records) or allocations
+                    or (paid['id'] in n.claimed_expense_flows and not pending) or 'payment:'+paid['id'] in n.payment_ids
+                    or any(k not in n.components_by_id or n.components_by_id[k]['actuals']
+                           or n.components_by_id[k]['estimate_cents'] != value for k,value in components.items())):
+                continue
+            for key, value in components.items():
+                component = n.components_by_id[key]
+                component['actuals'] = [dict(id=key+':paid', start=0, quantity=1, amount_cents=value,
+                    final=True, evidence=dict(basis='verified_historical_fee_pair', cash_event_id=paid['id'],
+                        source_id=component['source_basis']['source_id'], original_transaction_no=fee_no))]
+                n.allocate_payment(paid, key, value, key)
+            n.claimed_expense_flows.add(paid['id'])
+            paid.update(kind='unclassified', source_category='historical_commission',
+                        historical_expense_original_category=paid.get('source_category'))
+        if pending:
+            n.n['period_expense_candidates'].remove(pending[0])
+            n.n['gaps'] = [r for r in n.n['gaps'] if r.get('id') != 'expense_allocation_required:'+paid['id']]
+        paid['principal_payment_id'] = cash['id']
+        cash.update(kind='unclassified', source_category='refill_compensation',
+                    historical_expense_original_category=debit['reconciliation_type'],
+                    principal_receipts=[dict(source_id='order_settlements:'+str(line['receipt_id']),
+                        amount_cents=line['gross_cents']) for line in lines])
+        n.claimed_expense_flows.add(cash['id'])
+
+
 def normalize(normalizer):
     n = normalizer
     records = n.tables.get('refill_records', [])
@@ -275,3 +455,4 @@ def normalize(normalizer):
             for e in fees:
                 n.allocate_payment(e, component['id'], -e['amount_cents'], prefix + ':' + e['id'])
                 n.claimed_expense_flows.add(e['id'])
+    _reviewed_groups(n)

@@ -24,6 +24,103 @@ def historical(snapshot):
     return [c for c in snapshot['normalized']['components'] if c['id'].startswith('historical-expense:')]
 
 
+def group_source(linked=False):
+    from app.services.unified_finance_hash import canonical_digest
+    from app.services.unified_finance_historical_expenses import historical_cash_key
+    raw = source()
+    t = raw['tables']
+    detail, = t['refill_records']
+    order, = t['orders']
+    order.update(platform='淘宝', refund_amount='0')
+    detail.update(order_amount='100', alipay_flow_no='PAY1' if linked else None)
+    fee, = t['alipay_flows']
+    fee.update(counterparty='原付款方', reconciliation_status='open')
+    debit = dict(fee, id=2, amount='-100', transaction_no='PAY2', reconciliation_type='refill_compensation')
+    t['alipay_flows'].append(debit)
+    t['order_settlements']=[dict(id=7,order_no=order['order_no'], source='wechat',
+        entry_type='交易收款',pay_no='W7',income='100',expense='0',settle_time='2026-08-10')]
+    def wallet(row, paid):
+        return dict(flow_id=row['id'], source_line=row['id'], paid_day='2026-08-03',
+            key=historical_cash_key(row), state='交易成功', direction='支出', paid_cents=paid)
+    pairs = [dict(document_sha256='a'*64, day='2026-07-01',
+        principal=wallet(debit,10000), fee=wallet(fee,1500), lines=[
+        dict(order_no=order['order_no'], order_id=1, record_id=1,
+             gross_cents=10000, fee_cents=1500, receipt_id=7, pay_no='W7')])]
+    return raw,dict(schema='panse.phone-repayment-evidence.v1', documents={'a'*64:{'verified_original':True}},
+                    historical_groups=pairs, historical_digest=canonical_digest(pairs))
+
+
+@pytest.mark.parametrize('linked', [True,False])
+def test_historical_pair_separate_zero_controls_and_no_additional_cost(linked):
+    from app.services.unified_finance_calculation_center import build_rows, expected_values
+    from tests.test_unified_finance_formula_extensions import calculation
+    raw, ev = group_source(linked)
+    original = deepcopy(raw)
+    before = calculate(build_snapshot(source=raw))
+    snap = build_snapshot(source=raw, cash_direction_evidence=ev)
+    result = calculate(snap)
+    assert raw == original
+    assert not result['datasets']['orders']
+    assert {c['id']:c['cost_cents'] for c in before['datasets']['components']} == {
+        c['id']:c['cost_cents'] for c in result['datasets']['components']}
+    cash = {r['id']:r for r in result['datasets']['cash_treatment']}
+    assert cash['alipay:1']['allocated_cents']==1500
+    assert cash['alipay:2']['noncost_cents']==10000 and not cash['alipay:2']['allocated_cents']
+    assert all(not r['needs_review'] for r in cash.values())
+    calc = calculation()
+    rows = build_rows(calc,result,snap)
+    assert {r['原流水关联'] for r in rows['foundation_25']} == {'alipay:1','alipay:2'}
+    assert {r['原流水关联']:r.get('账单核销分') for r in rows['foundation_12']} == {'alipay:1':None,'alipay:2':10000}
+    assert all(v['复核余款分']==0 for v in expected_values(calc,result)['foundation_25'].values())
+
+
+@pytest.mark.parametrize('case', ['fee_cent','gross_cent','stale_id','refund','dup_order','dup_receipt',
+    'dup_tx','missing','later','partial','closed','other_store','claimed','wrong_party','fee_elsewhere',
+    'principal_as_fee','no_doc','different_date','cross_account','wrong_payment','competing_return'])
+def test_historical_pair_no_guessing_missing_or_competing_evidence(case):
+    raw, ev = group_source()
+    t = raw['tables']
+    fee, principal = t['alipay_flows']
+    order, = t['orders']
+    detail, = t['refill_records']
+    sale, = t['order_settlements']
+    if case=='fee_cent': fee['amount']='-15.01'
+    if case=='gross_cent': principal['amount']='-99.99'
+    if case=='stale_id': sale['pay_no']='other'
+    if case=='refund': order['refund_amount']='0.01'
+    if case=='dup_order': t['orders'].append(dict(order,id=33))
+    if case=='dup_receipt': t['order_settlements'].append(dict(sale,id=77))
+    if case=='dup_tx': t['alipay_flows'].append(dict(principal,id=33))
+    if case=='competing_return': t['alipay_flows'].append(dict(principal,id=33,transaction_no='PAY2_1',amount='100'))
+    if case=='missing': t['order_settlements']=[]
+    if case=='later': sale['settle_time']='2027-01-03'
+    if case=='partial': sale['income']='99.99'
+    if case=='closed': order['status']='cancelled'
+    if case=='other_store': order['platform']='小红书'
+    if case=='claimed': t['supplier_bill_payments']=[dict(id=51,flow_id=2)]
+    if case=='wrong_party': principal['counterparty']='other'
+    if case=='fee_elsewhere': detail['alipay_flow_no']='PAY0'
+    if case=='principal_as_fee': detail['alipay_flow_no']='PAY2'
+    if case=='no_doc': ev['documents']={}
+    if case=='different_date': principal['transaction_time']='2026-08-04'
+    if case=='cross_account': principal['account']='企业号'
+    if case=='wrong_payment': fee['transaction_no']='X'
+    snap=build_snapshot(source=raw, cash_direction_evidence=ev)
+    assert not any(r.get('principal_receipts') for r in snap['normalized']['cash_events'])
+    assert not any(r.get('principal_payment_id') for r in snap['normalized']['cash_events'])
+
+
+def test_historical_pair_rejects_edited_or_reused_receipts():
+    from app.services.unified_finance_hash import canonical_digest
+    raw,ev=group_source()
+    ev['historical_groups'] *= 2
+    with pytest.raises(ValueError,match='historical_group_digest'):
+        build_snapshot(source=raw,cash_direction_evidence=ev)
+    ev['historical_digest']=canonical_digest(ev['historical_groups'])
+    with pytest.raises(ValueError,match='historical_group_reused'):
+        build_snapshot(source=raw,cash_direction_evidence=ev)
+
+
 def test_saved_details_once_principal_excluded_payment_clears_original_month():
     raw = source(); original = deepcopy(raw)
     snap = build_snapshot(source=raw); result = calculate(snap)
