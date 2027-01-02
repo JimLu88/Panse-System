@@ -442,7 +442,7 @@ EDGES = [
     edge('after.case','automation.alert','汇总售后应付与已核付款','单笔凭据一致并按原业务月汇总','只复核差异，不写订单、利润或流水','services/reconciliation_service.py','def run_aftersales_payout',kind='protect'),
     edge('after.payment','finance.profit','售后费用归集','真实赔付记录','不由图触发支付','services/order_financials.py','def extra_aftersales'),
     edge('after.return','finance.profit','全退已入库订单保留费用','全额退款且售后二次入库已确认，非补单','原打包、物流、安装、售后各计一次；不计成交数量，不写库存或付款','services/order_financials.py','def returned_refund_clause'),
-    edge('finance.mixed_purpose','settlement.payment','按用途保护非货款流水','供应商别名命中后先查用途、人工锁与核销状态','运费、打包、样品及其他专用分类不得改作木作；货款定金不销整月','services/factory_settlement_service.py','def route_alipay_settlements',kind='protect'),
+    edge('finance.mixed_purpose','settlement.payment','按用途保护非货款流水','供应商别名命中后先查用途、人工锁与核销状态，禁止仅凭别名改类，保留纯月份结清声明','运费、打包、样品及其他专用分类不得改作木作；货款定金即使写付清也不销整月','services/factory_settlement_service.py','def route_alipay_settlements',kind='protect'),
     edge('settlement.payment','settlement.reverse','按原支付记录冲销','明确反结算动作','不删除真实交易事实','services/factory_settlement_service.py','def reverse_settlement'),
     edge('settlement.period','finance.profit','期间口径','月/期间边界','锁定期间不能因结构分析重算','services/accounting_period_service.py',evidence='review'),
     edge('settlement.expense','finance.profit','期间费用归集','费用类型和日期','未分配费用不编造单件成本','services/order_financials.py','def accounting_summary',evidence='review'),

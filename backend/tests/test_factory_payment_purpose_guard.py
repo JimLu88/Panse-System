@@ -23,6 +23,13 @@ from app.services import factory_settlement_service as fss
     ("customer_payment", "4月打包费"),
     ("pending_review", "壹米滴答8月结算"),
     ("boguan_payment", "样品尾款"),
+    ("pending_review", "9月多层板18*3 9*6"),
+    ("pending_review", "9月板材结清"),
+    ("customer_payment", "柜子美容"),
+    ("other", "转账"),
+    (None, "10月打包泡面10套"),
+    (None, "10月家具维修已付清"),
+    (None, ""),
 ])
 def test_supplier_alias_does_not_own_every_charge(db_session, kind, note):
     db_session.add(FactorySupplierAlias(supplier="木作", alias="工厂甲"))
@@ -37,7 +44,13 @@ def test_supplier_alias_does_not_own_every_charge(db_session, kind, note):
         assert f.reconciliation_type == kind
 
 
-@pytest.mark.parametrize("note", ["5月货款定金", "6月货款结清含打包费", "6月货款未付清"])
+@pytest.mark.parametrize("note", ["10月货款定金结算", "10月货款定金已付清"])
+def test_settled_deposit_is_not_a_settled_month(note):
+    assert fss.parse_settlement_remark(note, year=2026)["action"] == "fee"
+
+
+@pytest.mark.parametrize("note", ["5月货款定金", "6月货款结清含打包费", "6月货款未付清",
+                                   "5月已付清", "四月已结清"])
 def test_goods_classification_kept(db_session, note):
     db_session.add(FactorySupplierAlias(supplier="木作", alias="工厂甲"))
     f = AlipayFlow(account="主力号", transaction_no="DEF", counterparty="工厂甲",

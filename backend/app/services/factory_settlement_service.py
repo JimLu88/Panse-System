@@ -365,7 +365,8 @@ def parse_settlement_remark(text: Optional[str], *, year: int) -> dict:
     months = sorted(set(months))
     # 杂费付的不是货款 → 不销货款账; 但"货款 + 结算/付清/结清"明确整月结清的仍销。
     is_goods_settle = "货款" in t and any(s in t for s in _SETTLE_STRONG)
-    if any(k in t for k in _FEE_KEYWORDS) and not is_goods_settle:
+    # “定金已付清”只证明这笔定金，不能解除整月应付。
+    if "定金" in t or (any(k in t for k in _FEE_KEYWORDS) and not is_goods_settle):
         return {"action": "fee", "months": months}
     if any(k in t for k in _NEG_KEYWORDS):
         return {"action": "unsettle", "months": months}
@@ -420,6 +421,13 @@ def route_alipay_settlements(db: Session, *, default_year: Optional[int] = None)
             if "货款" not in _txt or any(k in _txt for k in _FEE_KEYWORDS if k != "定金"):
                 continue
         if "货款" not in _txt:
+            # 混合收款人也代收材料、到付运费和维修。保留原有的纯月份
+            # 结清声明（如“四月已结清”），其他用途不能仅靠别名认领。
+            statement = re.sub(r"[\s,，。；;：:]+", "", f.remark or "")
+            statement = _CN_MONTH_RE.sub("", _MONTH_RE.sub("", statement))
+            if (not parsed["months"] or parsed["action"] != "settle"
+                    or statement not in _POS_KEYWORDS):
+                continue
             from app.services import mixed_account_classification as mixed, smart_matching_service as smart
             if mixed.purpose(f) or smart.is_service_payment(f) or smart._matches(f.remark, smart.LOGISTICS_KEYS + tuple(smart.SERVICE_PAYEES)):
                 continue
