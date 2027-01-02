@@ -241,3 +241,65 @@ def test_installation_on_confirmed_topup_only_clears_original_reserved_main(conf
     operands = [r for r in lines if '万师傅第34行' in r.get('内容/订单','')]
     assert sorted(r['实际分'] for r in operands) == [-1,7600]
     assert len({r['覆盖编号'] for r in operands}) == 1
+
+
+@pytest.mark.parametrize('case', [
+    'distinct', 'same_no', 'no_no', 'same_gross', 'same_net', 'unknown', 'install',
+    'hybrid', 'no_annual', 'refund', 'earlier', 'no_date', 'extra', 'conflicting_fee',
+    'not_finished', 'shared_payment', 'duplicate_no', 'same_id', 'transferred',
+])
+def test_first_install_and_independent_repair(case):
+    from copy import deepcopy
+    raw, ev = discounted()
+    t = raw['tables']
+    order_row, = t['orders']
+    order_row.update(ship_date='2026-06-29')
+    bill, = t['wanshifu_orders']
+    bill.update(created_time='2026-07-01', finished_time='2026-07-03T12:00:00+08:00')
+    repair = dict(bill, id=4, wsf_order_no='R4', service_type='家具|维修',
+                  net_amount='98', service_fee='98', match_method='name_city',
+                  created_time='2026-07-03T15:00:00+08:00', finished_time='2026-07-04')
+    t['wanshifu_orders'].append(repair)
+    proof, = ev['installation_receipts']
+    if case == 'same_no':
+        repair['wsf_order_no'] = 'S3'
+    elif case == 'same_id':
+        repair['id'] = 3
+    elif case == 'no_no':
+        repair['wsf_order_no'] = None
+    elif case in ('same_gross', 'same_net'):
+        repair['net_amount'] = repair['service_fee'] = '76' if case == 'same_gross' else '75.99'
+    elif case in ('unknown', 'install', 'hybrid'):
+        repair['service_type'] = {'unknown': '', 'install': '家具|安装', 'hybrid': '安装维修'}[case]
+    elif case == 'no_annual':
+        proof.pop('service_original')
+        proof['amount_cents'] = 7600
+        t['alipay_flows'][0]['amount'] = '-76'
+    elif case == 'refund':
+        order_row['refund_amount'] = '1'
+    elif case == 'earlier':
+        repair['created_time'] = '2026-07-03T11:59:59+08:00'
+    elif case == 'no_date':
+        repair['created_time'] = None
+    elif case == 'extra':
+        t['wanshifu_orders'].append(dict(bill, id=5, wsf_order_no='S5'))
+    elif case == 'conflicting_fee':
+        repair['service_fee'] = '99'
+    elif case == 'not_finished':
+        repair['status'] = '交易关闭'
+    elif case == 'shared_payment':
+        t['after_sales_payment_links'] = [dict(id=1, wanshifu_order_id=4, alipay_flow_id=1)]
+    elif case == 'duplicate_no':
+        t['wanshifu_orders'].append(dict(repair, id=5, matched_order_no=None))
+    elif case == 'transferred':
+        proof['service_order_no'] = 'O2'
+    ev['installation_digest'] = canonical_digest([proof])
+    before = deepcopy(raw)
+    snap = build_snapshot(source=raw, cash_direction_evidence=ev)
+    assert raw == before
+    if case == 'distinct':
+        row = component(calculate(snap), 'install')
+        assert row['paid_cents'] == row['cost_cents'] == 7599
+        assert len(snap['normalized']['allocations']) == 1
+    else:
+        assert not snap['normalized']['allocations']

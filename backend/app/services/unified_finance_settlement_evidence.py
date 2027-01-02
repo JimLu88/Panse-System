@@ -756,6 +756,46 @@ def _transferred_installation(n, proof, parent, service_order, component, gross)
             'factory_item_id': item['id'], 'coverage': 'confirmed_cost_on_primary_order'}}
 
 
+def _first_install_before_repair(n, bills, proof):
+    """Only separate an independently numbered later repair for this receipt.
+
+    Keep both original rows and all repair review flags in the source index.
+    The caller still validates the annual bill, mobile receipt and order cost.
+    """
+    if (len(bills) != 2 or not isinstance(proof.get('service_original'), dict)
+            or 'service_order_no' in proof):
+        return bills
+    primary = [pair for pair in bills if pair[0].get('id') == proof['service_id']]
+    if len(primary) != 1:
+        return bills
+    bill = primary[0][0]
+    repair = next(row for row, _ in bills if row is not bill)
+    no = repair.get('wsf_order_no')
+    fee = cents(repair.get('net_amount'))
+    if (bill.get('service_type') != '家具|安装' or repair.get('service_type') != '家具|维修'
+            or repair.get('status') != '交易成功' or repair.get('excluded')
+            or not isinstance(no, str) or not no.strip() or no != no.strip()
+            or no == bill.get('wsf_order_no')
+            or sum(r.get('wsf_order_no') == no for r in n.tables['wanshifu_orders']) != 1
+            or not fee or fee < 0 or fee != cents(repair.get('service_fee'))
+            or fee in (proof['amount_cents'], cents(bill.get('net_amount')))):
+        return bills
+    local = timezone(timedelta(hours=8))
+
+    def stamp(value):
+        dt = datetime.fromisoformat(str(value))
+        return dt.replace(tzinfo=local) if dt.tzinfo is None else dt.astimezone(local)
+
+    try:
+        start, end, followup, finish = (stamp(row.get(key)) for row in (bill, repair)
+                                        for key in ('created_time', 'finished_time'))
+    except (ValueError, OverflowError):
+        return bills
+    if not (start <= end < followup <= finish and finish.date().isoformat() <= n.as_of):
+        return bills
+    return primary
+
+
 def clear_phone_installations(n):
     """Apply signed, previously reviewed mobile receipts against one final service component.
 
@@ -791,6 +831,7 @@ def clear_phone_installations(n):
                    str(r.get('transaction_no') or '').startswith(tx + '_') or
                    (r.get('platform_order_no') in (oid, service_oid) and r.get('reconciliation_type') == 'install')]
         bills = n.install_review_by_order.get(service_oid, [])
+        bills = _first_install_before_repair(n, bills, proof)
         costs = [r for r in n.n['components'] if r.get('order_id') == oid and r['category'] == 'install']
         orders = [r for r in t.get('orders', []) if r.get('order_no') == oid]
         overlaps = [r for r in n.n['period_expense_candidates'] if r.get('cash_event_id') == eid]

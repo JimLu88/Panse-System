@@ -738,7 +738,7 @@ EDGES += [
     edge('finance.unified_classification','finance.unified_directory','规则与流水去向投影到原有独立表','foundation_24与foundation_02共用本批结果','不新建重复账套，原批次保留','services/unified_finance_directory.py','def foundation_rows'),
     edge('finance.unified_source','finance.unified_price_formula','本单配件明细优先并逐项加总','单件、无组合子单、有效明细合计等于已保存估值','保留原SKU价格；不冒认实付；整项参考额同步替换配件避免补回差额','services/unified_finance_source.py','def physical'),
     edge('finance.unified_settlement_evidence','finance.unified_source','已有费用与同笔全额退款核销','精确付款凭据；购买退款另核原交易复合号、平台号、同账户对方时间及全额金额','不猜订单；佳宝历史购买退款排除销售单，个人往来不新增费用，待核杂费只冲回同笔；旧数据不改','services/unified_finance_source.py','def normalize_flow_expenses'),
-    edge('finance.unified_settlement_evidence','finance.unified_engine','已付但逐单分配待核','现金已记录且未新增同额费用；万师傅首装凭原单、立减与唯一实付核销','未付合计与预计资金暂不出最终数；不能把已付钱再扣一次','services/unified_finance_engine.py','def calculate',kind='protect'),
+    edge('finance.unified_settlement_evidence','finance.unified_engine','已付但逐单分配待核','现金已记录且未新增同额费用；万师傅首装凭原单、立减与唯一实付核销，独立编号且金额不同的后续维修保留原核对状态','未付合计与预计资金暂不出最终数；不能把已付钱再扣一次','services/unified_finance_engine.py','def calculate',kind='protect'),
     edge('finance.unified_settlement_evidence','finance.unified_cases','购买退款误报有据关闭','原始凭据重验与真实核销结果同时通过','仅报错消失不能关闭；退款撤销或冲突重新核查，旧数据不改','services/unified_finance_cases.py','def _purchase_refund_order_resolved',kind='protect'),
     edge('finance.unified_source','finance.unified_inventory','真实库存与采购原件','仓库/物料/规格/单位明确','支付不等于领用；不得凭SKU近似字符串认定库存批次','services/unified_finance_inventory.py'),
     edge('finance.unified_inventory','finance.unified_inventory_bridge','整数分分摊进入飞书公式','相同领用与组件覆盖有据','退回追原领用，缺剩余分位不按零覆盖','services/unified_finance_inventory_bridge.py'),
