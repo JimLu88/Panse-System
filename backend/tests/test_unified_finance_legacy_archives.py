@@ -9,6 +9,50 @@ from app.services import unified_finance_period_control as pc
 from app.services.unified_finance_source import build_snapshot
 
 
+@pytest.mark.parametrize("case", ["exact", "duplicate", "other_key", "other_source", "time", "merchant",
+                                  "expense", "other_type", "other_order", "already_correct"])
+def test_verified_time_follows_only_the_original_payment_mirror(case):
+    from tests.test_unified_finance_order_rules import _base_raw, _order
+    from app.services.unified_finance_platform_extras import statement_key
+    oid = "202607109001"
+    raw = _base_raw([_order(oid, paid_amount="2766.94", refund_amount="2796.94")])
+    tables = raw["tables"]
+    docs, _ = fixture()
+    tables["imported_files"] = docs["imported_files"]
+    original = "2026-07-31T18:11:09+08:00"
+    stored = "2026-08-01T02:11:09+08:00"
+    flow = dict(id=1, account="企业号", transaction_type="交易付款", reconciliation_type="customer_payment",
+                transaction_time=stored, amount="2796.94", balance="3000.00", platform_order_no=oid,
+                related_order_no="T200P"+oid, transaction_no="10001")
+    if case == "merchant":
+        flow["related_order_no"] = "T200P9999"
+    tables["alipay_flows"] = [flow, dict(flow, id=2, transaction_type="交易退款", reconciliation_type="refund",
+        transaction_time="2026-08-04T10:00:00+08:00", amount="-2796.94", balance="203.06")]
+    line = dict(id=10, order_no=oid, source="alipay", pay_no=statement_key(flow), entry_type="交易付款",
+                income="2796.94", expense="0.00", settle_time=stored)
+    line.update({"other_key":dict(pay_no="ali:wrong"), "other_source":dict(source="statement"),
+                 "time":dict(settle_time=stored.replace("09+", "10+")), "expense":dict(expense="0.01"),
+                 "other_type":dict(entry_type="交易分账"), "other_order":dict(order_no="9999"),
+                 "already_correct":dict(settle_time=original)}.get(case, {}))
+    tables["order_settlements"] = [line]
+    if case == "duplicate":
+        tables["order_settlements"].append(dict(line, id=11))
+    identity = next(key for key, rows in pc._enterprise_keys(tables).items() if rows == [flow])
+    proof = dict(bindings=[[1, tables["imported_files"][0]["file_hash"], 2,
+                            tables["imported_files"][1]["file_hash"]]],
+                 dates=[[1, pc.digest(identity), stored, original, 1, 6]])
+    evidence = dict(schema="panse.phone-repayment-evidence.v1", enterprise_archive=dict(proof, digest=pc.digest(proof)))
+    before = deepcopy(tables)
+    snap = build_snapshot(source=raw, as_of="2026-08-31", cash_direction_evidence=evidence)
+    assert snap["tables"] == before == tables
+    decisions = [r for r in snap["normalized"]["manual_decisions"]
+                 if r.get("decision") == "verified_refunded_gross_overrides_legacy_paid"]
+    expected = case in ("exact", "already_correct")
+    assert len(decisions) == int(expected)
+    assert any(r["code"] == "refund_exceeds_receipt" for r in snap["normalized"]["gaps"]) != expected
+    assert build_snapshot(source=snap)["normalized"]["manual_decisions"] == snap["normalized"]["manual_decisions"]
+
+
 def archive(tag, day, bad_sum=False):
     data = (f'#支付宝账务明细查询\n#账号：[{tag}]\n'
             f'起始时间:2026-{day} 00:00:00\n结束时间:2026-{day} 23:59:59\n'

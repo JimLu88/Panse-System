@@ -1,6 +1,6 @@
 {
   "version": "2026-12-05.phone-repayment-direction",
-  "reviewed_at": "2027-01-02T10:45:43.759876+00:00",
+  "reviewed_at": "2027-01-02T11:03:33.461054+00:00",
   "sources": {
     "backend/app/api/admin.py": "40d3018ce3c274ba1fa2c7da661346d703778f16f93a1c7a7f3df13319d7b576",
     "backend/app/api/campaigns.py": "3c5500e5815ccb56ad2bcb99cacc99df800b8e7942cc02103b68c73c4fd7633c",
@@ -239,7 +239,7 @@
     "backend/app/services/unified_finance_order_rules.py": "8df132b1ba41b3cc231a74deae962f0405119ff49d1048ff16c51be54c33c8e3",
     "backend/app/services/unified_finance_parameters.py": "16d03f941b6345dc18c7bb51e2459c8d28cec234978d006a5cc194e712948555",
     "backend/app/services/unified_finance_partition_directory.py": "79e217d2bbe775439994134a0e579f4fc2d7495ac3d7f8c6a75b93eba352277a",
-    "backend/app/services/unified_finance_period_control.py": "d421a153d36857d69898d2a4487980baea240e1d8de4bdde37f4b5535768ec3a",
+    "backend/app/services/unified_finance_period_control.py": "d93ce4cb2dae811d9176e31cebf0e73e31870007ad575014db7c08765285b9b9",
     "backend/app/services/unified_finance_pipeline.py": "6c868d2923e21de9d6c0b6e04841bcdaf2e78460ac2e017b7822d1f019ff1009",
     "backend/app/services/unified_finance_platform_extras.py": "e5047bd545b95e50d70593a538f3ff5d00cae96e114e4ff64d4dd71cc2c30731",
     "backend/app/services/unified_finance_price_formulas.py": "5e1ae579b7222d9992338a965a8824a8a47f5fda50bd755ec83c10dcbe9150a4",
@@ -253,7 +253,7 @@
     "backend/app/services/unified_finance_schema.py": "61b82b8f70f24ce02e6834e215b644eaed01299990d828a15c59b5761c827521",
     "backend/app/services/unified_finance_settlement_evidence.py": "f8ac3e0f0a099df7661f59a433897ebbdb8049c88e3d8e66477912358d7c1725",
     "backend/app/services/unified_finance_sharding.py": "2ca79cf320e3efc6d0246da882584784a18cc5a6079795e204adce7cdb1887f6",
-    "backend/app/services/unified_finance_source.py": "65cfad24fe92799ceab73b561d3f9e7c80e5e7176f7066a3ecbe435886dc970c",
+    "backend/app/services/unified_finance_source.py": "d9a78d9c12c8ac5320910b6d4df78717887a14a728112f8bfd1651e16f6a7304",
     "backend/app/services/unified_finance_source_catalog.py": "49d0681b2e0e02d1c3b0dcc98e5c92d6e468c1edc3f8a827f1e1df059d58d1e4",
     "backend/app/services/unified_finance_store.py": "333ec6d6c18627623a3341f16fa278efced81df57caae61fa0b05e325837976f",
     "backend/app/services/unified_finance_triggers.py": "92e4828413ef9d8301fd22902c44889fa84cecdaa3ff70cb97e34ac2168f253b",

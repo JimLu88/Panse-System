@@ -465,6 +465,7 @@ class _Normalizer:
         if original_dates.keys() & (self.statement_dates.keys() | self.statement_mirrors.keys() | self.cash_date_overrides.keys()):
             raise ValueError("enterprise_date_overlap")
         self.statement_dates.update(original_dates)
+        self._mirror_times = self._archive_mirror_times(original_dates)
         from app.services.unified_finance_cash_direction import phone_time_facts
         phone_dates = phone_time_facts(self.tables, source.get("cash_direction_evidence"))
         if phone_dates.keys() & (self.statement_dates.keys() | self.statement_mirrors.keys() | self.cash_date_overrides.keys()):
@@ -584,6 +585,40 @@ class _Normalizer:
                 "document_sha256": document["sha256"], **copy.deepcopy(basis),
                 "expected_amount_cents": amount, "currency": "CNY", "original_erp_transaction_time": flow.get("transaction_time"),
                 "scope": "date_only_existing_signed_amount_preserved"}
+
+    def _archive_mirror_times(self, dates):
+        """Use the verified bank clock for exact, one-to-one ERP settlement copies only."""
+        if not dates:
+            return {}
+        from app.services.unified_finance_platform_extras import statement_key
+        statements = self.tables.get("order_settlements", [])
+        counts = Counter(r.get("pay_no") for r in statements)
+        copies = {r["pay_no"]: r for r in statements if r.get("source") == "alipay"
+                  and r.get("pay_no") and counts[r["pay_no"]] == 1}
+        result = {}
+        for flow in self.tables.get("alipay_flows", []):
+            basis = dates.get(flow.get("id"))
+            if not basis:
+                continue
+            key = statement_key(flow)
+            row = copies.get(key)
+            if (not row or not row.get("order_no")
+                    or flow.get("related_order_no") != "T200P" + str(row["order_no"])
+                    or str(flow.get("platform_order_no") or "") != str(row["order_no"])
+                    or flow.get("transaction_type") != row.get("entry_type")
+                    or str(row.get("settle_time")) != str(basis["original_erp_transaction_time"])):
+                continue
+            try:
+                value = money_cents(flow.get("amount"))
+                if (value and money_cents(row.get("income")) == max(0, value)
+                        and money_cents(row.get("expense")) == max(0, -value)):
+                    result[key] = basis["original_timestamp"]
+            except (TypeError, ValueError):
+                continue
+        return result
+
+    def settlement_timestamp(self, row):
+        return self._mirror_times.get(row.get("pay_no"), row.get("settle_time"))
 
     def cash_timestamp(self, row):
         direction = self.cash_direction_overrides.get(str(row.get("id")), {})
@@ -1004,7 +1039,7 @@ class _Normalizer:
                 return stored, None
         statements = [r for r in self.tables.get("order_settlements", [])
             if str(r.get("order_no") or "") == oid and r.get("entry_type") == "交易付款"
-            and str(r.get("settle_time")) == str(self.cash_timestamp(paid[0]))
+            and str(self.settlement_timestamp(r)) == str(self.cash_timestamp(paid[0]))
             and self.amount(r, "income", oid) == refund and self.amount(r, "expense", oid) == 0]
         if len(statements) != 1:
             return stored, None
@@ -2889,7 +2924,7 @@ class _Normalizer:
         from app.services.unified_finance_classification import customer_settlement
         for row in self.tables.get("order_settlements", []):
             oid = str(row.get("order_no") or "")
-            day = iso_day(row.get("settle_time"))
+            day = iso_day(self.settlement_timestamp(row))
             if oid not in self.active_orders or not day or day > self.as_of:
                 continue
             key = row.get("pay_no") or f"settlement:{row.get('id')}"
@@ -2915,7 +2950,7 @@ class _Normalizer:
                 "coupon":coupon, "coupon_fee":coupon_fee,
                 "is_coupon_advance": coupon and not coupon_fee,
                 "is_refund": "退款" in str(row.get("entry_type") or "") or "退款" in text,
-                "entry_type": row.get("entry_type"), "settle_time": str(row.get("settle_time")),
+                "entry_type": row.get("entry_type"), "settle_time": str(self.settlement_timestamp(row)),
                 "pay_no": row.get("pay_no")})
         self.apply_coupon_history(statements)
         from app.services.unified_finance_classification import receipt_allowed, receipt_identity

@@ -21,6 +21,40 @@ def parse(body):
         expected_sha256=hashlib.sha256(body).hexdigest(),account='企业号')
 
 
+@pytest.mark.parametrize("case", ["exact", "marker", "wrong_sum", "boundary", "late", "partial", "cutoff", "missing"])
+def test_enterprise_month_ending_at_exclusive_midnight(case):
+    from app.services.unified_finance_period_control import reconcile_account_month
+    body = enterprise().decode().replace("10月15日", "10月01日").replace("10月16日", "11月01日")
+    if case == "marker":
+        body = body.replace("1,10001,", "1234567890123456,,2026-10-01 00:00:01,0,0,0,账户开户\n1,10001,")
+        body = body.replace("收入合计：1笔", "收入合计：2笔")
+    if case == "wrong_sum":
+        body = body.replace("共10.00元", "共12.00元")
+    if case == "boundary":
+        body = body.replace("2026-10-15 09:01:00", "2026-11-01 00:00:00")
+    if case == "late":
+        body = body.replace("11月01日", "11月02日")
+    if case == "partial":
+        body = body.replace("10月01日", "10月02日")
+    doc = parse(body.encode())
+    rows = [dict(id=i, transaction_no="10001", account="企业号", transaction_type=kind,
+                 amount=amount, balance=balance, transaction_time=f"2026-10-15 09:0{i}:00")
+            for i, (kind, amount, balance) in enumerate([("交易付款", "10", "110"), ("分账", "-3", "107")])]
+    if case == "missing":
+        rows.pop()
+    result = reconcile_account_month(account="企业号", month="2026-10", documents=[doc],
+        cash_rows=rows, as_of="2026-10-30" if case == "cutoff" else "2026-10-31")
+    assert not result["ok"]
+    assert result["movements_verified"] == (case in ("exact", "marker"))
+    if case in ("boundary", "partial", "cutoff", "late"):
+        assert not result["documents"]
+    else:
+        assert result["documents"] == [doc["sha256"]]
+        assert "missing_or_invalid_control:closing_cents" in result["issues"]
+        assert result["source_controls"]["coverage_end"] == "2026-11-01T00:00:00+08:00"
+        assert result["missing_rows"] == int(case == "missing")
+
+
 def test_observed_enterprise_dates_signed_totals_and_literal_counts():
     d=parse(enterprise())
     assert d['controls']==dict(coverage_start='2026-10-15T00:00:00+08:00',

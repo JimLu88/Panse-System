@@ -320,7 +320,15 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
                         and type(r.get('amount_cents')) is int and r.get('transaction_no')):
                     key=(r['transaction_no'],r['kind'],when.isoformat(),r['amount_cents'],r.get('balance_cents'))
                     fragments.setdefault(key,set()).add(document['sha256'])
-        if begin.date() != first or begin.time() != time() or end != target:
+        # Alipay enterprise statements can end at the exclusive midnight
+        # boundary. Retain the literal header and reject any spillover row.
+        exclusive_end = (account == '企业号' and document.get('parser') == 'automatic-alipay-v1'
+            and document.get('layout', {}).get('expense_column_magnitude') is True
+            and document.get('basis') != 'transaction_statistics'
+            and target == datetime.combine(last, time(23, 59, 59), TZ)
+            and end == target + timedelta(seconds=1)
+            and all(begin <= _stamp(r['timestamp']) <= target for r in document['rows']))
+        if begin.date() != first or begin.time() != time() or (end != target and not exclusive_end):
             continue
         if document.get('basis') == 'transaction_statistics':
             statistics.append({'sha256':document['sha256'], 'ok':document.get('ok') is True,
@@ -392,9 +400,12 @@ or an explicitly supported coverage adapter is supplied. No guessed boundaries.
             document_hashes=sorted(set().union(*fragments.values())))
     if statistics:
         result['transaction_statistics'] = statistics
+    # The bank includes its zero-value account-opening marker in its control
+    # count. Only actual movements are compared against the cash ledger.
     result['movements_verified'] = bool(accepted) and not missing and not extra and all(
-        c.get(k)==v for k,v in totals.items()) and not any(
-        x.startswith(('invalid_original_row','statement_evidence_changed','conflicting_','duplicate_','invalid_or_')) for x in issues)
+        c.get(k) == v + (source['opening_markers'] if k == 'row_count' else 0)
+        for k, v in totals.items()) and set(issues) <= {
+            'missing_or_invalid_control:opening_cents', 'missing_or_invalid_control:closing_cents'}
     result['control_hash'] = digest(result)
     return result
 
