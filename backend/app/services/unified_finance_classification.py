@@ -392,6 +392,7 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
         number=movement.get('transaction_no')
         if number and not movement.get('transfer_id'):
             opposite[number,movement.get('date'),movement['amount_cents']].append(movement)
+    events = {e["id"]:e for e in normalized.get("cash_events", [])}
     for event in normalized.get('cash_events', []):
         if event["id"] in unposted:
             rows.append({**deepcopy(event), "category":"未发生收支", "direction":"不计收支",
@@ -411,6 +412,11 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             rows.append({**deepcopy(event), "category":"入账性质待核", "direction":"收入",
                 "rule_version":VERSION, "treatment":"原账余额增加，未确认是否内部转账或退款，暂不计销售",
                 "needs_review":True, "evidence_ids":[event["id"]], "issues":[]})
+            continue
+        if event.get("balance_pair_debit"):
+            rows.append({**deepcopy(event), "category":"同笔收支", "direction":"收入",
+                "rule_version":VERSION, "treatment":"同账户入账，核对同笔支出，不计销售",
+                "evidence_ids":[event["balance_pair_debit"]]})
             continue
         if event['amount_cents'] >= 0:
             rule = rule_for('refund_in' if event['id'] in legacy_refunds else event.get('source_category'))
@@ -462,6 +468,17 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             except ValueError as exc:
                 problems.append(str(exc))
         accounted = allocated + cleared + reserved + settled + budget
+        pair = event.get("balance_pair")
+        if pair:
+            rid = pair["receipt_id"]
+            receipt = events.get(rid, {})
+            if (accounted or problems or paired or candidates[identity] or rid in refund_uses
+                    or rid in unposted or rid in (settlement_links or {})
+                    or receipt.get("balance_pair_debit") != identity or receipt.get("amount_cents") != amount
+                    or receipt.get("account_id") != event["account_id"] or receipt.get("date") != event["date"]):
+                raise ValueError("同笔收支有其他占用或原流水已变")
+            noncost = amount
+            evidence.append(rid)
         principal = event.get('principal_receipts')
         if principal:
             if (accounted or noncost or problems or candidates[identity] or paired
@@ -499,6 +516,11 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             or (event.get('kind') == 'internal_transfer' and not event.get('transfer_id')))
         parts = []
         shown = '内部划账' if paired else rule['category']
+        if pair:
+            shown = "同笔收支"
+            if pair.get("unused_auto_copy"):
+                parts.append(f"自动售后#{pair['unused_auto_copy']}无销售单，不另扣赔付")
+            parts.append("原表第%d、%d行同笔进出，仅核对现金净额，不抵订单费用" % tuple(pair["rows"]))
         if principal and noncost and not problems:
             shown = '历史本金已收回'
             parts.append('逐单收款与本金付款一致，佣金单独核销')
@@ -552,7 +574,7 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
                 shown = target
         for label, value in [('已关联费用', allocated), ('核销已有费用/退款', cleared),
                              (reserve_label, reserved), ('已关联订单结算', settled), ('已关联预算本金', budget),
-                             ('其他店往来，回款另核' if external else '非费用本金', noncost), ('尚待核对', pending), ('重复覆盖', excess)]:
+                             ('同笔对冲' if pair else '其他店往来，回款另核' if external else '非费用本金', noncost), ('尚待核对', pending), ('重复覆盖', excess)]:
             if value: parts.append(f'{label} {value / 100:.2f}元')
         if event.get("manual_salary_reference"):
             parts.append("工资手工平账，关联流水待核；不得重复扣款")

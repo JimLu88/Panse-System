@@ -15,6 +15,8 @@ KEY = "fin_master_controls_v1"
 COLS = ("规则", "设置", "类型", "处理说明")
 RESULT = "生效值"
 PREVIEW = "总表开关试算利润变化"
+BALANCE_PAIR = "清算·同账户同笔收支对冲"
+PAIR_HELP = "只核对已逐笔验过的原表相邻两行。同秒、流水号配对、备注或支付号相同、余额衔接且无其他占用。无订单的自动售后副本保留。飞书按两条原流水算净额，不认定订单已付。"
 DELIVERY_REVIEW = "清算·已核送装原件单列物流待核"
 DELIVERY_HELP = "仅限原件、支付宝流水和未确认送装记录一致的旧配件付款。保留原分类，待核首次、追加或退返，不自动扣费或绑定订单。"
 SLAB_PAYEES = "采购·岩板收款方全称"
@@ -76,7 +78,7 @@ def item_expression(tid, fields, items, item_fields):
 
 
 def unit_for(name):
-    if name in cost.RULES or name in (DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
+    if name in cost.RULES or name in (BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
         return FLAG
     if name.endswith("（元）"):
         return MONEY
@@ -127,6 +129,32 @@ def check(row):
     if effective != expected:
         raise ValueError("飞书参数公式未完成或精度不符：" + name)
     return effective
+
+
+def balance_pair_scope(rows, spec):
+    rule = rows.get(BALANCE_PAIR)
+    if rule is None and "balance_pair_documents" not in spec:
+        return {}
+    if not rule or rule.get("处理说明") != PAIR_HELP:
+        raise ValueError("同笔收支开关缺失或说明有变")
+    digest, keys = _receipt_keys(spec.get("balance_pair_documents"), "同笔收支")
+    return dict(balance_pair_digest=digest, balance_pair_keys=keys if check(rule) else [])
+
+
+def plan_balance_pairs(rows, spec, proof):
+    _receipt_keys(proof, "同笔收支")
+    old = [r for r in rows if r["规则"] != BALANCE_PAIR]
+    if (not old or "balance_pair_documents" in spec or shape(old) != spec["shape"]
+            or len({r["规则"] for r in rows}) != len(rows)):
+        raise ValueError("同笔收支原参数范围不符")
+    for row in rows:
+        check(row)
+    if len(old) == len(rows):
+        return dict(append={"规则": BALANCE_PAIR, "设置": "启用", "类型": FLAG, "处理说明": PAIR_HELP},
+                    verified_spec=None)
+    candidate = {**spec, "shape": shape(rows), "balance_pair_documents": proof}
+    balance_pair_scope({r["规则"]:r for r in rows}, candidate)
+    return dict(append=None, verified_spec=candidate)
 
 
 def delivery_scope(rows, spec):
@@ -411,10 +439,13 @@ def parse(rows, items, spec):
     if SLAB_PAYEES in words:
         scope.update(slab_scope(spec))
         scope["slab_payees"] = words[SLAB_PAYEES]
+    scope.update(balance_pair_scope(by_name, spec))
     scope.update(delivery_scope(by_name, spec))
     scope.update(coupon_history(by_name, spec, window))
     scope.update(prior_sales_scope(by_name, spec))
     version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
+    if "balance_pair_digest" in scope:
+        version_rows.append(("balance_pair_digest", scope["balance_pair_digest"], 1))
     if "delivery_document_digest" in scope:
         version_rows.append(("delivery_document_digest", scope["delivery_document_digest"], 1))
     if "slab_document_digest" in scope:

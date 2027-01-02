@@ -367,7 +367,7 @@ class _Normalizer:
             required = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS, *income_policy.KEYS}
             if any(self.settings.get(k) in (None, '') for k in required):
                 raise ValueError('参数总表不完整，禁止回退默认值')
-            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys')}
+            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys', 'balance_pair_keys')}
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
@@ -3157,6 +3157,8 @@ class _Normalizer:
         self.clear_sales_tax()
         from app.services.unified_finance_platform_extras import normalize as platform_extras
         platform_extras(self)
+        from app.services.unified_finance_cash_direction import link_balance_pairs
+        link_balance_pairs(self)
         self.n["parameter_snapshot"] = [{"id":"rules","rules":copy.deepcopy(self.n["order_rule_parameters"])}]
         cost_policy.freeze(self)
         self.add_source_coverage()

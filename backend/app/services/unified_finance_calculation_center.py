@@ -162,6 +162,7 @@ def install_inputs(calc):
     for key in ('foundation_25','foundation_12'):
         calc.ensure_input_field(key,field('原流水关联'))
     calc.ensure_input_field('foundation_25',field('退款流水关联'))
+    calc.ensure_input_field('foundation_25',field('同笔入账关联'))
     calc.ensure_input_field('foundation_12',field('账单核销分',2,formatter='0'))
     for name in ('分类组',):
         calc.ensure_input_field('calculation_01',field(name))
@@ -178,12 +179,14 @@ def install_formulas(calc):
     join=[('批次','批次'),('原流水关联','原流水关联')]
     cash=calc.filtered('calculation_16','流出分',dest,[('批次','批次'),('流水编号','原流水关联')])
     returned=calc.filtered('calculation_16','流入分',dest,[('批次','批次'),('流水编号','退款流水关联')])
+    paired=calc.filtered('calculation_16','流入分',dest,[('批次','批次'),('流水编号','同笔入账关联')])
     used=calc.filtered('foundation_12','付款分',dest,join)
     settled=calc.filtered('foundation_12','账单核销分',dest,join)
     # An unsupported negative remainder must fail comparison, never clamp it to zero.
     calc.formula(dest,'复核余款分',f'IF({calc.ref(dest,"原流水关联")}="",'
                  f'{calc.ref(dest,"待核金额分")},{cash}-{used}-{settled}'
-                 f'-IF({calc.ref(dest,"退款流水关联")}="",0,{returned}))')
+                 f'-IF({calc.ref(dest,"退款流水关联")}="",0,{returned})'
+                 f'-IF({calc.ref(dest,"同笔入账关联")}="",0,IF(AND({cash}>0,{paired}>0),{paired},-1)))')
     pending=calc.formula(key,'待核销分',calc.filtered('foundation_25','复核余款分',key,matches))
     calc.formula(key,'风险上限分',f'{calc.ref(key,"应扣费用分")}+{pending}')
     for name, source in DISPLAY_COLUMNS.items():
@@ -204,6 +207,20 @@ def _clearing_rows(result):
         raise ValueError('重复待核款项')
     claims = set()
     for debit in events.values():
+        pair = debit.get("balance_pair")
+        if pair:
+            rid = pair["receipt_id"]
+            credit = events.get(rid,{})
+            if (credit.get("balance_pair_debit") != debit["id"] or debit["amount_cents"] >= 0
+                    or credit.get("amount_cents") != -debit["amount_cents"]
+                    or credit.get("date") != debit.get("date") or credit.get("account_id") != debit.get("account_id")):
+                raise ValueError("同笔收支缺入账或金额不符")
+            identity = "balance-pair:"+debit["id"]
+            if identity in waiting:
+                raise ValueError("同笔收支重复")
+            waiting[identity] = dict(id=identity, month=debit["date"][:7], category="同笔收支",
+                cash_event_id=debit["id"], paired_id=rid, paid_evidence=True, pending_cents=0,
+                transaction_no=debit["transaction_no"], name="同笔收支", treatment="只核对同笔净额，不抵订单费用")
         parent = debit.get('principal_payment_id')
         if not parent:
             continue
@@ -287,7 +304,7 @@ def build_rows(calc,result,snapshot=None):
         eid=row.get('cash_event_id') if row.get('paid_evidence') else None
         original=-events[eid]['amount_cents'] if eid else row.get('amount_cents')
         pending.append({**base(row),'内容/订单':row['name'],'分类组':_display_category(row['category']),
-            '退款流水关联':row.get('refund_event_id',''),
+            '退款流水关联':row.get('refund_event_id',''),'同笔入账关联':row.get('paired_id',''),
             '原流水关联':eid or '', '待核金额分':original if type(original) is int else 0,
             '金额已知':int(type(row['pending_cents']) is int),'原流水号':row.get('transaction_no') or '',
             '处理结果':row['treatment'],'付款月份':row['month']})

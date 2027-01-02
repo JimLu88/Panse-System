@@ -301,6 +301,122 @@ def _invalid_source_row(flow, original, src, pos):
             or not original)
 
 
+def _unused_auto_copy(row, flow, orders, links):
+    """Recognize an orphaned import copy only. Never release an order compensation."""
+    tx = flow.get("transaction_no")
+    number = row.get("platform_order_no")
+    return (row.get("status") == "auto" and row.get("payment_link_managed") is False
+            and row.get("id") and row["id"] not in links
+            and number and number == flow.get("related_order_no") and number not in orders
+            and row.get("alipay_flow_no") == tx and row.get("reason") == flow.get("remark")
+            and row.get("remark") == f"自动从支付宝流水 {tx} 生成"
+            and not any(row.get(k) for k in ("second_inbound_confirmed", "refill_sku", "refill_tracking_no",
+                "return_tracking_no", "taobao_backend_note", "customer_satisfaction"))
+            and all(k in row and money_cents(row[k]) in (None, 0) for k in (
+                "compensation_fee", "good_review_refund", "in_platform_total", "second_visit_fee",
+                "return_pack_freight", "out_platform_total", "refill_freight", "wanshifu_deduction",
+                "factory_compensation", "logistics_compensation"))
+            and money_cents(row.get("direct_compensation")) == -money_cents(flow["amount"]))
+
+
+def balance_pair_key(debit, credit, left, right, auto_id=None):
+    from app.services.unified_finance_cost_policy import digest
+    legs = [[transfer_source_digest(f), d["document_sha256"], d["sheet"], d["row"],
+                    d["transaction_time"]] for f, d in ((debit, left), (credit, right))]
+    return digest(legs if auto_id is None else [legs, "unused_auto_copy", auto_id])
+
+
+def link_balance_pairs(norm):
+    """Only signed migrated movements, after every other payment consumer."""
+    keys = set((norm.master or {}).get("balance_pair_keys", ()))
+    if not keys:
+        return
+    flows = norm.tables.get("alipay_flows", [])
+    numbers = Counter(str(f.get("transaction_no") or "").split("_")[0] for f in flows)
+    occupied = set(norm.claimed_expense_flows) | norm.budget_cash_ids
+    for p in norm.n["payments"] + norm.n["period_expense_candidates"]:
+        occupied.add(p.get("cash_event_id"))
+        occupied.update(p.get("refund_cash_event_ids") or [])
+    for p in norm.n["budgets"]:
+        occupied.update(p.get("fund_cash_event_ids") or [])
+        occupied.update(p.get("refund_cash_event_ids") or [])
+    for p in norm.n["components"]:
+        occupied.add((p.get("source_basis") or {}).get("payment_cash_id"))
+    for p in norm.n["receivables"]:
+        occupied.update(p.get("cash_event_ids") or [])
+    used_numbers, used_ids = set(), set()
+    copies, orders, linked = {}, set(), set()
+    for table, rows in norm.tables.items():
+        if table == "alipay_flows":
+            continue
+        for r in rows:
+            if table in ("orders", "order_details", "order_settlements"):
+                orders.update((r.get("order_no"), r.get("sub_order_no")))
+            if table == "after_sales_payment_links":
+                linked.add(r.get("after_sales_id"))
+            if table == "after_sales" and r.get("alipay_flow_no"):
+                copies.setdefault(str(r["alipay_flow_no"]).split("_")[0], []).append(r)
+                continue
+            for key in ("alipay_flow_no", "pay_no"):
+                if r.get(key):
+                    used_numbers.add(str(r[key]).split("_")[0])
+            used_ids.update((r.get("alipay_flow_id"), r.get("flow_id")))
+    grouped = {}
+    for f in flows:
+        d = norm.cash_date_overrides.get(f["id"])
+        if d:
+            grouped.setdefault((d["document_sha256"], d["sheet"], d["transaction_time"]), []).append((f,d))
+    for rows in grouped.values():
+        if len(rows) != 2:
+            continue
+        (a,x),(b,y) = sorted(rows, key=lambda z:z[1]["expected_amount_cents"])
+        if (a["transaction_type"] != "支出" or b["transaction_type"] != "收入"
+                or abs(x["row"]-y["row"]) != 1 or a["account"] != b["account"]
+                or a.get("counterparty") != b.get("counterparty")
+                or not re.fullmatch(r"[0-9]{14}88330", a.get("transaction_no") or "")
+                or not re.fullmatch(r"[0-9]{14}88331", b.get("transaction_no") or "")
+                or a.get("reconciliation_type") not in ("customer_payment","refund","refund_out")
+                or b.get("reconciliation_type") not in ("customer_payment","refund_in")):
+            continue
+        m,n = (str(f.get("remark") or "").strip() for f in (a,b))
+        refs = re.findall(r"P[0-9]{28}(?![0-9])", m)
+        if not m or (m != n and (len(refs)!=1 or refs != re.findall(r"P[0-9]{28}(?![0-9])", n))):
+            continue
+        if any(f["id"] in used_ids or f.get("platform_order_no") or not f.get("transaction_no")
+               or f["transaction_no"] in used_numbers or numbers[f["transaction_no"]] != 1 for f in (a,b)):
+            continue
+        ids = ["alipay:"+str(f["id"]) for f in (a,b)]
+        if any(k not in norm.cash_by_id or k in occupied for k in ids):
+            continue
+        debit,credit = (norm.cash_by_id[k] for k in ids)
+        if any(e.get("kind")!="unclassified" or e.get("direction_basis") or e.get("transfer_id")
+               or e.get("principal_receipts") or e.get("principal_payment_id") or e.get("promotion_deposit")
+               or e["amount_cents"] != d["expected_amount_cents"] for e,d in ((debit,x),(credit,y))):
+            continue
+        start,end = money_cents(b.get("balance")),money_cents(a.get("balance"))
+        if (start is None or end is None or debit["amount_cents"] >= 0
+                or start-end != credit["amount_cents"] or credit["amount_cents"] != -debit["amount_cents"]):
+            continue
+        auto_id = None
+        if b["transaction_no"] in copies:
+            continue
+        mirror = copies.get(a["transaction_no"], [])
+        if mirror:
+            if (len(mirror) != 1 or a.get("reconciliation_type") not in ("refund", "refund_out")
+                    or not _unused_auto_copy(mirror[0], a, orders, linked)):
+                continue
+            auto_id = mirror[0]["id"]
+        elif a.get("reconciliation_type") != "customer_payment":
+            continue
+        proof = balance_pair_key(a,b,x,y,auto_id)
+        if proof in keys:
+            debit["balance_pair"] = dict(receipt_id=ids[1], proof=proof, rows=[x["row"],y["row"]])
+            if auto_id is not None:
+                debit["balance_pair"]["unused_auto_copy"] = auto_id
+            credit["balance_pair_debit"] = ids[0]
+            occupied.update(ids)
+
+
 def phone_time_facts(tables, evidence):
     """Signed original mobile transactions with a proved legacy UTC offset.
 
