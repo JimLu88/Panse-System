@@ -87,14 +87,16 @@ def flow_review(db, flow, *, reason=None, category=None, cost_status=None, evide
 def register_pending(db, *, account='主力号'):
     created = 0
     for flow in db.scalars(select(AlipayFlow).where(
-            AlipayFlow.account == account, AlipayFlow.reconciliation_type == 'pending_review',
+            AlipayFlow.account == account, AlipayFlow.reconciliation_type.in_(['pending_review', 'service_pending']),
             AlipayFlow.reconciliation_status.in_(['open', 'mismatched']))):
         # Do not replace richer one-off audited context with a generic scan.
         exists = db.scalar(select(DataException.id).where(
             DataException.source_table == 'alipay_flows',
             DataException.source_pk == str(flow.id), DataException.exception_type == FLOW_TYPE).limit(1))
         if not exists:
-            _, new = flow_review(db, flow)
+            reason = ('上门服务待核。先核万师傅服务单、首装或维修及原订单成本。'
+                      if flow.reconciliation_type == 'service_pending' else None)
+            _, new = flow_review(db, flow, reason=reason)
             created += int(new)
     db.flush()
     return created

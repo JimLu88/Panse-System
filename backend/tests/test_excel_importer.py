@@ -552,10 +552,10 @@ def test_commit_alipay_flow_basic(db_session):
     flows = db_session.execute(select(AlipayFlow).order_by(AlipayFlow.transaction_no)).scalars().all()
     assert len(flows) == 3
     assert flows[0].amount == Decimal("-580")
-    # smart_matching 应该把 X木业 标成 factory_payment, 万师傅 标成 logistics
+    # smart_matching 应该把 X木业 标成 factory_payment, 万师傅单列上门服务，不能按收款方判断首次安装
     tags = {f.transaction_no: f.reconciliation_type for f in flows}
     assert tags["TX001"] == "factory_payment"
-    assert tags["TX002"] == "logistics"
+    assert tags["TX002"] == "service_pending"
 
 
 def test_commit_alipay_flow_dedup_same_account_tx(db_session):

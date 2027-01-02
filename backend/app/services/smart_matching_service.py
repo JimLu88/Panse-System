@@ -43,7 +43,8 @@ def _order_key(raw: Optional[str]) -> Optional[str]:
 
 
 PROMOTION_KEYS = ("推广", "淘宝商业", "现金消耗", "直通车", "万相台", "钻展")
-LOGISTICS_KEYS = ("万师傅", "顺丰", "京东物流", "德邦", "圆通", "中通", "韵达", "申通",
+SERVICE_PAYEES = frozenset(("万师傅", "万师傅平台", "万师傅安装"))
+LOGISTICS_KEYS = ("顺丰", "京东物流", "德邦", "圆通", "中通", "韵达", "申通",
                   "壹米滴答", "壹米", "安能物流")
 SALARY_KEYS = ("工资", "薪资", "外包")
 # 工厂名兜底关键字 (库里没工厂名时仍能粗匹配)
@@ -72,6 +73,11 @@ REFUND_KEYS = ("交易退款", "售后退款", "退款", "退货")
 # 售后补偿支出与退款不是同一财务口径，但都必须优先于「关联订单命中工厂单」。
 # 实际支付宝备注为「售后支付-...」；旧规则漏掉它后会落入 factory_payment。
 AFTERSALES_KEYS = ("售后支付", "售后赔付", "售后补偿")
+
+
+def is_service_payment(flow: AlipayFlow) -> bool:
+    """A service marketplace is not a carrier. Never infer first installation from its name."""
+    return (flow.counterparty or "").strip() in SERVICE_PAYEES and float(flow.amount or 0) < 0
 
 
 def _matches(text: Optional[str], keys: tuple[str, ...]) -> bool:
@@ -155,6 +161,8 @@ def _classify(flow: AlipayFlow, lk: _Lookups, db: Optional[Session] = None) -> O
                 return 'internal_transfer'
             if customer_refund_remark.expense_category(flow):
                 return customer_refund_remark.expense_category(flow)
+            if is_service_payment(flow):
+                return 'service_pending'
             if amt < 0 and _is_parts_flow(flow):
                 return None
             return 'boguan_payment'
@@ -175,6 +183,9 @@ def _classify(flow: AlipayFlow, lk: _Lookups, db: Optional[Session] = None) -> O
             return "aftersales"
         if _matches(desc, REFUND_KEYS):
             return "refund"
+
+    if is_service_payment(flow):
+        return "service_pending"
 
     # 段 1: 关联订单号直挂 (归一化后比对真实订单/工厂下单)
     if ron:

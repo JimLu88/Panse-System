@@ -8,6 +8,7 @@ from app.models.finance import AlipayFlow
 
 LABELS = {
     'ai_software': 'AI与软件', 'rent': '房租', 'sample_development': '样品开发',
+    'install': '安装', 'service_pending': '上门服务待核', 'aftersales': '售后',
     'tax': '税费', 'deposit': '往来款/押金', 'pending_review': '待核实',
     'packing': '打包费', 'promotion': '营销推广', 'salary': '人员费用',
     'boguan_payment': '博冠货款', 'refund': '退款', 'parts': '配件采购',
@@ -117,6 +118,8 @@ def classify(db, flow):
             return 'aftersales'
         if re.search(r'客户返款|客户返费|女士返款|退差价', remark):
             return 'refund'
+        if sm.is_service_payment(flow):
+            return 'service_pending'
         from app.services.accessory_capture_service import board_purchase_with_freight
         if board_purchase_with_freight(remark) and not sm._matches(flow.counterparty or "", sm.LOGISTICS_KEYS):
             return None  # Keep the complete payment for the purchase router.
@@ -155,6 +158,8 @@ def reclassify(db, *, account='主力号', apply=False):
         if flow.reconciliation_type not in {None, 'boguan_payment', 'customer_payment', 'internal_transfer', 'other', 'refund'}:
             continue
         target = classify(db, flow)
+        if target == 'service_pending' and flow.reconciliation_type:
+            continue  # Payee alone cannot replace an existing classification.
         if target == flow.reconciliation_type:
             continue
         changes.append({'id': flow.id, 'old': flow.reconciliation_type, 'new': target,

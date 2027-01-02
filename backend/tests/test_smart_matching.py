@@ -28,10 +28,10 @@ def test_promotion_tagged(db_session):
     assert r.tagged == {"promotion": 1}
 
 
-def test_logistics_tagged(db_session):
+def test_marketplace_is_not_carrier(db_session):
     _flow(db_session, "T1", -300, counterparty="万师傅平台")
     r = smart_matching_service.run(db_session)
-    assert r.tagged == {"logistics": 1}
+    assert r.tagged == {"service_pending": 1}
 
 
 def test_logistics_yimidida_tagged(db_session):

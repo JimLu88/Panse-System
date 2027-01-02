@@ -101,7 +101,8 @@ def _repair_ok(a, o, amount, r, w, f):
             and f.id == r["flow"] and f.transaction_no == r["tx"] and f.account == "主力号"
             and f.counterparty in ("万师傅", "闪装家居") and f.amount * -100 == r["paid"]
             and _local(f.transaction_time).isoformat() == r.get("paid_at")
-            and f.reconciliation_type == "logistics" and f.reconciliation_status == "open")
+            and f.reconciliation_type in {"logistics", "aftersales", "service_pending"}
+            and f.reconciliation_status == "open")
 
 
 def _direct_ok(a, o, amount, f, links):

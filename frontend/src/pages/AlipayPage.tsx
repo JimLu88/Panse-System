@@ -37,7 +37,7 @@ const ACCOUNTS = [...MAIN_ACCOUNTS, ...FOLDED_ACCOUNTS];
 // 核销类型中文 (用户要求: 界面不出现英文)
 const RECON_LABELS: Record<string, string> = {
   customer_payment: '客户回款', factory_payment: '工厂付款', promotion: '推广',
-  logistics: '物流', salary: '工资外包', refund_in: '退款回流', refund_out: '退款支出',
+  install: '安装', service_pending: '上门服务待核', logistics: '物流', salary: '工资外包', refund_in: '退款回流', refund_out: '退款支出',
   internal_transfer: '内部转移', platform_fee: '平台费', platform_deposit: '平台保证金',
   opening: '期初余额', aftersales: '售后',
   boguan_payment: '博冠货款', refund: '退款', parts: '配件采购',

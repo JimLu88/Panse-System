@@ -424,7 +424,9 @@ def _pending_wallet_candidate(norm, candidate, flow, event, paid):
     """Only an unallocated outflow with exactly one matching review case."""
     eid = event['id']
     month = event['date'][:7]
-    expected = dict(id='cash-cost:'+str(flow['id']), month=month, category='物流',
+    from app.services.unified_finance_classification import rule_for
+    key = 'service_pending' if flow.get('reconciliation_type') == 'service_pending' else 'logistics'
+    expected = dict(id='cash-cost:'+str(flow['id']), month=month, category=rule_for(key)['category'],
                     source_id='alipay_flows:'+str(flow['id']), cash_event_id=eid,
                     amount_cents=paid, treatment='existing_cost_reserve_pending_allocation',
                     deduplication_confirmed=False)
@@ -531,7 +533,7 @@ def link_statement_refunds(snapshot):
         # Never override even a single desktop observation with a mobile receipt.
         phone = None
         if (mobile and assigned and number not in signatures and ret not in signatures
-                and a.get("reconciliation_type") == "logistics" and a.get("remark") == merchant
+                and a.get("reconciliation_type") in ("logistics", "service_pending") and a.get("remark") == merchant
                 and re.fullmatch(r"P[0-9]{28}", str(merchant))
                 and re.fullmatch(r"[0-9]{28}_R[0-9]{28}", ret)
                 and not any(row.get("pay_no") in (number, ret)
@@ -554,7 +556,7 @@ def link_statement_refunds(snapshot):
         if assigned:
             memo = a.get('remark')
             if (len(candidates[debit]) != 1 or not memo or b.get('remark') != '退款-' + memo
-                    or a.get('reconciliation_type') not in ('logistics','pending_review')
+                    or a.get('reconciliation_type') not in ('logistics','pending_review','service_pending')
                     or b.get('reconciliation_type') != 'refund_in'
                     or any(r.get('transaction_type') != '即时到账交易' for r in rows)
                     or any(r.get('kind') != '即时到账交易' for tx in (number,ret) for _,_,r in observations[tx])

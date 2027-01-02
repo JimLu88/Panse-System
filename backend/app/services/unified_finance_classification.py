@@ -9,7 +9,7 @@ from hashlib import md5
 import re
 from app.services.unified_finance_pricing import money_cents
 
-VERSION = 'cash-classification-20270101-v2'
+VERSION = 'cash-classification-20270102-v3'
 
 # code, readable category, adapter route, accounting treatment
 _RULES = (
@@ -21,6 +21,7 @@ _RULES = (
     ('rent', '房租', 'overlap', '每月计提；付款核销已有费用，不能再扣一遍'),
     ('tax', '税费', 'overlap', '核对原税费预留和实际税款，只补未覆盖部分'),
     ('logistics', '物流', 'overlap', '按订单费用核销；保留未分配付款，不能丢失余款'),
+    ('service_pending', '上门服务待核', 'overlap', '万师傅原件核定安装或维修，再按原订单费用核销。未核清保留付款，不再扣费。'),
     ('install', '安装', 'overlap', '按订单费用核销；保留未分配付款，不能丢失余款'),
     ('packing_payment', '打包', 'overlap', '按订单或结算账期核销，同一付款只处理一次'),
     ('packing', '打包', 'overlap', '按订单或结算账期核销，同一付款只处理一次'),

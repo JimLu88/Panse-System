@@ -421,7 +421,7 @@ def route_alipay_settlements(db: Session, *, default_year: Optional[int] = None)
                 continue
         if "货款" not in _txt:
             from app.services import mixed_account_classification as mixed, smart_matching_service as smart
-            if mixed.purpose(f) or smart._matches(f.remark, smart.LOGISTICS_KEYS):
+            if mixed.purpose(f) or smart.is_service_payment(f) or smart._matches(f.remark, smart.LOGISTICS_KEYS + tuple(smart.SERVICE_PAYEES)):
                 continue
         if f.reconciliation_type != "factory_payment":
             f.reconciliation_type = "factory_payment"   # 纠正: 这是付工厂货款, 非客户回款

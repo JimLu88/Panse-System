@@ -127,12 +127,13 @@ def test_prepay_no_monthly_guess(db_session):
     assert r.diffs[0].diff == 0 and not verified_reconciliation_key(r, "2026-09")
 
 
-def test_service_discount_requires_statement_and_payment(db_session):
+@pytest.mark.parametrize("tag", ["logistics", "aftersales", "service_pending"])
+def test_service_discount_requires_statement_and_payment(db_session, tag):
     db = db_session
     o = Order(order_no="A", platform="淘宝", status="signed", refund_amount=0, remark="维修 P123")
     a = Case(platform_order_no="A", processed_at=DAY, second_visit_fee=130, remark="维修 P123", status="已完成")
     f = Flow(account="主力号", transaction_no="T", amount=D("-129.99"), transaction_time=PAID,
-             reconciliation_type="logistics", counterparty="万师傅")
+             reconciliation_type=tag, counterparty="万师傅")
     w = WanshifuOrder(wsf_order_no="P123", matched_order_no="A", match_method="manual", status="交易成功",
                       service_type="家具|维修", net_amount=130, finished_time=datetime(2026, 9, 1))
     db.add_all([o, a, f, w])
@@ -150,6 +151,9 @@ def test_service_discount_requires_statement_and_payment(db_session):
     e.context = {"wsf_separate": {"proof": p, "receipt": r}}
     assert result(db).diffs[0].actual == D("129.99")
     assert verified_reconciliation_key(result(db), "2026-09")
+    f.reconciliation_type = "install"
+    assert not verified_reconciliation_key(result(db), "2026-09")
+    f.reconciliation_type = tag
     e.context = {"wsf_separate": {"proof": p, "receipt": dict(r, discount=0)}}
     assert not verified_reconciliation_key(result(db), "2026-09")
     e.context = {"wsf_separate": {"proof": p, "receipt": r}}
