@@ -389,6 +389,8 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
     components = {r['id']: r for r in result['datasets'].get('components', [])}
     source_components = {r['id']: r for r in normalized.get('components', [])}
     payments = {r['id']: r for r in normalized.get('payments', [])}
+    full_returns = {r['id']: r['paid_cents'] for r in result['datasets'].get('payments', [])
+                    if type(r.get('paid_cents')) is int and r['paid_cents'] == r.get('refunded_cents')}
     verified_payments = {r['id'] for r in result['datasets'].get('payments', [])
         if type(r.get('refunded_cents')) is int and r['refunded_cents'] > 0}
     refund_uses = {ref:payment.get('cash_event_id') for key,payment in payments.items()
@@ -553,6 +555,16 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
         if principal and noncost and not problems:
             shown = '历史本金已收回'
             parts.append('逐单收款与本金付款一致，佣金单独核销')
+        if shown == '客户付款' and not needs_review and cleared == amount and len(clearings[identity]) == 1:
+            item = clearings[identity][0]
+            payment_id = 'payment:' + identity
+            if (item.get('id') == 'full-refund:' + identity and item.get('category') == '原支出已全额退回'
+                    and full_returns.get(payment_id) == amount
+                    and payments.get(payment_id, {}).get('cash_event_id') == identity
+                    and payments[payment_id].get('refund_cash_event_ids')
+                    and all(ref in events and refund_uses.get(ref) == identity
+                            for ref in payments[payment_id]['refund_cash_event_ids'])):
+                shown = item['category']
         if any(c.get('id','').startswith('wallet-refund:') for c in clearings[identity]):
             shown = '原路退款' if not pending else '部分退款待核'
             parts.append('退款已对冲原付款，未退部分继续核对' if pending else '原付款已全部退回')
