@@ -451,11 +451,44 @@ def normalize_inventory(snapshot, *, policy=None, evidence=None):
             errors.append(_error("disposition_money_link_required", ev["id"], group_id=ev.get("group_id")))
     return {"schema": SCHEMA, "as_of": cutoff, "policy": policy, "groups": list(groups.values()),
         "purchases": purchases, "purchase_allocations": allocations, "events": events,
+        **({"purchase_summary_proofs": {
+            pid: {**proof, "versions": {str(i): "source:" + digest(source_rows["part_purchases:" + str(i)])
+                                        for i in [proof["summary_id"], *proof["detail_ids"]]}}
+            for pid, proof in mirrors.items()}} if mirrors else {}),
         "openings": copy.deepcopy(evidence.get("openings", [])), "source_positions": positions,
         "supplier_returns": returns, "exceptions": errors, "input_hash": digest({
             **({"purchase_summary_proofs": mirrors} if mirrors else {}), "tables": financial_tables(
             {name: tables[name] for name in INPUT_TABLES if name in tables}),
             "policy": policy, "evidence": evidence, "as_of": cutoff})}
+
+
+def _replaced_summaries(facts, prior, current):
+    """Only retire the unchanged, previously unassigned duplicate of existing detail rows."""
+    def amount(rows, pid, versions):
+        row = rows.get("purchase-allocation:unallocated:" + pid, {})
+        value = row.get("cost_cents")
+        if (row.get("kind") == "purchase_assignment" and row.get("order_id") is None
+                and row.get("lot_id") == "purchase:" + pid and row.get("source_id") == "part_purchases:" + pid
+                and row.get("cost_version") == versions[pid] and row.get("sign") == 1
+                and row.get("start_numerator") == 0 and row.get("start_denominator") == 1
+                and row.get("end_numerator") == row.get("end_denominator") == 1
+                and type(value) is int and value > 0 and value == row.get("amount_cents")):
+            return value
+
+    retired = {}
+    for pid, proof in facts.get("purchase_summary_proofs", {}).items():
+        versions = proof["versions"]
+        total = proof["amount_cents"]
+        details = [str(i) for i in proof["detail_ids"]]
+        if (not prior or amount(prior, pid, versions) != total or len(set(details)) != len(details)
+                or pid in details or len(details) < 2):
+            continue
+        values = [amount(current, i, versions) for i in details]
+        if None not in values and sum(values) == total and values == [amount(prior, i, versions) for i in details]:
+            retired["purchase-allocation:unallocated:" + pid] = {
+                "reason": "summary_replaced_by_existing_details", "flow_id": proof["flow_id"],
+                "payment_proof": proof["payment_proof"], "detail_ids": proof["detail_ids"]}
+    return retired
 
 
 def calculate_inventory(facts, *, previous=None):
@@ -892,15 +925,18 @@ def calculate_inventory(facts, *, previous=None):
                 "old_version": old.get("cost_version"), "new_version": row.get("cost_version"),
                 "previous_cost_cents": row["previous_cost_cents"], "cost_cents": row["cost_cents"],
                 "adjustment_cents": row["cost_adjustment_cents"], "is_additional_expense": False})
-    current_ids = {row["id"] for row in formulas}
+    current_ids = {row["id"]: row for row in formulas}
+    replaced = _replaced_summaries(facts, prior, current_ids)
     for identity, old in prior.items():
         if identity in current_ids:
             continue
-        fault("previous_cost_item_missing", identity)
+        if identity not in replaced:
+            fault("previous_cost_item_missing", identity)
         destination = assignment_adjustments if old["kind"] == "purchase_assignment" else adjustments
         destination.append({"id": identity, "lot_id": old["lot_id"], "order_id": old.get("order_id"),
             "old_version": old.get("cost_version"), "new_version": None, "previous_cost_cents": old.get("cost_cents"),
-            "cost_cents": None, "adjustment_cents": None, "reason": "previous_item_missing_not_zero",
+            "cost_cents": None, "adjustment_cents": None,
+            **replaced.get(identity, {"reason": "previous_item_missing_not_zero"}),
             "is_additional_expense": False})
     result = {"schema": SCHEMA, "as_of": cutoff, "input_hash": digest(facts),
         "policy_version": (facts.get("policy") or {}).get("version"), "events": movements,

@@ -1,7 +1,7 @@
 import pytest
 from app.services.unified_finance_source import build_snapshot
 from app.services.unified_finance_purchase_evidence import purchase_mirrors
-from app.services.unified_finance_inventory import normalize_inventory, EVIDENCE_SCHEMA
+from app.services.unified_finance_inventory import normalize_inventory, EVIDENCE_SCHEMA, calculate_inventory
 
 
 def source():
@@ -67,3 +67,50 @@ def test_inventory_annotations_are_not_silently_discarded():
     evidence = dict(schema=EVIDENCE_SCHEMA, cost_versions=[{'purchase_id': 1}])
     with pytest.raises(ValueError, match='summary_inventory_conflict'):
         normalize_inventory(raw, evidence=evidence)
+
+
+def _prior(raw):
+    from copy import deepcopy
+    legacy = deepcopy(raw)
+    legacy['tables']['alipay_flows'] = []
+    return calculate_inventory(normalize_inventory(legacy))
+
+
+def test_prior_full_unassigned_duplicate_has_audited_replacement_not_expense():
+    raw = source()
+    previous = _prior(raw)
+    facts = normalize_inventory(raw)
+    result = calculate_inventory(facts, previous=previous)
+    assert not any(x['code'] == 'inventory_previous_cost_item_missing' for x in result['exceptions'])
+    adjustment, = result['purchase_assignment_adjustments']
+    assert adjustment['reason'] == 'summary_replaced_by_existing_details'
+    assert adjustment['detail_ids'] == [2, 3] and adjustment['flow_id'] == 10
+    assert adjustment['previous_cost_cents'] == 264000
+    assert adjustment['cost_cents'] is None and adjustment['adjustment_cents'] is None
+    assert not adjustment['is_additional_expense']
+    assert sum(r['cost_cents'] for r in result['formula_rows']) == 264000
+    assert not calculate_inventory(facts, previous=result)['purchase_assignment_adjustments']
+
+
+@pytest.mark.parametrize('case', ['new_detail', 'changed_detail', 'changed_summary', 'no_current_detail',
+                                  'allocated', 'changed_amount', 'missing_payment'])
+def test_changed_or_partly_allocated_summary_still_requires_review(case):
+    raw = source()
+    if case == 'new_detail':
+        raw['tables']['part_purchases'].pop()
+    if case in ('changed_detail', 'changed_summary'):
+        raw['tables']['part_purchases'][int(case=='changed_detail')]['remark'] = '旧版本'
+    previous = _prior(raw)
+    facts = normalize_inventory(source())
+    if case == 'no_current_detail':
+        facts['purchases'].pop()
+    if case == 'allocated':
+        facts['purchase_allocations'].append(dict(id='used', purchase_id='2', quantity_units=5000,
+                                                   material_code='S', order_id='O1'))
+    if case == 'changed_amount':
+        facts['purchases'][0]['cost_versions'][0]['amount_cents'] += 1
+    if case == 'missing_payment':
+        facts.pop('purchase_summary_proofs', None)
+    result = calculate_inventory(facts, previous=previous)
+    assert any(x['code']=='inventory_previous_cost_item_missing' and
+               x['source_id']=='purchase-allocation:unallocated:1' for x in result['exceptions'])
