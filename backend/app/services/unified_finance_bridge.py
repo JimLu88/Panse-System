@@ -162,7 +162,18 @@ def _time(value,day):
 def _timestamps(snapshot, ds):
     raw={"alipay:"+str(i["id"]):i.get("transaction_time") for i in
          snapshot.get("tables",{}).get("alipay_flows",[]) if "id" in i}
+    # Dates and balance cutoffs must use the same validated original time.
+    from app.services.unified_finance_cash_direction import phone_time_facts
+    phone = {f"alipay:{k}": v for k, v in phone_time_facts(
+        snapshot.get("tables", {}), snapshot.get("cash_direction_evidence")).items()}
     for e in ds["cash_events"]:
+        basis = e.get("date_basis") or {}
+        key = e["id"]
+        if key in phone or basis.get("scope") == "verified_phone_beijing_time":
+            if (phone.get(key) != basis
+                    or basis["transaction_time"] != e["date"] or e.get("direction_basis")):
+                raise ValueError("phone_time_bridge_conflict")
+            raw[key] = basis["original_timestamp"]
         proof = e.get("direction_basis") or {}
         if proof.get("basis") == "balance_withdrawal":
             raw[e["id"]] = proof["transaction_time"]

@@ -719,6 +719,7 @@ NODES += [
 EDGES += [
     edge('finance.unified_source','finance.unified_cash_bridge','迁移原账余额与日期','同号同额同余额绑定原表，冲突停用','企业号按原表日，退款镜像仅计一次。个人号按连续余额或逐笔核验证据复核方向。迁移错列只取已核单元格、唯一转出和等额收款，保留导入原值。','services/unified_finance_cash_direction.py','def migration_facts'),
     edge('finance.unified_engine','finance.unified_cash_bridge','核对每月收支与账面利润','原流水与订单分开','按完工期留存错挂安装费。暂计收入仅影响经营报表，不写收款。','services/unified_finance_engine.py','def calculate'),
+    edge('finance.unified_cash_direction','finance.unified_cash_bridge','手机原件收付时点','逐行复验同一份原件凭据，退款须唯一全退双行','余额截止时点与流水日期一致，保留原金额与分类','services/unified_finance_bridge.py','def _timestamps',kind='protect'),
     edge('finance.unified_cash_bridge','finance.unified_formula_extra','飞书计算后回传','核对批次、行标识、金额和空值','收支、库存、暂计、应收付逐项比对，凭证失效不展示。','services/unified_finance_bridge.py','def readback'),
     edge('finance.unified_engine','finance.unified_calculation_center','唯一费用组件投影分类月表','逐项原预估与实账已验证','不另外生成一套费用，待核付款独立列示','services/unified_finance_engine.py','def finish'),
     edge('finance.unified_source','finance.unified_historical_expenses','已保存历史费用归一化','唯一原记录、有效订单或完整独立费用原记录及原账期','本金不作为销售；完整独立费用记录直接归月，不造销售订单或套淘宝消费券；合计与分项不同时扣','services/unified_finance_source.py','def run'),
@@ -744,7 +745,7 @@ EDGES += [
     edge('finance.unified_inventory','finance.unified_inventory_bridge','整数分分摊进入飞书公式','相同领用与组件覆盖有据','退回追原领用，缺剩余分位不按零覆盖','services/unified_finance_inventory_bridge.py'),
     edge('finance.unified_inventory_bridge','finance.unified_formula','实际成本进入统一利润','批次与依赖ID一致','尚未覆盖的预估继续保留','services/unified_finance_formulas.py'),
     edge('finance.unified_source','finance.unified_period','按同一转账去重依据核原件。打码收款信息和历史双边转账相同仅提示可能去向，不作划平依据','账户月份及真实原件hash匹配','交易统计不冒充余额流水；成功退款只在原行减一次；已申请代付待支出仅计交易笔数，不计已付费用；手机方向凭据重验后用于比较副本；原始金额与日期保留','services/unified_finance_period_control.py'),
-    edge('finance.unified_cash_direction','finance.unified_period','手机原账的北京时间','交易号、商户单号、金额方向、类型、原件行及旧时间逐一核准','仅修正已核实晚八小时的收付，退款和提现另核，原账保留','services/unified_finance_cash_direction.py','def phone_time_facts',kind='protect'),
+    edge('finance.unified_cash_direction','finance.unified_period','手机原账的北京时间','交易号、商户单号、金额方向、类型、原件行及旧时间逐一核准','仅修正已核实晚八小时的收付，全退须双向原件，提现另核，原账保留','services/unified_finance_cash_direction.py','def phone_time_facts',kind='protect'),
     edge('finance.unified_period','finance.unified_source','企业账单按原件恢复历史时间','完整账号与已归档企业号一致，文件校验、汇总及流水身份通过','只纠正与原件相差八小时且流水号、类型、金额、余额唯一匹配的旧记录。保留导入原值及原件行号，未提供期初期末余额时不关账。','services/unified_finance_period_control.py','def legacy_enterprise_archives',kind='protect'),
     edge('finance.unified_period','finance.unified_runtime','历史漏行只补影子现金','企业原件合计及行身份核实','回补以时间与余额双重区分，重新导入后自动消退；不生成额外损益','services/unified_finance_period_control.py','def recover_statement_rows',kind='protect'),
     edge('finance.unified_period','finance.unified_directory','交易统计和未定日期流水分开呈现','control_08保留官方合计与重算结果','原件哈希、原金额及不计收支行保留；统计相符不等于资金已核平','services/unified_finance_directory.py','def foundation_rows'),

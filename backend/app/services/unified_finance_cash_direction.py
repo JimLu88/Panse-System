@@ -417,11 +417,46 @@ def link_balance_pairs(norm):
             occupied.update(ids)
 
 
+def _paired_phone_times(rows, bank, by_id):
+    """Validate both original timestamps of a full return. No amount or category changes."""
+    paired = {r["flow_id"]: r for r in rows if "refund_peer_id" in r}
+    if not paired:
+        return {}
+    numbers = Counter(str(r.get("transaction_no") or "").split("_", 1)[0] for r in bank)
+    merchants = Counter(r.get("related_order_no") for r in bank if r.get("account") == "主力号")
+    signs = {}
+    for key, proof in paired.items():
+        other = proof["refund_peer_id"]
+        if (type(other) is not int or type(key) is not int or other == key
+                or paired.get(other, {}).get("refund_peer_id") != key):
+            raise ValueError("phone_time_pair_missing")
+        if key in signs:
+            continue
+        debit, credit = sorted((proof, paired[other]), key=lambda item: item["transaction_no"])
+        number, refund = debit["transaction_no"], credit["transaction_no"]
+        a, b = by_id.get(debit["flow_id"], {}), by_id.get(credit["flow_id"], {})
+        merchant = debit["merchant_no"]
+        if (not re.fullmatch(r"[0-9]{28}", number)
+                or not re.fullmatch(number + r"_(?:R[0-9]{28}|[0-9]{19,41})", refund)
+                or numbers[number] != 2 or not isinstance(merchant, str) or not merchant.strip()
+                or merchants[merchant] != 2
+                or merchant != credit["merchant_no"] or debit["document_sha256"] != credit["document_sha256"]
+                or (debit["state"], debit["direction"]) != ("交易关闭", "支出")
+                or (credit["state"], credit["direction"], credit["kind"]) != ("退款成功", "不计收支", "退款")
+                or debit["cents"] != credit["cents"] or not a.get("counterparty")
+                or a["counterparty"] != b.get("counterparty") or b.get("reconciliation_type") != "refund_in"
+                or not number.startswith(datetime.fromisoformat(debit["timestamp"]).strftime("%Y%m%d"))
+                or datetime.fromisoformat(credit["timestamp"]) < datetime.fromisoformat(debit["timestamp"])):
+            raise ValueError("phone_time_pair_conflict")
+        signs[debit["flow_id"]] = -1
+        signs[credit["flow_id"]] = 1
+    return signs
+
+
 def phone_time_facts(tables, evidence):
     """Signed original mobile transactions with a proved legacy UTC offset.
 
-    Direction corrections, closed purchases and refund composites use their
-    own evidence. A date change must never invent a sign or a new transaction.
+    Refund composites require two mutually bound rows. A date change must never invent a sign or a new transaction.
     """
     rows = (evidence or {}).get('phone_time_rows', [])
     if not rows:
@@ -435,24 +470,30 @@ def phone_time_facts(tables, evidence):
     by_id = {r['id']: r for r in bank}
     ids = Counter(r['id'] for r in bank)
     reserved = {r['flow_id'] for r in evidence.get('rows', [])}
+    paired = _paired_phone_times(rows, bank, by_id)
     dates, seen = {}, set()
     for proof in rows:
         fid, line, sha = proof['flow_id'], proof['source_line'], proof['document_sha256']
         row = by_id.get(fid, {})
         doc = evidence.get('documents', {}).get(sha) or {}
         number, source = proof['transaction_no'], proof['timestamp']
+        sign = paired.get(fid)
+        if sign is None:
+            if (not re.fullmatch('[0-9]{20,40}', number)
+                    or proof['state'] not in ('交易成功', '代付成功') or proof['direction'] not in ('收入', '支出')
+                    or (proof['state'] == '代付成功' and proof['direction'] != '支出')):
+                raise ValueError('phone_time_evidence_conflict')
+            sign = 1 if proof['direction'] == '收入' else -1
         if (not re.fullmatch('[a-f0-9]{64}', sha) or doc.get('verified_original') is not True
                 or type(fid) is not int or ids[fid] != 1 or fid in dates or fid in reserved
                 or type(line) is not int or line <= 0 or (sha, line) in seen
                 or row.get('account') != '主力号' or row.get('balance') is not None
                 or row.get('platform_order_no') or row.get('transaction_no') != number
-                or not re.fullmatch('[0-9]{20,40}', number) or counts[number] != 1
+                or counts[number] != 1
                 or (row.get('related_order_no') or '') != proof['merchant_no']
                 or not proof['kind'] or row.get('transaction_type') != proof['kind']
-                or proof['state'] not in ('交易成功', '代付成功') or proof['direction'] not in ('收入', '支出')
-                or (proof['state'] == '代付成功' and proof['direction'] != '支出')
                 or type(proof['cents']) is not int or proof['cents'] <= 0
-                or money_cents(row['amount']) != proof['cents'] * (1 if proof['direction'] == '收入' else -1)):
+                or money_cents(row['amount']) != proof['cents'] * sign):
             raise ValueError('phone_time_evidence_conflict')
         original = datetime.fromisoformat(source)
         stored = datetime.fromisoformat(str(row['transaction_time']))
