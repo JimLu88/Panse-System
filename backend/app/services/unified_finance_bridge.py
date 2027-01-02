@@ -444,6 +444,25 @@ def _before_refund(end, stamp, refunded_at):
         return False
 
 
+def phone_refund_key(a, b):
+    from app.services.unified_finance_cash_direction import transfer_source_digest
+    from app.services.unified_finance_period_control import digest
+    return digest(["mobile-full-refund-v1", transfer_source_digest(a), transfer_source_digest(b)])
+
+
+def _verified_mobile_returns(snapshot, norm):
+    from app.services.unified_finance_cost_policy import digest
+    controls = norm.get("master_controls") or {}
+    facts = controls.get("phone_refund_facts")
+    if not facts:
+        return {}
+    if digest(facts) != controls.get("phone_refund_digest"):
+        raise ValueError("手机退款核对范围已变化")
+    docs = (snapshot.get("cash_direction_evidence") or {}).get("documents", {})
+    return {r["payment"]:r for r in facts
+            if docs.get(r["documents"][0], {}).get("verified_original") is True}
+
+
 def link_statement_refunds(snapshot):
     """Reconcile unassigned wallet purchases only on a verified export pair.
 
@@ -475,7 +494,8 @@ def link_statement_refunds(snapshot):
                     'refund_cents','direction','status','fund_status')))
                 archives[tx].add(doc['archive_id'])
                 observations[tx].append((doc['archive_id'], (doc.get('controls') or {}).get('coverage_end'), row))
-    if not signatures:
+    mobile = _verified_mobile_returns(snapshot, norm)
+    if not signatures and not mobile:
         return
     events = {e['id']:e for e in norm.get('cash_events', [])}
     times = _timestamps(snapshot, {'cash_events': list(events.values())})
@@ -506,13 +526,24 @@ def link_statement_refunds(snapshot):
         debit, credit = ('alipay:' + str(r['id']) for r in (a,b))
         assigned = bool(candidates[debit])
         suffix = r'(?:[0-9]{10,60}|R[0-9]{28}|[0-9]{2}P[0-9]{16}W[0-9]{2}_[0-9]{18})' if assigned else r'[0-9]{10,60}'
+        # Never override even a single desktop observation with a mobile receipt.
+        phone = None
+        if (mobile and assigned and number not in signatures and ret not in signatures
+                and a.get("reconciliation_type") == "logistics" and a.get("remark") == merchant
+                and re.fullmatch(r"P[0-9]{28}", str(merchant))
+                and re.fullmatch(r"[0-9]{28}_R[0-9]{28}", ret)
+                and not any(row.get("pay_no") in (number, ret)
+                            for table in ("order_settlements", "prepay_ledgers") for row in tables.get(table, []))
+                and not any(row.get("sub_order_no") == merchant for row in tables.get("order_details", []))):
+            phone = mobile.get(phone_refund_key(a,b))
         if (a['transaction_no'] != number or not re.fullmatch(number + '_' + suffix,ret)
                 or candidates[credit] or str(merchant).startswith('T200P')
                 or not merchant or merchant in sales or len(by_merchant[merchant]) != 2
                 or merchant != b.get('related_order_no') or not a.get('counterparty')
                 or a.get('counterparty') != b.get('counterparty')
-                or len(signatures[ret]) != 1 or (not assigned and len(signatures[number]) != 1)
-                or any(r.get('account') != '主力号' or r.get('reconciliation_status') != 'open'
+                or (not phone and len(signatures[ret]) != 1) or (not assigned and len(signatures[number]) != 1)
+                or any(r.get('account') != '主力号' or (r.get('reconciliation_status') != 'open'
+                       and not (phone and r is b and r.get('reconciliation_status') == 'matched'))
                        or r.get('platform_order_no') or r.get('wallet_recipient_conflict')
                        or (not assigned and r.get('reconciliation_type'))
                        or r.get('transaction_no') in referenced for r in rows)):
@@ -527,7 +558,7 @@ def link_statement_refunds(snapshot):
                     or any(r.get('kind') != '即时到账交易' for tx in (number,ret) for _,_,r in observations[tx])
                     or len({r['counterparty_account'] for r in rows if r.get('counterparty_account')}) > 1):
                 continue
-        if (not docs or any(i not in events or i in used or not times.get(i) or events[i].get('transfer_id')
+        if ((not docs and not phone) or any(i not in events or i in used or not times.get(i) or events[i].get('transfer_id')
                           or events[i].get('other_store_shares') or events[i].get('manual_salary_reference')
                           or (events[i].get('source_category') or '') != (r.get('reconciliation_type') or '')
                           or events[i].get('direction_basis') or events[i].get('promotion_deposit')
@@ -537,30 +568,17 @@ def link_statement_refunds(snapshot):
                           for i,r in ((debit,a),(credit,b)))):
             continue
         paid, refunded = -events[debit]['amount_cents'], events[credit]['amount_cents']
-        rt, amount, extra, direction, status, posting = next(iter(signatures[ret]))
-        current = set(signatures[number])
-        if assigned:
-            # A previous export ending before the refund can show zero returned.
-            # Reject later conflicts, duplicate rows and any change in the debit.
-            if any(len(observations[tx]) != len(archives[tx]) for tx in (number,ret)):
+        if phone:
+            if (paid <= 0 or paid != refunded or times[credit] < times[debit]
+                    or events[credit].get("source_id") != "alipay_flows:" + str(b["id"])):
                 continue
-            current = {sig for sig in current if sig[2] != 0}
-            if len(current) != 1:
+        else:
+            if not _desktop_return_matches(signatures, observations, archives, number, ret, assigned,
+                                           docs, paid, refunded, times, events, debit, credit):
                 continue
-            stamp = next(iter(current))[0]
-            if any(ar in docs or not _before_refund(end,stamp,rt)
-                   or (row.get('timestamp'), row.get('original_amount_cents'), row.get('direction'),
-                       row.get('status'), row.get('fund_status')) != (stamp,paid,'支出','交易成功','已支出')
-                   for ar,end,row in observations[number] if row.get('refund_cents') == 0):
-                continue
-        ts, gross, refund, way, state, fund = next(iter(current))
-        if (not 0 < refunded <= paid or times[credit] < times[debit]
-                or _time(ts,events[debit]['date']) != times[debit] or _time(rt,events[credit]['date']) != times[credit]
-                or (gross,refund,way,fund) != (paid,refunded,'支出','已支出')
-                or state != ('交易关闭' if paid == refunded else '交易成功')
-                or (amount,extra,direction,status,posting) != (refunded,0,'不计收支','退款成功','已收入')):
-            continue
         proof = dict(archive_ids=sorted(docs), original_id=debit, refund_id=credit)
+        if phone:
+            proof.update(phone_document=phone["documents"][0], phone_lines=phone["lines"])
         if assigned:
             candidate, = candidates[debit]
             gap = _pending_wallet_candidate(norm, candidate, a, events[debit], paid)
@@ -580,3 +598,31 @@ def link_statement_refunds(snapshot):
             source_id=events[debit]['source_id'], cash_event_id=debit, evidence=proof,
             month=events[debit]['date'][:7], category='原路退款', amount_cents=refunded,
             treatment='已退部分对冲原支付，未退部分单独核对',deduplication_confirmed=True))
+
+
+def _desktop_return_matches(signatures, observations, archives, number, ret, assigned,
+                            docs, paid, refunded, times, events, debit, credit):
+    rt, amount, extra, direction, status, posting = next(iter(signatures[ret]))
+    current = set(signatures[number])
+    if assigned:
+        # A previous export ending before the refund can show zero returned.
+        # Reject later conflicts, duplicate rows and any change in the debit.
+        if any(len(observations[tx]) != len(archives[tx]) for tx in (number,ret)):
+            return False
+        current = {sig for sig in current if sig[2] != 0}
+        if len(current) != 1:
+            return False
+        stamp = next(iter(current))[0]
+        if any(ar in docs or not _before_refund(end,stamp,rt)
+               or (row.get('timestamp'), row.get('original_amount_cents'), row.get('direction'),
+                   row.get('status'), row.get('fund_status')) != (stamp,paid,'支出','交易成功','已支出')
+               for ar,end,row in observations[number] if row.get('refund_cents') == 0):
+            return False
+    ts, gross, refund, way, state, fund = next(iter(current))
+    if (not 0 < refunded <= paid or times[credit] < times[debit]
+            or _time(ts,events[debit]['date']) != times[debit] or _time(rt,events[credit]['date']) != times[credit]
+            or (gross,refund,way,fund) != (paid,refunded,'支出','已支出')
+            or state != ('交易关闭' if paid == refunded else '交易成功')
+            or (amount,extra,direction,status,posting) != (refunded,0,'不计收支','退款成功','已收入')):
+        return False
+    return True

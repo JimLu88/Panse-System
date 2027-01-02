@@ -834,6 +834,8 @@ NODES += [node('finance.unified_cash_direction','手机原账单还款与提现�
     'services/unified_finance_cash_direction.py','def repayment_corrections',
     '余额还信用卡或实时提现须有成功原件。提现另核商家号和逐笔时间，原表保留，银行卡到账单独核对。')]
 EDGES += [
+    edge('finance.unified_parameters','finance.unified_cash_bridge','手机原路全退参数及凭据',
+         '已核原件两行、唯一同商户原路全退、无冲突或占用','保留两条流水，飞书核对实付减退款，原订单成本不变。','services/unified_finance_bridge.py','def link_statement_refunds'),
     edge('finance.unified_parameters','finance.unified_cash_direction','同笔收支参数与原件范围','总表启用且逐对原件与流水一致',
         '暂停或缺原件时维持待核，不推断新的收支对','services/unified_finance_parameters.py','def balance_pair_scope',kind='protect'),
     edge('finance.unified_cash_direction','finance.unified_classification','同户同秒相邻收支','余额衔接、金额相反、备注或支付号一致、无其他占用',

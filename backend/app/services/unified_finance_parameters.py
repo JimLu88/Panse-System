@@ -15,6 +15,8 @@ KEY = "fin_master_controls_v1"
 COLS = ("规则", "设置", "类型", "处理说明")
 RESULT = "生效值"
 PREVIEW = "总表开关试算利润变化"
+PHONE_REFUND = "清算·主力号手机账单原路全退"
+PHONE_HELP = "仅核已验手机原件的物流待核付款。交易关闭、同商家单号、同账户原路全退且无其他占用时，飞书按两条实际流水核余款。部分退款或其他原件冲突继续待核。"
 BALANCE_PAIR = "清算·同账户同笔收支对冲"
 PAIR_HELP = "只核对已逐笔验过的原表相邻两行。同秒、流水号配对、备注或支付号相同、余额衔接且无其他占用。无订单的自动售后副本保留。飞书按两条原流水算净额，不认定订单已付。"
 DELIVERY_REVIEW = "清算·已核送装原件单列物流待核"
@@ -78,7 +80,7 @@ def item_expression(tid, fields, items, item_fields):
 
 
 def unit_for(name):
-    if name in cost.RULES or name in (BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
+    if name in cost.RULES or name in (PHONE_REFUND, BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
         return FLAG
     if name.endswith("（元）"):
         return MONEY
@@ -129,6 +131,42 @@ def check(row):
     if effective != expected:
         raise ValueError("飞书参数公式未完成或精度不符：" + name)
     return effective
+
+
+def phone_refund_scope(rows, spec):
+    rule = rows.get(PHONE_REFUND)
+    if rule is None and "phone_refund_documents" not in spec:
+        return {}
+    if not rule or rule.get("处理说明") != PHONE_HELP:
+        raise ValueError("手机退款开关缺失或说明有变")
+    proof = spec.get("phone_refund_documents")
+    digest, _ = _receipt_keys(proof, "手机退款")
+    lines = set()
+    for fact in proof["facts"]:
+        if len(fact["documents"]) != 1 or not isinstance(fact.get("lines"), list) or len(fact["lines"]) != 2:
+            raise ValueError("手机退款原件行不全")
+        for line in fact["lines"]:
+            key = (fact["documents"][0], line)
+            if type(line) is not int or line <= 0 or key in lines:
+                raise ValueError("手机退款原件行重复或缺失")
+            lines.add(key)
+    return dict(phone_refund_digest=digest, phone_refund_facts=proof["facts"] if check(rule) else [])
+
+
+def plan_phone_refunds(rows, spec, proof):
+    old = [row for row in rows if row["规则"] != PHONE_REFUND]
+    if (not old or "phone_refund_documents" in spec or shape(old) != spec["shape"]
+            or len({r["规则"] for r in rows}) != len(rows)):
+        raise ValueError("手机退款原参数范围不符")
+    for row in rows:
+        check(row)
+    add = {"规则": PHONE_REFUND, "设置": "启用", "类型": FLAG, "处理说明": PHONE_HELP}
+    candidate = {**spec, "shape": shape(rows), "phone_refund_documents": proof}
+    if len(old) == len(rows):
+        phone_refund_scope({PHONE_REFUND: dict(add, 生效值=1)}, candidate)
+        return dict(append=add, verified_spec=None)
+    phone_refund_scope({r["规则"]:r for r in rows}, candidate)
+    return dict(append=None, verified_spec=candidate)
 
 
 def balance_pair_scope(rows, spec):
@@ -439,11 +477,14 @@ def parse(rows, items, spec):
     if SLAB_PAYEES in words:
         scope.update(slab_scope(spec))
         scope["slab_payees"] = words[SLAB_PAYEES]
+    scope.update(phone_refund_scope(by_name, spec))
     scope.update(balance_pair_scope(by_name, spec))
     scope.update(delivery_scope(by_name, spec))
     scope.update(coupon_history(by_name, spec, window))
     scope.update(prior_sales_scope(by_name, spec))
     version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
+    if "phone_refund_digest" in scope:
+        version_rows.append(("phone_refund_digest", scope["phone_refund_digest"], 1))
     if "balance_pair_digest" in scope:
         version_rows.append(("balance_pair_digest", scope["balance_pair_digest"], 1))
     if "delivery_document_digest" in scope:
