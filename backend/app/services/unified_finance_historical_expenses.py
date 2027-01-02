@@ -363,9 +363,24 @@ def _settled_base_fees(n, eligible):
     flows = n.tables.get('alipay_flows', [])
     # The credit and its service debit share the original Alipay transaction number.
     by_tx = defaultdict(list)
-    other_claims = {r['alipay_flow_no'] for table in ('after_sales', 'refill_records', 'daily_operations',
-        'part_purchases', 'outsourcing_expenses', 'brand_marketing', 'promotion_flows', 'orders')
-        for r in n.tables.get(table, []) if r.get('alipay_flow_no')}
+    # The importing order may also record the number of its own gross receipt.
+    # Only the unique owner is compatible. A separate cost reference still vetoes the fee.
+    orders_by_number = defaultdict(list)
+    for owner in n.tables.get('orders', []):
+        for number in re.split(r'[;；,，\s]+', str(owner.get('alipay_flow_no') or '')):
+            if number:
+                orders_by_number[number.split('_')[0]].append(owner)
+    other_claims, occupied = set(), set()
+    for table, rows in n.tables.items():
+        if table in ('orders', 'alipay_flows'):
+            continue
+        for r in rows:
+            for field in ('alipay_flow_no', 'pay_no'):
+                if r.get(field):
+                    other_claims.update(x.split('_')[0] for x in re.split(r'[;；,，\s]+', str(r[field])) if x)
+            for field in ('alipay_flow_id', 'flow_id'):
+                if r.get(field):
+                    occupied.add(str(r[field]))
     pay_counts = Counter(r.get('pay_no') for r in n.tables.get('order_settlements', []))
     flow_counts = Counter(f.get('id') for f in flows)
     for f in flows:
@@ -388,6 +403,11 @@ def _settled_base_fees(n, eligible):
             continue
         flow = fees[oid][0]
         number = flow.get('transaction_no')
+        owners = orders_by_number.get(number, [])
+        if owners and (len(owners) != 1 or owners[0] is not order or order.get('alipay_flow_no') != number):
+            continue
+        if str(flow.get('id')) in occupied:
+            continue
         text = str(flow.get('remark') or '')
         if (flow.get('platform_order_no') or flow.get('related_order_no') != 'T200P' + oid
                 or flow.get('transaction_type') != '交易分账' or flow.get('reconciliation_type') != 'platform_fee'
@@ -404,7 +424,7 @@ def _settled_base_fees(n, eligible):
         sale, charge = lines['交易付款'], lines['交易分账']
         credit, = (r for r in by_tx[number] if r is not flow)
         gross = amount(order.get('paid_amount'))
-        if (credit.get('transaction_no') != number or credit.get('transaction_type') != '交易付款'
+        if (str(credit.get('id')) in occupied or credit.get('transaction_no') != number or credit.get('transaction_type') != '交易付款'
                 or credit.get('account') != '企业号' or credit.get('related_order_no') != 'T200P' + oid
                 or credit.get('platform_order_no') not in (None, '', oid)
                 or amount(credit.get('amount')) != gross or credit.get('balance') is None

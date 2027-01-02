@@ -723,7 +723,7 @@ EDGES += [
     edge('finance.unified_cash_bridge','finance.unified_formula_extra','飞书计算后回传','核对批次、行标识、金额和空值','收支、库存、暂计、应收付逐项比对，凭证失效不展示。','services/unified_finance_bridge.py','def readback'),
     edge('finance.unified_engine','finance.unified_calculation_center','唯一费用组件投影分类月表','逐项原预估与实账已验证','不另外生成一套费用，待核付款独立列示','services/unified_finance_engine.py','def finish'),
     edge('finance.unified_source','finance.unified_historical_expenses','已保存历史费用归一化','唯一原记录、有效订单或完整独立费用原记录及原账期','本金不作为销售；完整独立费用记录直接归月，不造销售订单或套淘宝消费券；合计与分项不同时扣','services/unified_finance_source.py','def run'),
-    edge('finance.unified_historical_expenses','finance.unified_engine','费用与付款分开进入唯一组件','分项原额与唯一付款组完全相符；历史本金另核逐单原收款和独立付款；平台单号为空时须核企业同号收款与分账、结算双行及服务费原文，只抵已付部分','真实双账户划转和已有专用费用不改绑；跨月只核销原费用','services/unified_finance_historical_expenses.py','def normalize'),
+    edge('finance.unified_historical_expenses','finance.unified_engine','费用与付款分开进入唯一组件','分项原额与唯一付款组完全相符；历史本金另核逐单原收款和独立付款；平台单号为空时须核企业同号收款与分账、结算双行及服务费原文，同一订单唯一收款引用可核，跨单或另有费用引用不核，只抵已付部分','真实双账户划转和已有专用费用不改绑；跨月只核销原费用','services/unified_finance_historical_expenses.py','def normalize'),
     edge('finance.unified_historical_expenses','finance.unified_calculation_center','历史本金和费用各自核对余款','原收款和费用分项按各自的付款流水关联；参数总表允许分行时只核销原表和结算均相符的明细，余款按飞书公式单列','同组缺款、重复或退款不按零差额核销；不增加收入和费用','services/unified_finance_calculation_center.py','def _clearing_rows',kind='protect'),
     edge('finance.unified_historical_expenses','finance.unified_price_formula','原快递及平台税费预估显示为公式','原配置或原导入默认值和原费率','不发明新费率，不将预估标为实付','services/unified_finance_source.py','def platform_and_tax'),
     edge('finance.unified_source','finance.unified_platform_extras','原件额外平台费用','明确备注单号且对应唯一有效销售','既有镜像、费用引用和整项确认不擅自重复列支','services/unified_finance_source.py','def run'),

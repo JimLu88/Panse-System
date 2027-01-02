@@ -375,3 +375,39 @@ def test_historical_fee_requires_both_unique_mirrors(case):
     if case=='claimed_tx': t['part_purchases']=[dict(id=1,alipay_flow_no='PAIR')]
     snap=build_snapshot(source=raw)
     assert not any(a.get('payment_id')=='payment:alipay:3' for a in snap['normalized']['allocations'])
+
+
+def test_same_order_gross_receipt_is_not_a_competing_fee_claim():
+    raw = settled_fee_pair()
+    original = calculate(build_snapshot(source=raw))['datasets']
+    raw['tables']['orders'][0]['alipay_flow_no'] = 'PAIR'
+    snap = build_snapshot(source=raw)
+    ds = calculate(snap)['datasets']
+    assert ds['components'] == original['components']
+    assert ds['payments'] == original['payments']
+    assert ds['orders'] == original['orders']
+    fee, = [c for c in ds['components'] if c['category']=='platform']
+    assert (fee['paid_cents'],fee['outstanding_cents'],fee['cost_cents']) == (60,200,260)
+    row, = [e for e in ds['cash_treatment'] if e['id']=='alipay:3']
+    assert not row['needs_review'] and row['allocated_cents']==60 and not row['excess_cents']
+
+
+@pytest.mark.parametrize('case',['other','both','split','mixed','suffix','supplier','cost','income','reused','return'])
+def test_matching_owner_never_overrides_other_claims(case):
+    raw = settled_fee_pair()
+    t = raw['tables']
+    order, = t['orders']
+    order['alipay_flow_no'] = 'PAIR'
+    if case in ('other','both','split'):
+        other = dict(order,id=99,order_no='1234567890123457',alipay_flow_no='X;PAIR' if case=='split' else 'PAIR')
+        t['orders'].append(other)
+        if case=='other': order['alipay_flow_no']=None
+    if case=='mixed': order['alipay_flow_no']='X;PAIR'
+    if case=='suffix': order['alipay_flow_no']='PAIR_1'
+    if case=='supplier': t['supplier_bill_payments']=[dict(id=2,flow_id=3)]
+    if case=='cost': t['daily_operations']=[dict(id=2,alipay_flow_no='X，PAIR')]
+    if case=='income': t['supplier_bill_payments']=[dict(id=1,flow_id=2)]
+    if case=='reused': t['part_purchases']=[dict(id=3,alipay_flow_no='PAIR_2')]
+    if case=='return': t['orders'][0]['refund_amount']='1.00'
+    snap=build_snapshot(source=raw)
+    assert not any(a.get('payment_id')=='payment:alipay:3' for a in snap['normalized']['allocations'])
