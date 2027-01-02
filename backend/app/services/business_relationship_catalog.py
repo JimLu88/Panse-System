@@ -712,7 +712,7 @@ NODES += [
     node('finance.unified_classification','分类规则与逐笔支出去向','finance','分类/核销/费用预留/非费用本金/待对应金额','services/unified_finance_classification.py','def outflow_audit','同一分类注册表控制支出路由和独立飞书规则表；订单净收款已消费的企业号原退款按唯一原流水、订单、金额核销，历史缺镜像行不重复交人工；未知分类与重复覆盖不能静默通过。'),
     node('finance.unified_inventory_bridge','库存公式接入订单成本','finance','原领用ID/明确覆盖组件/库存公式结果','services/unified_finance_inventory_bridge.py','def bind_inventory_actuals','精确凭据覆盖后才替换预估；原有人工实账只核对不重加。'),
     node('finance.unified_period','原件月核对与正式关账','finance','账户月控制合计/原报/重述/版本','services/unified_finance_period_control.py','def record_account_controls','转账重影须与保留行及原始凭据一致。缺日期按账户登记，原件逐笔和控制总额全部核实才关账；重述保留原报告且不改旧账。'),
-    node('finance.unified_cases','异常逐项处理进度','finance','原问题锚点/重查/处理结果/关联凭据','services/unified_finance_cases.py','','稳定核算范围与业务规则分开识别，说明变动及源记录消失不自动结案；以付款核销与预留覆盖证据复核。'),
+    node('finance.unified_cases','异常逐项处理进度','finance','原问题锚点/重查/处理结果/关联凭据','services/unified_finance_cases.py','','稳定核算范围与业务规则分开识别，说明变动及源记录消失不自动结案；以付款核销与预留覆盖证据复核。ERP 与飞书按同批同笔同余额合并展示两项付款核查，保留两项原始状态。'),
     node('finance.unified_hash','财务完整内容校验','governance','canonical JSON/流式SHA256','services/unified_finance_hash.py','def canonical_digest','保持原字节口径；归档逐标量验证JSON语法、排序与完整内容，避免整档常驻内存。'),
     node('finance.unified_checkpoint','分表耐久检查点','sync','逐表所有权/pending/原子清单','services/unified_finance_checkpoint.py','','写前意图必须落盘；崩溃后先按原记录回读，不重复创建。'),
 ]

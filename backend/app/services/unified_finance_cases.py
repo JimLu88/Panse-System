@@ -245,6 +245,61 @@ def source_proofs(snapshot,sources):
     return {key:store.digest(sorted(set(values))) for key,values in proofs.items()}
 
 
+def _payment_review_pairs(groups, datasets):
+    """Two technical blockers, one task only when the final unpaid portions agree.
+
+    Match the post-allocation clearing (never the original purchase input).
+    Record a batch-local view, without dropping or resolving either case.
+    """
+    from collections import defaultdict
+    cash, pending = defaultdict(list), defaultdict(list)
+    for row in datasets.get('cash_treatment', []):
+        cash[row['id']].append(row)
+    for row in datasets.get('pending_clearings', []):
+        pending[row.get('cash_event_id')].append(row)
+    pairs = {}
+    for key, errors in groups.items():
+        if len(errors) != 1 or errors[0]['code'] != 'cash_outflow_coverage_unresolved':
+            continue
+        error = errors[0]
+        eid = error['source_id']
+        if not isinstance(eid, str) or not re.fullmatch(r'alipay:[1-9][0-9]*', eid) or len(cash[eid]) != 1 or len(pending[eid]) != 1:
+            continue
+        code = 'expense_allocation_required'
+        peer = case_key({'code':code, 'source_id':code+':'+eid})
+        if len(groups.get(peer, [])) != 1:
+            continue
+        other, = groups[peer]
+        event, = cash[eid]
+        due, = pending[eid]
+        cents = event.get('pending_cents')
+        month = error.get('month')
+        amounts = [event.get(k) for k in ('allocated_cents','cleared_cents','reserved_cents',
+                   'noncost_cents','settled_cents','budget_cents')]
+        if (error.get('blocking') is not True or other.get('blocking') is not True
+                or other.get('reserve_cents') is not None or other.get('component_id') is not None
+                or not month or month != other.get('month') or month != due.get('month')
+                or not isinstance(due.get('date'),str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',due['date'])
+                or event.get('date') != due['date'] or due['date'][:7] != month
+                or event.get('source_id') != 'alipay_flows:'+eid[7:]
+                or not due.get('id') or (due.get('source_id') != event['source_id'] and not (
+                    due.get('source_id') == due['id'] and re.fullmatch(r'daily_operations:[1-9][0-9]*',due['id'])))
+                or event.get('direction') != '支出' or event.get('needs_review') is not True
+                or event.get('issues') not in (['尚缺费用或核销对应'], ['支出用途按待核销明细展示，尚缺费用或核销对应'])
+                or error.get('message') != event['issues'][0]
+                or due.get('needs_review') is not True or due.get('paid_evidence') is not True
+                or due.get('deduplication_confirmed') is not False or due.get('profit_added_cents') != 0
+                or error.get('excess_cents') != 0 or event.get('excess_cents') != 0
+                or type(cents) is not int or cents <= 0
+                or any(type(x) is not int or x < 0 for x in amounts)
+                or type(event.get('amount_cents')) is not int or event['amount_cents'] != -(sum(amounts)+cents)
+                or any(type(x) is not int or x != cents for x in
+                       (error.get('pending_cents'), due.get('pending_cents'), due.get('amount_cents')))):
+            continue
+        pairs[key] = {'other_case_id':peer, 'pending_cents':cents, 'clearing_id':due['id']}
+    return pairs
+
+
 def plan_cases(previous, snapshot, result, *, batch_id, observed_at):
     """Only called after a fresh complete external readback, even for incomplete books.
 
@@ -371,8 +426,10 @@ def plan_cases(previous, snapshot, result, *, batch_id, observed_at):
                 row['status']='月度提示已处理，账户另核'
             if row['code']=='cash_outflow_coverage_unresolved' and ('reserve_covered',source) in proved:
                 row['status']='已足额预留，归属另核'
+    pairs = _payment_review_pairs(groups, result.get('datasets',{}))
+    signals = sum(r['state']!='resolved' for r in cases.values())
     return {'last_batch_id':batch_id,'cutoff':snapshot.get('as_of'),'checked_at':observed_at,'cases':cases,
-            'open_count':sum(r['state']!='resolved' for r in cases.values()),
+            'payment_review_pairs':pairs, 'open_signal_count':signals, 'open_count':signals-len(pairs),
             'resolved_count':sum(r['state']=='resolved' for r in cases.values())}
 
 
@@ -399,8 +456,32 @@ def reconcile_cases(db, snapshot, result, *, batch_id, observed_at):
 
 def list_cases(db,batch_id=None):
     row=store.control(db,KEY if batch_id is None else KEY+':'+str(batch_id))
-    return sorted(copy.deepcopy(list((row.payload if row else {}).get('cases',{}).values())),
-                  key=lambda r:(r.get('state')=='resolved',r['source_id'],r['code']))
+    return review_rows(row.payload if row else {})
+
+
+def review_rows(payload):
+    # Old archives have no pairs. Never infer a resolution from a missing error.
+    cases = copy.deepcopy(payload.get('cases',{}))
+    for key, link in payload.get('payment_review_pairs',{}).items():
+        parent = cases.get(key)
+        child = cases.get(link['other_case_id'])
+        if (not parent or not child or parent['state'] not in ('open','reopened')
+                or child['state'] not in ('open','reopened')
+                or parent['code'] != 'cash_outflow_coverage_unresolved'
+                or child['code'] != 'expense_allocation_required'
+                or child['source_id'] != child['code']+':'+parent['source_id']
+                or parent['last_batch_id'] != child['last_batch_id']
+                or child['last_batch_id'] != payload['last_batch_id']):
+            continue
+        parent['related_case'] = cases.pop(link['other_case_id'])
+        parent['source_error_ids'].extend(child['source_error_ids'])
+        parent['pending_cents'] = link['pending_cents']
+        parent['clearing_id'] = link['clearing_id']
+        if child['state']=='reopened':
+            parent.update(state='reopened', status=LABELS['reopened'])
+        parent['resolution'] = '一笔付款，两项检查。待核销 {:,.2f} 元'.format(link['pending_cents']/100)
+        parent['action'] = '在待核销款项表核对原订单或费用，保留原预估，勿重复扣款'
+    return sorted(cases.values(), key=lambda r:(r.get('state')=='resolved',r['source_id'],r['code']))
 
 
 def projection(rows,batch_id):
