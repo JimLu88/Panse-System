@@ -1686,3 +1686,152 @@ def clear_freight_splits(n):
         if all(count[key] == 1 for key in claims):
             n.cash_by_id[eid]["freight_split"] = [dict(line) for line in evidence]
             n.record_settlement_clearing({eid: evidence})
+
+
+def factory_group_key(tables, group, documents):
+    """Freeze the actual transfers, statement and any existing batch, without exporting payees."""
+    from app.services.unified_finance_hash import canonical_digest
+    keys = {p["flow"] for p in group["lines"]}
+    flows = [{k: f.get(k) for k in ("id", "transaction_no", "transaction_time", "account", "amount",
+              "counterparty", "reconciliation_type", "reconciliation_status", "remark")}
+             for f in tables["alipay_flows"] if f["id"] in keys]
+    return canonical_digest([group, documents, sorted(flows, key=lambda r: r["id"]),
+        [r for r in tables["factory_reconciliations"] if r["id"] == group.get("recon")],
+        [r for r in tables["factory_settlement_payments"] if r["id"] == group.get("batch")]])
+
+
+def clear_factory_groups(n):
+    """Match reviewed installments to a single supplier statement, never write per-order costs."""
+    facts = (n.master or {}).get("factory_groups") or []
+    if not facts:
+        return
+    from app.services.unified_finance_cost_policy import digest
+    if digest(facts) != n.master.get("factory_group_digest"):
+        return
+    t = n.tables
+    required = ("alipay_flows", "factory_reconciliations", "factory_settlement_payments",
+                "factory_recon_items", "supplier_bill_payments", "part_purchases", "after_sales_payment_links",
+                "packing_payment_allocations", "daily_operations", "imported_files", "order_settlements")
+    if any(not isinstance(t.get(k), list) for k in required):
+        return
+    occupied = set(n.claimed_expense_flows) | set(n.budget_cash_ids)
+    prior = {r["cash_event_id"]: r for r in n.n["period_expense_candidates"] if r.get("cash_event_id")}
+    occupied.update(prior)
+    for payment in n.n["payments"]:
+        occupied.add(payment.get("cash_event_id"))
+        occupied.update(payment.get("refund_cash_event_ids", []))
+    references = defaultdict(list)
+    for name, rows in t.items():
+        if name == "alipay_flows":
+            continue
+        for r in rows:
+            for field in ("alipay_flow_id", "flow_id"):
+                if r.get(field):
+                    occupied.add("alipay:" + str(r[field]))
+            for field in ("alipay_flow_no", "pay_no"):
+                for number in re.split(r"[;；,，\s]+", str(r.get(field) or "")):
+                    if number:
+                        references[number.split("_")[0]].append((name, r))
+    by_id = {r["id"]: r for r in t["alipay_flows"]}
+    numbers = Counter(str(f.get("transaction_no")).split("_")[0] for f in t["alipay_flows"])
+    docs = (n.source.get("cash_direction_evidence") or {}).get("documents", {})
+    groups, claims = [], Counter()
+    for fact in facts:
+        try:
+            g, documents = fact["group"], fact["documents"]
+            lines, month, statement = g["lines"], g["month"], g["statement"]
+            total, discount, balance = g["total"], g["discount"], g["balance"]
+            if (not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month) or len(lines) < 2
+                    or any(type(v) is not int or v < 0 for v in (total, discount, balance))
+                    or g["verified"] is not True or len(set(documents)) != 2
+                    or set(documents) != {statement, g["bank"]}
+                    or fact["payment"] != factory_group_key(t, g, documents)
+                    or sum(p["cents"] for p in lines) + balance + discount != total):
+                continue
+            rows = [by_id[p["flow"]] for p in lines]
+            ids = {r["transaction_no"] for r in rows}
+            if (len(ids) != len(lines) or not rows[0].get("counterparty")
+                    or len({(r["account"], r["counterparty"]) for r in rows}) != 1):
+                continue
+            batch, recon = g.get("batch"), g.get("recon")
+            key = [(statement, month), ("statement", statement)]
+            booked = [p for p in t["factory_settlement_payments"] if p["settlement_month"] == month]
+            label = month[:4] + "年" + str(int(month[-2:])) + "月"
+            ledgers = [r for r in t["factory_reconciliations"] if str(r.get("billing_period")).startswith(label)]
+            tail = None
+            if batch and recon:
+                b, = booked
+                ledger, = ledgers
+                tail = b["alipay_flow_no"]
+                refs = re.split(r"[;；,，\s]+", ledger["alipay_flow_no"])
+                if (b["id"] != batch or b.get("reversed_at") or tail not in ids or balance
+                        or ledger["id"] != recon or ledger["status"] != "balanced"
+                        or len(refs) != len(ids) or set(refs) != ids
+                        or cents(ledger["paid_amount"]) != total - discount
+                        or cents(ledger["bill_amount"]) != total or cents(ledger["diff_amount"]) != discount
+                        or cents(b["paid_amount"]) != total - discount
+                        or docs.get(g["bank"], {}).get("verified_original") is not True):
+                    continue
+            elif (batch or recon or booked or ledgers or discount or not balance
+                  or not any(r["kind"] == "alipay" and r["file_hash"] == g["bank"] for r in t["imported_files"])):
+                continue
+            if not batch:
+                parts = Counter()
+                for p in lines:
+                    parts[p["cell"]] += p["cents"]
+                if dict(parts) != g["cells"]:
+                    continue
+            evidence = {}
+            for row, p in zip(rows, lines, strict=True):
+                tx, amount = row["transaction_no"], p["cents"]
+                eid = "alipay:" + str(row["id"])
+                ev = n.cash_by_id[eid]
+                key.extend([eid, (g["bank"], p["bank_line"])])
+                if (not tx or numbers[tx] != 1 or type(amount) is not int or amount <= 0
+                        or type(p["bank_line"]) is not int or p["bank_line"] <= 0
+                        or row.get("wallet_recipient_conflict") or row.get("related_order_no") or row.get("platform_order_no")
+                        or row["reconciliation_type"] != "factory_payment" or row["reconciliation_status"] != "open"
+                        or ev.get("transfer_id") or ev["kind"] != "unclassified" or not row["account"]
+                        or ev["account_id"] != "account:" + row["account"] or ev["source_category"] != "factory_payment"
+                        or cents(row["amount"]) != -amount or ev["amount_cents"] != -amount
+                        or ev["transaction_no"] != tx or ev["source_id"] != "alipay_flows:" + str(row["id"])
+                        or iso_day(row["transaction_time"]) != ev["date"] or ev["date"][:7] < month
+                        or ev["date"] > n.as_of or ev["date"] != p["date"]):
+                    raise ValueError("工厂付款与原件不符")
+                if tx == tail:
+                    if any(not ((name == "factory_reconciliations" and link["id"] == recon)
+                                or (name == "factory_orders" and link.get("settlement_payment_id") == batch)
+                                or (name == "factory_settlement_payments" and link["id"] == batch))
+                           for name, link in references[tx]):
+                        raise ValueError("尾款另有归属")
+                    old = prior[eid]
+                    proof, = old["evidence"]
+                    if (old["amount_cents"] != amount or proof["source_id"] != f"factory_settlement_payments:{batch}"
+                            or proof["amount_cents"] != amount or proof["expense_month"] != month):
+                        raise ValueError("已抵尾款不符")
+                    continue
+                if eid in occupied or any(name != "factory_reconciliations" or link["id"] != recon
+                                          for name, link in references[tx]):
+                    raise ValueError("本笔工厂款已用")
+                if recon:
+                    item, = [r for r in t["factory_recon_items"] if r["id"] == p["item"]]
+                    if item["source_file_hash"] != statement or cents(item["settle_price"]) != -amount:
+                        raise ValueError("预付原单不符")
+                    key.append(("item", item["id"]))
+                    ref = "factory_recon_items:" + str(item["id"])
+                else:
+                    if not re.fullmatch(r"[A-Z]{1,3}[1-9]\d*", p["cell"]):
+                        raise ValueError("工厂原单位置缺失")
+                    ref = "工厂单" + p["cell"] + "/" + str(row["id"])
+                evidence[eid] = dict(source_id=month + " " + ref, expense_month=month,
+                    amount_cents=amount, category="wood", basis="verified_factory_installment",
+                    order_allocation_confirmed=False)
+            claims.update(key)
+            groups.append((key, evidence))
+        except (KeyError, TypeError, ValueError):
+            continue
+    for key, proof in groups:
+        if all(claims[k] == 1 for k in key):
+            for eid, part in proof.items():
+                n.cash_by_id[eid]["factory_installment"] = dict(part)
+            n.record_settlement_clearing({eid: [p] for eid, p in proof.items()})

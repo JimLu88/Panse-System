@@ -392,7 +392,7 @@ class _Normalizer:
             required = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS, *income_policy.KEYS}
             if any(self.settings.get(k) in (None, '') for k in required):
                 raise ValueError('参数总表不完整，禁止回退默认值')
-            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys', 'balance_pair_keys', 'rent_receipt_keys', 'freight_split_keys', 'material_offset_keys', 'historical_split_keys')}
+            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys', 'balance_pair_keys', 'rent_receipt_keys', 'factory_groups', 'freight_split_keys', 'material_offset_keys', 'historical_split_keys')}
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
@@ -2805,9 +2805,10 @@ class _Normalizer:
         from app.services.unified_finance_settlement_evidence import settlement_cash_evidence
         clearing = settlement_cash_evidence(self.tables, self.n["cash_events"])
         self.record_settlement_clearing(clearing)
-        from app.services.unified_finance_settlement_evidence import clear_material_offsets, clear_freight_splits
+        from app.services.unified_finance_settlement_evidence import clear_material_offsets, clear_freight_splits, clear_factory_groups
         clear_material_offsets(self)
         clear_freight_splits(self)
+        clear_factory_groups(self)
 
         order_ids = {o.get("id"): oid for oid, o in self.active_orders.items()}
         fields = {"price_difference": "good_review_refund", "review_refund": "good_review_refund",

@@ -17,6 +17,8 @@ RESULT = "生效值"
 PREVIEW = "总表开关试算利润变化"
 SPLIT_PRINCIPAL = "清算·历史本金按逐单实收抵扣"
 SPLIT_HELP = "同笔混合付款按原表行、订单及唯一足额回款逐单核销。余款继续待核，佣金另核，不新增收入和费用。"
+FACTORY_GROUP = "清算·工厂分次实付按已核账单抵扣"
+FACTORY_HELP = "只抵原账单逐笔列明的预付和尾款。未付差额保留，逐单分摊另核，付款月不另扣成本。"
 FREIGHT_SPLIT = "清算·已确认跨月运费按原账单分抵"
 FREIGHT_HELP = "同笔运费按已确认的各月账单合计核销。逐单运单分配另核，保留原订单成本，不在付款月加费用。"
 MATERIAL_OFFSET = "清算·榉木采购已抵工厂货款"
@@ -88,7 +90,7 @@ def item_expression(tid, fields, items, item_fields):
 
 
 def unit_for(name):
-    if name in cost.RULES or name in (SPLIT_PRINCIPAL, FREIGHT_SPLIT, MATERIAL_OFFSET, RENT_CLEAR, PHONE_REFUND, BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
+    if name in cost.RULES or name in (SPLIT_PRINCIPAL, FACTORY_GROUP, FREIGHT_SPLIT, MATERIAL_OFFSET, RENT_CLEAR, PHONE_REFUND, BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
         return FLAG
     if name.endswith("（元）"):
         return MONEY
@@ -192,6 +194,36 @@ def plan_freight_splits(rows, spec, proof):
                     verified_spec=None)
     candidate = {**spec, "shape": shape(rows), "freight_split_documents": proof}
     freight_scope({r["规则"]:r for r in rows}, candidate)
+    return dict(append=None, verified_spec=candidate)
+
+
+def factory_scope(rows, spec):
+    rule = rows.get(FACTORY_GROUP)
+    if rule is None and "factory_group_documents" not in spec:
+        return {}
+    if not rule or rule.get("处理说明") != FACTORY_HELP:
+        raise ValueError("缺工厂分次实付开关或说明不符")
+    digest, keys = _receipt_keys(spec.get("factory_group_documents"), "工厂分次实付")
+    facts = spec["factory_group_documents"]["facts"]
+    if any(not isinstance(f.get("group"), dict) for f in facts):
+        raise ValueError("缺工厂分次实付的原单明细")
+    return dict(factory_group_digest=digest, factory_groups=facts if check(rule) else [])
+
+
+def plan_factory_groups(rows, spec, proof):
+    """Append once. A missing or stale formula result must not activate the rule."""
+    old = [r for r in rows if r["规则"] != FACTORY_GROUP]
+    if (not old or "factory_group_documents" in spec or shape(old) != spec["shape"]
+            or len({r["规则"] for r in rows}) != len(rows)):
+        raise ValueError("工厂分次实付原参数范围不符")
+    for row in rows:
+        check(row)
+    _receipt_keys(proof, "工厂分次实付")
+    if len(old) == len(rows):
+        return dict(append={"规则": FACTORY_GROUP, "设置": "启用", "类型": FLAG, "处理说明": FACTORY_HELP},
+                    verified_spec=None)
+    candidate = {**spec, "shape": shape(rows), "factory_group_documents": proof}
+    factory_scope({r["规则"]:r for r in rows}, candidate)
     return dict(append=None, verified_spec=candidate)
 
 
@@ -593,6 +625,7 @@ def parse(rows, items, spec):
         scope.update(slab_scope(spec))
         scope["slab_payees"] = words[SLAB_PAYEES]
     scope.update(historical_split_scope(by_name, spec))
+    scope.update(factory_scope(by_name, spec))
     scope.update(freight_scope(by_name, spec))
     scope.update(material_scope(by_name, spec))
     scope.update(rent_scope(by_name, spec))
@@ -604,6 +637,8 @@ def parse(rows, items, spec):
     version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
     if "historical_split_digest" in scope:
         version_rows.append(("historical_split_digest", scope["historical_split_digest"], 1))
+    if "factory_group_digest" in scope:
+        version_rows.append(("factory_group_digest", scope["factory_group_digest"], 1))
     if "freight_split_digest" in scope:
         version_rows.append(("freight_split_digest", scope["freight_split_digest"], 1))
     if "material_offset_digest" in scope:
