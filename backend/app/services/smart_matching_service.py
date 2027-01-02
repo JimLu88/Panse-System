@@ -159,6 +159,8 @@ def _classify(flow: AlipayFlow, lk: _Lookups, db: Optional[Session] = None) -> O
             from app.services import internal_accounts as _ia
             if _ia.is_internal_flow(db, flow):
                 return 'internal_transfer'
+            if transport := customer_refund_remark.freight_review(flow):
+                return transport
             if customer_refund_remark.expense_category(flow):
                 return customer_refund_remark.expense_category(flow)
             if is_service_payment(flow):
@@ -177,6 +179,8 @@ def _classify(flow: AlipayFlow, lk: _Lookups, db: Optional[Session] = None) -> O
     # 客户售后/退款优先(早于段1): 支出挂客户订单, 而该单通常也有工厂单，若先按订单号匹配
     # 就会把「售后支付」误判成 factory_payment。
     if amt < 0:
+        if transport := customer_refund_remark.freight_review(flow):
+            return transport
         if customer_refund_remark.expense_category(flow):
             return customer_refund_remark.expense_category(flow)
         if _matches(desc, AFTERSALES_KEYS):
@@ -240,7 +244,7 @@ def reclassify_refund_mislabels(db: Session, *, account: Optional[str] = None) -
         if str(f.id) in _locked or f.id in managed:
             continue
         from app.services.mixed_account_classification import purpose
-        if purpose(f) == 'ai_software':
+        if purpose(f) == 'ai_software' or customer_refund_remark.freight_review(f):
             continue
         if f.reconciliation_type not in {'factory_payment', 'boguan_payment', 'other', 'refund', 'aftersales'}:
             continue

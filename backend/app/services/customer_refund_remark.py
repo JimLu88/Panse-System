@@ -14,8 +14,17 @@ ORDER_NUMBER = re.compile(r"(?<![0-9])[0-9]{18,19}(?![0-9])")
 MONEY = re.compile(r"(?<![0-9.])([0-9]{1,9}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)\s*元|[¥￥]\s*([0-9]+(?:\.[0-9]{1,2})?)")
 
 
+def freight_review(flow):
+    from app.services.unified_finance_classification import freight_purpose
+    if (Decimal(str(flow.amount or 0)) < 0 and getattr(flow, 'transaction_type', '') != '交易退款'):
+        return freight_purpose(flow.remark, getattr(flow, 'counterparty', ''))
+    return None
+
+
 def expense_category(flow):
     if Decimal(str(flow.amount or 0)) >= 0:
+        return None
+    if freight_review(flow):
         return None
     text = unicodedata.normalize('NFKC', ' '.join(filter(None, [flow.remark, flow.transaction_type])))
     # Negative/planned instructions are not evidence of a paid customer refund.

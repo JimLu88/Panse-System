@@ -8,6 +8,7 @@ from app.models.finance import AlipayFlow
 
 LABELS = {
     'ai_software': 'AI与软件', 'rent': '房租', 'sample_development': '样品开发',
+    'freight_review': '运费归属待核', 'freight_topup': '物流充值待核',
     'install': '安装', 'service_pending': '上门服务待核', 'aftersales': '售后',
     'tax': '税费', 'deposit': '往来款/押金', 'pending_review': '待核实',
     'packing': '打包费', 'promotion': '营销推广', 'salary': '人员费用',
@@ -102,7 +103,7 @@ def classify(db, flow):
     from app.services import customer_refund_remark, smart_matching_service as sm
     if paired_transfer(db, flow):
         return 'internal_transfer'
-    target = purpose(flow)
+    target = customer_refund_remark.freight_review(flow) or purpose(flow)
     if target:
         return target
     if Decimal(str(flow.amount or 0)) < 0:
@@ -158,7 +159,7 @@ def reclassify(db, *, account='主力号', apply=False):
         if flow.reconciliation_type not in {None, 'boguan_payment', 'customer_payment', 'internal_transfer', 'other', 'refund'}:
             continue
         target = classify(db, flow)
-        if target == 'service_pending' and flow.reconciliation_type:
+        if target in {'service_pending', 'freight_review', 'freight_topup'} and flow.reconciliation_type:
             continue  # Payee alone cannot replace an existing classification.
         if target == flow.reconciliation_type:
             continue

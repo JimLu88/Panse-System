@@ -158,6 +158,8 @@ def _order_snapshot(order: Optional[Order]) -> dict:
 
 
 def _candidate_for_flow(db: Session, flow: AlipayFlow) -> Optional[Candidate]:
+    if customer_refund_remark.freight_review(flow):
+        return None
     category = classify_remark(flow.remark)
     if category is None or (flow.amount or 0) >= 0:
         return None

@@ -2055,7 +2055,7 @@ class _Normalizer:
             self.cash_timestamp, self.cash_direction_overrides, self.cash_date_overrides, self.gap)
 
     def normalize_cash(self):
-        from app.services.unified_finance_classification import RULES, rule_for
+        from app.services.unified_finance_classification import RULES, rule_for, voucher_budget_label
         from app.services.promotion_statement import windows, posted_scope
         balances = defaultdict(list)
         posted = windows(self.source.get("promotion_statement_evidence", {}),
@@ -2180,7 +2180,7 @@ class _Normalizer:
             remark = str(row.get("remark") or "")
             if amount < 0 and "商家权益红包" in remark and "预算追加" in remark:
                 self.n["budgets"].append({"id": f"voucher-budget:{row.get('id')}",
-                    "month": day[:7], "order_id": None, "category": "延期赔付预算待核",
+                    "month": day[:7], "order_id": None, "category": voucher_budget_label(remark),
                     "fund_cash_event_ids": [event["id"]], "refund_cash_event_ids": [], "uses": [],
                     "source_basis": {"source_id": event["source_id"], "kind": "merchant_voucher_budget"}})
                 self.budget_cash_ids.add(event["id"])

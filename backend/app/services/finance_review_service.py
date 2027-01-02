@@ -85,17 +85,22 @@ def flow_review(db, flow, *, reason=None, category=None, cost_status=None, evide
 
 
 def register_pending(db, *, account='主力号'):
+    reasons = {
+        'pending_review': None,
+        'service_pending': '上门服务待核。先核万师傅服务单、首装或维修及原订单成本。',
+        'freight_review': '运费归属待核。核原运单、退返原因及已计成本，不能直接当客户退款。',
+        'freight_topup': '物流充值待核。核实际运单消耗、退款与剩余余额，不能按充值额重复扣费。',
+    }
     created = 0
     for flow in db.scalars(select(AlipayFlow).where(
-            AlipayFlow.account == account, AlipayFlow.reconciliation_type.in_(['pending_review', 'service_pending']),
+            AlipayFlow.account == account, AlipayFlow.reconciliation_type.in_(list(reasons)),
             AlipayFlow.reconciliation_status.in_(['open', 'mismatched']))):
         # Do not replace richer one-off audited context with a generic scan.
         exists = db.scalar(select(DataException.id).where(
             DataException.source_table == 'alipay_flows',
             DataException.source_pk == str(flow.id), DataException.exception_type == FLOW_TYPE).limit(1))
         if not exists:
-            reason = ('上门服务待核。先核万师傅服务单、首装或维修及原订单成本。'
-                      if flow.reconciliation_type == 'service_pending' else None)
+            reason = reasons[flow.reconciliation_type]
             _, new = flow_review(db, flow, reason=reason)
             created += int(new)
     db.flush()

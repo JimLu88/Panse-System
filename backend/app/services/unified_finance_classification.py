@@ -9,7 +9,7 @@ from hashlib import md5
 import re
 from app.services.unified_finance_pricing import money_cents
 
-VERSION = 'cash-classification-20270102-v3'
+VERSION = 'cash-classification-20270102-v4'
 
 # code, readable category, adapter route, accounting treatment
 _RULES = (
@@ -21,6 +21,8 @@ _RULES = (
     ('rent', '房租', 'overlap', '每月计提；付款核销已有费用，不能再扣一遍'),
     ('tax', '税费', 'overlap', '核对原税费预留和实际税款，只补未覆盖部分'),
     ('logistics', '物流', 'overlap', '按订单费用核销；保留未分配付款，不能丢失余款'),
+    ('freight_review', '运费归属待核', 'overlap', '运单费用、退货物流或快递补差按原单核对，退款与运费混合时先拆分，不自动记客户赔付'),
+    ('freight_topup', '物流充值待核', 'overlap', '充值只记录付款，按运单消耗、退回和余额核销，不把充值再算一次运费'),
     ('service_pending', '上门服务待核', 'overlap', '万师傅原件核定安装或维修，再按原订单费用核销。未核清保留付款，不再扣费。'),
     ('install', '安装', 'overlap', '按订单费用核销；保留未分配付款，不能丢失余款'),
     ('packing_payment', '打包', 'overlap', '按订单或结算账期核销，同一付款只处理一次'),
@@ -69,6 +71,28 @@ _LOGISTICS_KEYWORDS = ('直达物流', '返货', '快递运费', '顺丰速运',
 _MARKETING_KEYWORDS = ('dsr提分', '问大家', '红薯流水')
 
 
+def voucher_budget_label(remark):
+    """Use the statement description for display only, never imply a payout."""
+    kinds = {'卖家延迟发货赔付红包': '延期赔付预算待核', '淘宝缺货赔付红包': '缺货赔付预算待核'}
+    matches = [label for word, label in kinds.items() if word in remark]
+    return matches[0] if len(matches) == 1 else '商家红包预算待核'
+
+
+def freight_purpose(remark, counterparty=''):
+    """Identify transport evidence only. Never settle a receipt by keyword."""
+    text = str(remark or '').split('[手机原件', 1)[0]
+    if '退货宝' in text or '运费险' in text or '消费者体验提升计划' in text:
+        return None
+    channel = str(counterparty or '').strip()
+    if '充值' in text and (channel.startswith('速联物流') or re.search(
+            r'退货平台充值|物流(?:平台)?充值|运费充值|用户充值了.{0,30}退货运费', text, re.S)):
+        return 'freight_topup'
+    if (re.search(r'退货(?:的)?(?:运费|快递费|物流费)|(?:运费|快递|物流费)补差(?:价)?', text)
+            or ('退货' in text and re.search(r'运单费用|寄件费|顺丰|韵达|德邦|圆通|中通|京东物流', text))):
+        return 'freight_review'
+    return None
+
+
 def infer_remarked_flow_rule(row: dict) -> dict | None:
     """Classify pending_review/other flows that carry explicit fulfillment/recharge/marketing remarks.
 
@@ -79,6 +103,10 @@ def infer_remarked_flow_rule(row: dict) -> dict | None:
     rmk = str(row.get('remark') or '').strip()
     if not cp and not rmk:
         return None
+
+    transport = freight_purpose(rmk, cp)
+    if transport:
+        return rule_for(transport)
 
     # 1. Platform coupon/ad top-up funding (covered by 2% coupon fee / promotion_flows consumption)
     if '阿里妈妈' in cp and ('充值' in rmk or '加油包' in rmk):

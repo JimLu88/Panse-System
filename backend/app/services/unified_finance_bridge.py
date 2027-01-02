@@ -424,8 +424,12 @@ def _pending_wallet_candidate(norm, candidate, flow, event, paid):
     """Only an unallocated outflow with exactly one matching review case."""
     eid = event['id']
     month = event['date'][:7]
-    from app.services.unified_finance_classification import rule_for
-    key = 'service_pending' if flow.get('reconciliation_type') == 'service_pending' else 'logistics'
+    from app.services.unified_finance_classification import freight_purpose, rule_for
+    key = flow.get('reconciliation_type')
+    if key == 'pending_review':
+        key = freight_purpose(flow.get('remark'), flow.get('counterparty')) or 'logistics'
+    if key not in ('logistics', 'service_pending', 'freight_topup', 'freight_review'):
+        return None
     expected = dict(id='cash-cost:'+str(flow['id']), month=month, category=rule_for(key)['category'],
                     source_id='alipay_flows:'+str(flow['id']), cash_event_id=eid,
                     amount_cents=paid, treatment='existing_cost_reserve_pending_allocation',
@@ -556,7 +560,7 @@ def link_statement_refunds(snapshot):
         if assigned:
             memo = a.get('remark')
             if (len(candidates[debit]) != 1 or not memo or b.get('remark') != '退款-' + memo
-                    or a.get('reconciliation_type') not in ('logistics','pending_review','service_pending')
+                    or a.get('reconciliation_type') not in ('logistics','pending_review','service_pending','freight_topup','freight_review')
                     or b.get('reconciliation_type') != 'refund_in'
                     or any(r.get('transaction_type') != '即时到账交易' for r in rows)
                     or any(r.get('kind') != '即时到账交易' for tx in (number,ret) for _,_,r in observations[tx])

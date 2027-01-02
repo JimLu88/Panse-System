@@ -129,7 +129,7 @@ def create_aftersales_from_flows(db: Session) -> int:
         if f.transaction_no in existing_flow_nos:
             continue
         from app.services.mixed_account_classification import purpose
-        if purpose(f) == 'ai_software':
+        if purpose(f) == 'ai_software' or customer_refund_remark.freight_review(f):
             continue
         # Personal-account remarks have one audited ledger owner, including pending cases.
         if (f.account == aftersales_payment_link_service.PERSONAL_ACCOUNT
@@ -350,7 +350,7 @@ def create_purchases_from_unclassified(db: Session) -> int:
         if f.transaction_no in referenced:
             continue
         from app.services import customer_refund_remark, aftersales_payment_link_service
-        if (customer_refund_remark.expense_category(f)
+        if (customer_refund_remark.freight_review(f) or customer_refund_remark.expense_category(f)
                 or (f.account == aftersales_payment_link_service.PERSONAL_ACCOUNT
                     and aftersales_payment_link_service.classify_remark(f.remark))):
             continue  # Unresolved customer payments must not become purchases.
