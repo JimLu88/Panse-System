@@ -955,6 +955,212 @@ def confirmed_service_payment(tables, order, category, actual, cutoff):
             'coverage':'confirmed_service_total_equals_saved_actual_and_unique_order_payment'}
 
 
+def capture_material_reviews(db, tables):
+    """Freeze resolved, non-posting material credits, without account or payee text."""
+    from sqlalchemy import select
+    from app.models.exception import DataException
+    from app.models.supplier_bill import SupplierBillPayment
+    from app.services.unified_finance_hash import canonical_digest
+    refs = {r.get("alipay_flow_no") for r in tables.get("part_purchases", []) if r.get("alipay_flow_no") and "榉木采购" in str(r.get("material_name"))}
+    flows = {str(f["id"]): f for f in tables.get("alipay_flows", []) if f.get("transaction_no") in refs}
+    if not flows:
+        return []
+    alerts = db.scalars(select(DataException).where(DataException.source_table == "alipay_flows",
+        DataException.exception_type == "finance_flow_review", DataException.source_pk.in_(flows))
+        .order_by(DataException.id)).all()
+    counts = Counter(x.source_pk for x in alerts)
+    if not alerts:
+        return []
+    from sqlalchemy import inspect
+    if not inspect(db.connection()).has_table(SupplierBillPayment.__tablename__):
+        return []
+    used = set(db.scalars(select(SupplierBillPayment.flow_id).where(
+        SupplierBillPayment.flow_id.in_([r["id"] for r in flows.values()]))))
+    result = []
+    for x in alerts:
+        f = flows[x.source_pk]
+        if (counts[x.source_pk] != 1 or f["id"] in used or x.status != "resolved" or not x.resolved_at
+                or not isinstance(x.context, dict)):
+            continue
+        try:
+            ctx = x.context
+            phone = ctx["phone_statement_20261203"]
+            kind, = [k for k in ("material_offset", "beech_receipt_1231") if k in ctx]
+            packet = ctx[kind]
+            p = packet["proof"]
+            if (type(p.get("pid")) is not int or type(phone["csv_line_end"]) is not int or phone["csv_line_end"] <= 0
+                    or p["fid"] != f["id"] or phone["flow_id"] != f["id"]
+                    or phone["transaction_no"] != f["transaction_no"] or ctx["transaction_no"] != f["transaction_no"]
+                    or phone["phone_status"] != "交易成功" or phone["phone_direction"] != "支出"
+                    or cents(phone["amount"]) != cents(f["amount"]) or type(p["amt"]) is not int
+                    or p["amt"] <= 0 or -p["amt"] * 100 != cents(f["amount"])):
+                continue
+            doc = p.get("digest") or p.get("doc")
+            docs = [phone["source_sha256"], phone["row_sha256"], doc]
+            if kind == "material_offset":
+                if packet["posted"] is not False or p["eid"] != x.id:
+                    continue
+                refs = dict(item_id=p["rid"], settlement_id=p["sid"])
+                docs.append(p["mobile_digest"])
+            else:
+                if (p["posted"] is not False or p["settled"] is not False or p["phone_line"] != phone["csv_line_end"]
+                        or not p["sales"] or not all(type(t[2]) is int and t[2] > 0 for t in p["sales"])):
+                    continue
+                cells = p["cell"].split("、")
+                amounts = [t[2] * 100 for t in p["sales"]]
+                if (sum(amounts) != p["amt"] * 100 or len(cells) != len(p["images"])
+                        or len(cells) not in (1, len(amounts)) or not all(re.fullmatch("G[1-9][0-9]*", c) for c in cells)
+                        or type(p["annual_line"]) is not int or p["annual_line"] <= 0):
+                    continue
+                docs.extend([p["annual"], p["mobile_sha"], *p["images"]])
+                refs = dict(month=f"{p['day'][:4]}-{p['month']:02d}", cells=cells, annual_line=p["annual_line"],
+                            annual=p["annual"], credits=amounts if len(cells)>1 else [sum(amounts)])
+            if not all(isinstance(h,str) and re.fullmatch("[a-f0-9]{64}", h) for h in docs):
+                continue
+            result.append(dict(flow_id=f["id"], alert_id=x.id, purchase_id=p["pid"], date=p["day"],
+                amount_cents=p["amt"]*100, statement=doc, documents=docs, line=phone["csv_line_end"],
+                proof=canonical_digest(p), **refs))
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+            continue
+    return result
+
+
+def material_offsets(tables, events, proofs, cutoff, occupied=()):
+    """Group payments against factory statement credits, never against guessed orders."""
+    from app.services.unified_finance_hash import canonical_digest
+    required = ("alipay_flows", "part_purchases", "part_returns", "factory_recon_items",
+                "factory_settlement_payments", "purchase_cost_links", "purchase_cost_sources",
+                "order_accessory_items", "inventory_lock_ledger", "after_sales_payment_links",
+                "packing_payment_allocations", "order_settlements", "prepay_ledgers")
+    if not proofs or any(not isinstance(tables.get(k), list) for k in required):
+        return {}
+    flows = tables["alipay_flows"]
+    index = {r["id"]: r for r in flows}
+    if len(index) != len(flows):
+        return {}
+    counts = Counter(str(r.get("transaction_no") or "").split("_")[0] for r in flows)
+    payments = {r["id"]: r for r in tables.get("factory_settlement_payments", [])}
+    items = {r["id"]: r for r in tables.get("factory_recon_items", [])}
+    grouped = defaultdict(list)
+    for row in tables.get("part_purchases", []):
+        for token in set(re.split(r"[;；,，\s]+", str(row.get("alipay_flow_no") or ""))):
+            grouped[token.split("_")[0]].append(row)
+    linked = {str(r.get("purchase_id")) for k in ("purchase_cost_links", "purchase_cost_sources")
+              for r in tables.get(k, [])}
+    linked.update(str(r.get("part_purchase_id")) for r in tables.get("order_accessory_items", []))
+    linked.update(str(r.get("source_id")) for r in tables.get("inventory_lock_ledger", [])
+                  if r.get("source_kind") in ("purchase","part_purchase"))
+    returned = {r.get("related_purchase_no") for r in tables.get("part_returns", [])}
+    used = set(occupied)
+    numbers = set()
+    for name, rows in tables.items():
+        if name in ("alipay_flows", "part_purchases"):
+            continue
+        for row in rows:
+            for key in ("alipay_flow_no", "pay_no"):
+                if row.get(key):
+                    numbers.update(token.split("_")[0] for token in re.split(r"[;；,，\s]+", str(row[key])))
+            for field in ("alipay_flow_id", "flow_id"):
+                if row.get(field):
+                    used.add("alipay:"+str(row[field]))
+    results, seen = {}, set()
+    for proof in proofs:
+        try:
+            fid = proof["flow_id"]
+            f = index[fid]
+            number = f["transaction_no"]
+            eid = "alipay:"+str(fid)
+            event = events[eid]
+            day = proof["date"]
+            amount = proof["amount_cents"]
+            purchase, = grouped[number]
+            if (not number or number in numbers or counts[number] != 1 or eid in used
+                    or event.get("account_id") != "account:主力号" or event.get("source_id") != f"alipay_flows:{fid}"
+                    or event.get("id") != eid or event.get("related_order_id") or event.get("paired_id")
+                    or type(amount) is not int or amount <= 0 or purchase.get("alipay_flow_no") != number
+                    or not proof.get("documents") or proof.get("statement") not in proof["documents"]
+                    or any(not re.fullmatch("[a-f0-9]{64}", h) for h in proof["documents"])
+                    or f["account"] != "主力号" or not f.get("counterparty") or f.get("reconciliation_status") != "open"
+                    or f.get("reconciliation_type") not in (None,"","boguan_payment","parts")
+                    or f.get("platform_order_no") or f.get("related_order_no") or event.get("transfer_id")
+                    or event["kind"] != "unclassified" or event["transaction_no"] != number or event["date"] != day
+                    or iso_day(day) != day or day > cutoff or event["amount_cents"] != -amount or cents(f["amount"]) != -amount
+                    or purchase["id"] != proof["purchase_id"] or str(purchase["id"]) in linked
+                    or purchase.get("related_order_no") or purchase.get("tracking_no") or purchase.get("source_file_id")
+                    or not purchase.get("purchase_no") or purchase["purchase_no"] in returned
+                    or purchase.get("payment_status") not in ("paid", "已付款") or purchase.get("payment_method") != "支付宝"
+                    or purchase.get("payment_date") != day or purchase.get("purchase_date") != day
+                    or any(cents(purchase[k]) != amount for k in ("amount", "total_amount"))
+                    or "freight" not in purchase or (purchase["freight"] is not None and cents(purchase["freight"]) != 0)
+                    or day[5:7]+day[8:10]+"榉木采购" not in str(purchase["material_name"])
+                    or any(cents(v["amount"]) and cents(v["amount"])>0 and
+                           (v.get("counterparty")==f["counterparty"] or number in str(v.get("remark") or "")) for v in flows)):
+                continue
+            doc = proof["statement"]
+            refs = [("payment",fid), ("purchase",purchase["id"]), ("phone",proof["documents"][0],proof["line"])]
+            bound = [proof, f, purchase]
+            if "item_id" in proof:
+                item, pay = items[proof["item_id"]], payments[proof["settlement_id"]]
+                month = pay["settlement_month"]
+                if (pay["reversed_at"] or pay.get("reversed_by") or (cents(pay["paid_amount"]) or 0) <= 0
+                        or item["source"] != "import" or item["resolved"] is not False or item.get("resolution_kind")
+                        or item.get("order_no") or item.get("extra_order_no1") or item.get("extra_order_no2")
+                        or item["source_file_hash"] != doc or cents(item["settle_price"]) != -amount
+                        or "榉木" not in str(item.get("detail")) or not re.match(str(int(month[5:]))+"月",item["source_sheet"])):
+                    continue
+                bound.extend([item,pay])
+                credits = [("factory_recon_items:"+str(item["id"]),amount)]
+            else:
+                month = proof["month"]
+                if (not proof["cells"] or any(not re.fullmatch("G[1-9][0-9]*", c) for c in proof["cells"])
+                        or proof["annual"] not in proof["documents"]
+                        or any(i.get("source_file_hash") == doc for i in items.values())):
+                    continue
+                credits = [(f"factory-credit:{doc}:{month}:{c}",v) for c,v in zip(proof["cells"],proof["credits"],strict=True)]
+                refs.extend(("annual",proof["annual"],proof["annual_line"]+j) for j in range(len(credits)))
+            if (not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])",month) or not day[:7] <= month <= cutoff[:7]
+                    or not credits or any(type(v) is not int or v<=0 for _,v in credits)
+                    or sum(v for _,v in credits) != amount):
+                continue
+            refs.append(("phone-row", proof["documents"][1]))
+            refs.extend(("credit",k) for k,_ in credits)
+            if seen.intersection(refs) or len(set(refs)) != len(refs):
+                return {}
+            seen.update(refs)
+            results[eid] = dict(payment=canonical_digest(bound), documents=proof["documents"], month=month,
+                                purchase_id=purchase["id"], credits=credits)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            continue
+    return results
+
+
+def clear_material_offsets(n):
+    keys = set((n.master or {}).get("material_offset_keys", []))
+    if not keys:
+        return
+    occupied = set(n.claimed_expense_flows) | set(n.budget_cash_ids)
+    for payment in n.n["payments"]:
+        occupied.add(payment.get("cash_event_id"))
+        occupied.update(payment.get("refund_cash_event_ids", []))
+    docs = (n.source.get("cash_direction_evidence") or {}).get("documents", {})
+    proofs = n.source.get("verified_material_offsets", [])
+    if not all(p.get("documents") and (docs.get(p["documents"][0]) or {}).get("verified_original") is True
+               for p in proofs):
+        return
+    offsets = material_offsets(n.tables, n.cash_by_id, proofs, n.as_of, occupied)
+    clearing = {}
+    for eid, proof in offsets.items():
+        if proof['payment'] not in keys:
+            continue
+        event = n.cash_by_id[eid]
+        event['material_offset'] = dict(month=proof['month'], purchase_id=proof['purchase_id'],
+            credit_ids=[k for k,_ in proof['credits']], credit_cents=[v for _,v in proof['credits']])
+        clearing[eid] = [dict(amount_cents=v, source_id=k, expense_month=proof['month'],
+            purchase_id=proof['purchase_id'], category='wood', basis='factory_material_offset',
+            order_allocation_confirmed=False) for k,v in proof['credits']]
+    n.record_settlement_clearing(clearing)
+
+
 def capture_rent_reviews(db, flows):
     """Read only structured, resolved rent confirmations within the source transaction."""
     from sqlalchemy import select

@@ -838,8 +838,8 @@ NODES += [node('finance.unified_cash_direction','手机原账单还款与提现�
     '余额还信用卡或实时提现须有成功原件。提现另核商家号和逐笔时间，原表保留，银行卡到账单独核对。')]
 EDGES += [
     edge('finance.unified_cash_bridge','finance.unified_calculation_center','原始现金核销年租','年租核销组仅包含已确认的实际出款','飞书按组汇总，核对固定费用年额，旧公式保留供回看','services/unified_finance_formulas.py','clearing-ledger-v3-annual-rent'),
-    edge('finance.unified_parameters','finance.unified_settlement_evidence','年租付款确认范围','总表启用且同组原凭据、年租版本、金额和年度完整匹配','付款仅核销已计房租，未确认款项独立保留','services/unified_finance_settlement_evidence.py','def clear_annual_rent'),
-    edge('finance.unified_settlement_evidence','finance.unified_calculation_center','全年房租与实付复核','同批次按年租核销组汇总12个月费用与实际付款','飞书超额或缺月不核零，不抵其他年度或变更利润','services/unified_finance_calculation_center.py','def install_formulas'),
+    edge('finance.unified_parameters','finance.unified_settlement_evidence','年租付款确认范围','总表启用且同组原凭据、年租版本、金额和年度完整匹配','付款仅核销已计房租，未确认款项独立保留。榉木采购另按总表开关、手机原件、采购和工厂账单抵扣行核对，退货、占用或撤回不抵扣','services/unified_finance_settlement_evidence.py','def clear_annual_rent'),
+    edge('finance.unified_settlement_evidence','finance.unified_calculation_center','全年房租与实付复核','同批次按年租核销组汇总12个月费用与实际付款','飞书超额或缺月不核零，不抵其他年度或变更利润。榉木按流水号逐行核销工厂抵扣，逐单分摊另核，不重复入账','services/unified_finance_calculation_center.py','def install_formulas'),
     edge('finance.unified_parameters','finance.unified_cash_bridge','手机原路全退参数及凭据',
          '已核原件两行、唯一同商户原路全退、无冲突或占用','保留两条流水，飞书核对实付减退款，原订单成本不变。','services/unified_finance_bridge.py','def link_statement_refunds'),
     edge('finance.unified_parameters','finance.unified_cash_direction','同笔收支参数与原件范围','总表启用且逐对原件与流水一致',

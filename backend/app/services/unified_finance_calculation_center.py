@@ -217,6 +217,16 @@ def _clearing_rows(result):
         raise ValueError('重复待核款项')
     claims = set()
     for debit in events.values():
+        offset = debit.get("material_offset")
+        if offset:
+            identity = 'material-offset:' + debit['id']
+            if (identity in waiting or debit['amount_cents'] >= 0 or debit.get('kind') != 'unclassified'
+                    or not offset['credit_ids'] or len(set(offset['credit_ids'])) != len(offset['credit_ids'])):
+                raise ValueError("材料抵扣原付款不符")
+            waiting[identity] = dict(id=identity, month=debit['date'][:7], category="木作",
+                cash_event_id=debit["id"], paid_evidence=True, pending_cents=0,
+                transaction_no=debit["transaction_no"], name=f"榉木采购#{offset['purchase_id']}抵{offset['month']}货款",
+                treatment="工厂账单抵扣与付款对照，逐单分摊另核，不新增费用")
         rent = debit.get("annual_rent_id")
         if rent:
             identity = "annual-rent:" + debit["id"]
@@ -312,10 +322,21 @@ def build_rows(calc,result,snapshot=None):
             seen.add(ident)
             clearing.append({**base({'id':'principal-proof:'+ident,'month':event['date'][:7]}),
                 '内容/订单':'本金收回 '+ident, '原流水关联':eid, '账单核销分':value, '付款分':0})
+    unmatched_offsets = {eid for eid,event in events.items() if event.get('material_offset')}
     for line in (snapshot or {}).get('normalized',{}).get('period_expense_candidates',[]):
         eid=line.get('cash_event_id')
         if eid not in refs or line.get('treatment')!='existing_accrual_settlement_not_new_expense':
             continue
+        offset = events[eid].get('material_offset')
+        if offset and (eid not in unmatched_offsets or offset['credit_ids'] != [p['source_id'] for p in line['evidence']]
+                or offset.get('credit_cents') != [p['amount_cents'] for p in line['evidence']]
+                or line.get('amount_cents') != -events[eid]['amount_cents']
+                or sum(offset['credit_cents']) != line['amount_cents']
+                or any(p.get('basis') != 'factory_material_offset' or p.get('purchase_id') != offset['purchase_id']
+                       or p.get('expense_month') != offset['month'] for p in line['evidence'])):
+            raise ValueError('工厂抵扣行与采购不符')
+        if offset:
+            unmatched_offsets.remove(eid)
         for proof in line['evidence']:
             ident=proof['source_id']
             if not ident or ident in seen or type(proof['amount_cents']) is not int or proof['amount_cents']<=0:
@@ -323,6 +344,8 @@ def build_rows(calc,result,snapshot=None):
             seen.add(ident)
             clearing.append({**base({'id':'clearing-proof:'+ident,'month':line['month']}),
                 '内容/订单':ident,'原流水关联':eid,'账单核销分':proof['amount_cents'],'付款分':0})
+    if unmatched_offsets:
+        raise ValueError('缺少工厂材料抵扣明细')
     for row in waiting:
         eid=row.get('cash_event_id') if row.get('paid_evidence') else None
         original=-events[eid]['amount_cents'] if eid else row.get('amount_cents')

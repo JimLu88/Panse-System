@@ -619,7 +619,11 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             if value: parts.append(f'{label} {value / 100:.2f}元')
         if event.get("manual_salary_reference"):
             parts.append("工资手工平账，关联流水待核；不得重复扣款")
-        if allocation_pending:
+        offset = event.get('material_offset')
+        if offset and allocation_pending and cleared == amount and not problems:
+            shown = '榉木采购抵工厂货款'
+            parts.append(f"采购#{offset['purchase_id']}已抵{offset['month']}货款，逐单分摊待核")
+        elif allocation_pending:
             parts.append('付款性质已确认，逐单核销待完成')
         if identity in unverified_budgets:
             parts.append('预算发放及退回明细待核')

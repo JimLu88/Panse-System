@@ -15,6 +15,8 @@ KEY = "fin_master_controls_v1"
 COLS = ("规则", "设置", "类型", "处理说明")
 RESULT = "生效值"
 PREVIEW = "总表开关试算利润变化"
+MATERIAL_OFFSET = "清算·榉木采购已抵工厂货款"
+MATERIAL_HELP = "仅核对同笔支付宝付款、采购和工厂账单抵扣行。逐单分摊另核，保留原成本，不把材料运费或定金当抵扣。"
 RENT_CLEAR = "清算·已确认包含在年租内的付款"
 RENT_HELP = "只核同一年度已确认属于全年房租的整组原付款。全年12个月房租已计且付款未超年租时抵销待核款，不增加费用，不推断已付月份或未付余额。"
 PHONE_REFUND = "清算·主力号手机账单原路全退"
@@ -82,7 +84,7 @@ def item_expression(tid, fields, items, item_fields):
 
 
 def unit_for(name):
-    if name in cost.RULES or name in (RENT_CLEAR, PHONE_REFUND, BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
+    if name in cost.RULES or name in (MATERIAL_OFFSET, RENT_CLEAR, PHONE_REFUND, BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
         return FLAG
     if name.endswith("（元）"):
         return MONEY
@@ -133,6 +135,33 @@ def check(row):
     if effective != expected:
         raise ValueError("飞书参数公式未完成或精度不符：" + name)
     return effective
+
+
+def material_scope(rows, spec):
+    rule = rows.get(MATERIAL_OFFSET)
+    if rule is None and "material_offset_documents" not in spec:
+        return {}
+    if not rule or rule.get("处理说明") != MATERIAL_HELP:
+        raise ValueError("缺材料抵扣开关或说明不符")
+    digest, keys = _receipt_keys(spec.get("material_offset_documents"), "材料抵扣")
+    return dict(material_offset_digest=digest, material_offset_keys=keys if check(rule) else [])
+
+
+def plan_material_offsets(rows, spec, proof):
+    """Append once. A missing or stale formula result must not activate the rule."""
+    old = [r for r in rows if r["规则"] != MATERIAL_OFFSET]
+    if (not old or "material_offset_documents" in spec or shape(old) != spec["shape"]
+            or len({r["规则"] for r in rows}) != len(rows)):
+        raise ValueError("材料抵扣原参数范围不符")
+    for row in rows:
+        check(row)
+    _receipt_keys(proof, "材料抵扣")
+    if len(old) == len(rows):
+        return dict(append={"规则": MATERIAL_OFFSET, "设置": "启用", "类型": FLAG, "处理说明": MATERIAL_HELP},
+                    verified_spec=None)
+    candidate = {**spec, "shape": shape(rows), "material_offset_documents": proof}
+    material_scope({r["规则"]:r for r in rows}, candidate)
+    return dict(append=None, verified_spec=candidate)
 
 
 def rent_scope(rows, spec):
@@ -505,6 +534,7 @@ def parse(rows, items, spec):
     if SLAB_PAYEES in words:
         scope.update(slab_scope(spec))
         scope["slab_payees"] = words[SLAB_PAYEES]
+    scope.update(material_scope(by_name, spec))
     scope.update(rent_scope(by_name, spec))
     scope.update(phone_refund_scope(by_name, spec))
     scope.update(balance_pair_scope(by_name, spec))
@@ -512,6 +542,8 @@ def parse(rows, items, spec):
     scope.update(coupon_history(by_name, spec, window))
     scope.update(prior_sales_scope(by_name, spec))
     version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
+    if "material_offset_digest" in scope:
+        version_rows.append(("material_offset_digest", scope["material_offset_digest"], 1))
     if "rent_receipt_digest" in scope:
         version_rows.append(("rent_receipt_digest", scope["rent_receipt_digest"], 1))
     if "phone_refund_digest" in scope:
