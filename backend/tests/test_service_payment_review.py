@@ -76,3 +76,17 @@ def test_refunds_still_need_original_receipt(amount):
     assert data['cash_treatment'][0]['pending_cents']==3000-amount
     updated['account_control_evidence']={}
     assert calculate(updated)['datasets']['cash_treatment'][0]['pending_cents']==3000
+
+
+@pytest.mark.parametrize("party", ["闪装家居", "深圳市闪装家居服务有限公司"])
+def test_service_alias_only_routes_new_outgoing_payments(db_session, party):
+    assert sm.is_service_payment(payment(counterparty=party))
+    assert not sm.is_service_payment(payment(counterparty=party + "配件店"))
+    assert not sm.is_service_payment(payment(counterparty=party, amount=Decimal("75")))
+    assert mixed.classify(db_session, payment(counterparty=party, remark="二次上门返修")) == "aftersales"
+    existing = payment(counterparty=party, reconciliation_type="logistics")
+    db_session.add(existing)
+    db_session.flush()
+    sm.run(db_session)
+    assert existing.reconciliation_type == "logistics"
+    assert existing.reconciliation_status == "open"

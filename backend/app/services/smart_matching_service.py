@@ -43,7 +43,7 @@ def _order_key(raw: Optional[str]) -> Optional[str]:
 
 
 PROMOTION_KEYS = ("推广", "淘宝商业", "现金消耗", "直通车", "万相台", "钻展")
-SERVICE_PAYEES = frozenset(("万师傅", "万师傅平台", "万师傅安装"))
+SERVICE_PAYEES = frozenset(("万师傅", "万师傅平台", "万师傅安装", "闪装家居", "深圳市闪装家居服务有限公司"))
 LOGISTICS_KEYS = ("顺丰", "京东物流", "德邦", "圆通", "中通", "韵达", "申通",
                   "壹米滴答", "壹米", "安能物流")
 SALARY_KEYS = ("工资", "薪资", "外包")
