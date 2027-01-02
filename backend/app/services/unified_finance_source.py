@@ -265,6 +265,10 @@ def snapshot_from_session(db) -> dict:
         if "data_exceptions" in available and "supplier_bill_payments" in available and tables.get("refill_records"):
             from app.services.unified_finance_historical_expenses import capture_split_reviews
             split_evidence = capture_split_reviews(db)
+        freight_evidence = []
+        if {"data_exceptions", "supplier_bill_payments"} <= set(available) and tables.get("logistics_bills"):
+            from app.services.unified_finance_settlement_evidence import capture_freight_reviews
+            freight_evidence = capture_freight_reviews(db)
         material_evidence = []
         if "data_exceptions" in available:
             from app.services.unified_finance_settlement_evidence import capture_material_reviews
@@ -298,6 +302,8 @@ def snapshot_from_session(db) -> dict:
             tables.get("imported_files", []), tables.get("promotion_flows", []))
     if split_evidence:
         out_raw["verified_historical_splits"] = split_evidence
+    if freight_evidence:
+        out_raw["verified_freight_splits"] = freight_evidence
     if material_evidence:
         out_raw["verified_material_offsets"] = material_evidence
     if rent_evidence:
@@ -386,7 +392,7 @@ class _Normalizer:
             required = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS, *income_policy.KEYS}
             if any(self.settings.get(k) in (None, '') for k in required):
                 raise ValueError('参数总表不完整，禁止回退默认值')
-            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys', 'balance_pair_keys', 'rent_receipt_keys', 'material_offset_keys', 'historical_split_keys')}
+            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys', 'balance_pair_keys', 'rent_receipt_keys', 'freight_split_keys', 'material_offset_keys', 'historical_split_keys')}
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
@@ -2799,8 +2805,9 @@ class _Normalizer:
         from app.services.unified_finance_settlement_evidence import settlement_cash_evidence
         clearing = settlement_cash_evidence(self.tables, self.n["cash_events"])
         self.record_settlement_clearing(clearing)
-        from app.services.unified_finance_settlement_evidence import clear_material_offsets
+        from app.services.unified_finance_settlement_evidence import clear_material_offsets, clear_freight_splits
         clear_material_offsets(self)
+        clear_freight_splits(self)
 
         order_ids = {o.get("id"): oid for oid, o in self.active_orders.items()}
         fields = {"price_difference": "good_review_refund", "review_refund": "good_review_refund",
@@ -3331,6 +3338,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         source_identity["verified_rent_evidence"] = raw["verified_rent_evidence"]
     if raw.get("verified_material_offsets"):
         source_identity["verified_material_offsets"] = raw["verified_material_offsets"]
+    if raw.get("verified_freight_splits"):
+        source_identity["verified_freight_splits"] = raw["verified_freight_splits"]
     if raw.get("verified_historical_splits"):
         source_identity["verified_historical_splits"] = raw["verified_historical_splits"]
     if monthly_bill_evidence:
@@ -3353,6 +3362,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         fin_id["verified_rent_evidence"] = raw["verified_rent_evidence"]
     if raw.get("verified_material_offsets"):
         fin_id["verified_material_offsets"] = raw["verified_material_offsets"]
+    if raw.get("verified_freight_splits"):
+        fin_id["verified_freight_splits"] = raw["verified_freight_splits"]
     if raw.get("verified_historical_splits"):
         fin_id["verified_historical_splits"] = raw["verified_historical_splits"]
     if monthly_bill_evidence:
@@ -3385,6 +3396,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         result["verified_rent_evidence"] = raw["verified_rent_evidence"]
     if raw.get("verified_material_offsets"):
         result["verified_material_offsets"] = raw["verified_material_offsets"]
+    if raw.get("verified_freight_splits"):
+        result["verified_freight_splits"] = raw["verified_freight_splits"]
     if raw.get("verified_historical_splits"):
         result["verified_historical_splits"] = raw["verified_historical_splits"]
     if monthly_bill_evidence:

@@ -1555,3 +1555,134 @@ def clear_salary_receipts(n):
         n.n['manual_decisions'].append(dict(source_id=event['source_id'], cash_event_id=eid,
             decision='原件与工资所属月和人员档案一致，核销原工资', component_id=component,
             document_sha256=sha, source_line=line, amount_cents=amount))
+
+
+def capture_freight_reviews(db):
+    """Freeze explicit accounts-payable decisions without copying phone numbers or notes."""
+    from sqlalchemy import select
+    from app.models.exception import DataException
+    from app.models.supplier_bill import SupplierBillPayment
+    from app.services.unified_finance_hash import canonical_digest
+
+    used = set(db.scalars(select(SupplierBillPayment.flow_id)))
+    rows = db.scalars(select(DataException).where(
+        DataException.source_table == "alipay_flows", DataException.status == "resolved",
+        DataException.exception_type == "finance_flow_review").order_by(DataException.id))
+    proofs = []
+    for row in rows:
+        ctx = row.context if isinstance(row.context, dict) else {}
+        try:
+            review = ctx["freight_payment_review"]
+            proof = review["proof"]
+            phone = ctx["phone_statement_20261203"]
+            fid = proof["flow_id"]
+            if (type(fid) is not int or fid in used or str(fid) != row.source_pk or not row.resolved_at
+                    or not row.resolved_by or review["posted"] is not False or proof["posted"] is not False
+                    or proof["order_allocation_confirmed"] is not False or phone["flow_id"] != fid
+                    or phone["phone_status"] != "交易成功" or phone["phone_direction"] != "支出"
+                    or phone["transaction_no"] != ctx["transaction_no"] or not phone["transaction_no"]
+                    or phone["source_sha256"] != proof["phone_sha"] or phone["csv_line_end"] != proof["phone_line"]
+                    or not re.fullmatch("[a-f0-9]{64}", phone["row_sha256"])
+                    or cents(phone["amount"]) != -proof["amount_cents"]):
+                continue
+            proofs.append(dict(proof=proof, alert_id=row.id, phone_row=phone["row_sha256"],
+                               transaction=canonical_digest(phone["transaction_no"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return proofs
+
+
+def freight_split_key(review, flow):
+    """Bind the approved original cells and the corresponding payment to one parameter version."""
+    from app.services.unified_finance_hash import canonical_digest
+    return canonical_digest([review, {k: flow.get(k) for k in (
+        "id", "account", "transaction_no", "transaction_time", "amount", "counterparty", "remark",
+        "related_order_no", "platform_order_no", "reconciliation_type", "reconciliation_status")}])
+
+
+def clear_freight_splits(n):
+    from app.services.unified_finance_hash import canonical_digest
+    keys = set((n.master or {}).get("freight_split_keys", []))
+    reviews = n.source.get("verified_freight_splits") or []
+    if not keys or not reviews:
+        return
+    docs = (n.source.get("cash_direction_evidence") or {}).get("documents") or {}
+    required = ("alipay_flows", "imported_files", "logistics_bills", "after_sales_payment_links",
+                "packing_payment_allocations", "part_purchases", "daily_operations", "order_settlements",
+                "factory_settlement_payments", "prepay_ledgers")
+    if any(not isinstance(n.tables.get(k), list) for k in required):
+        return
+    used = set(n.claimed_expense_flows) | set(n.budget_cash_ids)
+    for p in n.n["payments"]:
+        used.add(p.get("cash_event_id"))
+        used.update(p.get("refund_cash_event_ids", []))
+    used.update(r.get("cash_event_id") for r in n.n["period_expense_candidates"])
+    linked = set()
+    for name, rows in n.tables.items():
+        if name == "alipay_flows":
+            continue
+        for r in rows:
+            for field in ("alipay_flow_id", "flow_id"):
+                if r.get(field):
+                    used.add("alipay:" + str(r[field]))
+            for field in ("alipay_flow_no", "pay_no"):
+                if r.get(field):
+                    linked.update(v.split("_")[0] for v in re.split(r"[;；,，\s]+", str(r[field])))
+    files = {r["id"]: r for r in n.tables["imported_files"]}
+    flows = n.tables["alipay_flows"]
+    count, candidates = Counter(), []
+    for review in reviews:
+        try:
+            p = review["proof"]
+            fid, amount, carrier = p["flow_id"], p["amount_cents"], p["carrier"]
+            eid = "alipay:" + str(fid)
+            event = n.cash_by_id[eid]
+            flow, = [f for f in flows if f["id"] == fid]
+            tx = flow["transaction_no"]
+            number = flow.get("related_order_no")
+            lines, months = p["statement_lines"], p["owner_confirmed_months"]
+            bank = p["bank_refs"]
+            hashes = p["source_hashes"]
+            ids = [line["archive"] for line in lines]
+            if (eid in used or not tx or tx in linked or not carrier or not flow.get("counterparty")
+                    or freight_split_key(review, flow) not in keys or canonical_digest(tx) != review["transaction"]
+                    or p["posted"] is not False or p["order_allocation_confirmed"] is not False
+                    or flow["account"] != "主力号" or flow.get("platform_order_no")
+                    or flow["reconciliation_status"] != "open" or flow["reconciliation_type"] != "logistics"
+                    or event["account_id"] != "account:主力号" or event["transaction_no"] != tx
+                    or event["kind"] != "unclassified" or event["source_category"] != "logistics"
+                    or event.get("transfer_id") or event["source_id"] != f"alipay_flows:{fid}"
+                    or type(amount) is not int or amount <= 0 or event["amount_cents"] != -amount
+                    or cents(flow["amount"]) != -amount or event["date"] != p["payment_date"]
+                    or event["date"] > n.as_of or iso_day(flow["transaction_time"]) != event["date"]
+                    or len([f for f in flows if str(f.get("transaction_no")).split("_")[0] == tx
+                            or number and number == f.get("related_order_no")]) != 1
+                    or docs.get(p["phone_sha"], {}).get("verified_original") is not True
+                    or not bank or len(lines) < 2 or [l["month"] for l in lines] != months
+                    or len(set(months)) != len(lines) or len(set(bank + ids)) != len(bank + ids)
+                    or set(hashes) != set(map(str, bank + ids)) or len(set(hashes.values())) != len(hashes)
+                    or any(files[i]["file_hash"] != hashes[str(i)] or not re.fullmatch("[a-f0-9]{64}", hashes[str(i)])
+                           or files[i]["kind"] != ("alipay" if i in bank else "logistics") for i in bank + ids)):
+                continue
+            evidence, claims = [], [eid, review["phone_row"]]
+            for line in lines:
+                month, cell, file_id, value = (line[k] for k in ("month", "cell", "archive", "amount_cents"))
+                if (not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", month) or month > event["date"][:7]
+                        or not re.fullmatch("[A-Z]{1,3}[1-9][0-9]*", cell) or type(value) is not int or value <= 0
+                        or not any(r.get("carrier") == carrier and str(r.get("bill_date"))[:7] == month
+                                   for r in n.tables["logistics_bills"])):
+                    raise ValueError("承运商账期缺失")
+                claims.extend([(carrier, month), hashes[str(file_id)]])
+                evidence.append(dict(source_id=f"imported_files:{file_id}:{cell}", expense_month=month,
+                    amount_cents=value, category="logistics", basis="carrier_statement_total",
+                    order_allocation_confirmed=False))
+            if sum(row["amount_cents"] for row in evidence) != amount:
+                continue
+            candidates.append((eid, evidence, claims))
+            count.update(claims)
+        except (TypeError, ValueError, KeyError):
+            continue
+    for eid, evidence, claims in candidates:
+        if all(count[key] == 1 for key in claims):
+            n.cash_by_id[eid]["freight_split"] = [dict(line) for line in evidence]
+            n.record_settlement_clearing({eid: evidence})

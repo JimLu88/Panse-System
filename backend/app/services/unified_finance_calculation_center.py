@@ -229,6 +229,16 @@ def _clearing_rows(result):
         raise ValueError('重复待核款项')
     claims = set()
     for debit in events.values():
+        freight = debit.get("freight_split")
+        if freight:
+            identity = "freight-split:" + debit["id"]
+            if (identity in waiting or debit.get("source_category") != "logistics"
+                    or debit["amount_cents"] >= 0 or debit.get("kind") != "unclassified"):
+                raise ValueError("跨月运费原付款不符")
+            waiting[identity] = dict(id=identity, month=debit["date"][:7], category="物流",
+                cash_event_id=debit["id"], paid_evidence=True, pending_cents=0,
+                transaction_no=debit["transaction_no"], name="跨月运费账单",
+                treatment="已核付款账期，逐单分配待核，付款月不增加费用")
         offset = debit.get("material_offset")
         if offset:
             identity = 'material-offset:' + debit['id']
@@ -341,11 +351,21 @@ def build_rows(calc,result,snapshot=None):
             seen.add(ident)
             clearing.append({**base({'id':'principal-proof:'+ident,'month':event['date'][:7]}),
                 '内容/订单':'本金收回 '+ident, '原流水关联':eid, '账单核销分':value, '付款分':0})
+    freight_refs = {eid for eid,event in events.items() if event.get("freight_split")}
     unmatched_offsets = {eid for eid,event in events.items() if event.get('material_offset')}
     for line in (snapshot or {}).get('normalized',{}).get('period_expense_candidates',[]):
         eid=line.get('cash_event_id')
         if eid not in refs or line.get('treatment')!='existing_accrual_settlement_not_new_expense':
             continue
+        freight = events[eid].get("freight_split")
+        if freight:
+            if (eid not in freight_refs or freight != line["evidence"] or len(freight) < 2
+                    or len({r["expense_month"] for r in freight}) != len(freight)
+                    or sum(r["amount_cents"] for r in freight) != line["amount_cents"]
+                    or line["amount_cents"] != -events[eid]["amount_cents"]
+                    or any(r.get("basis") != "carrier_statement_total" for r in freight)):
+                raise ValueError("跨月运费核销行不符")
+            freight_refs.remove(eid)
         offset = events[eid].get('material_offset')
         if offset and (eid not in unmatched_offsets or offset['credit_ids'] != [p['source_id'] for p in line['evidence']]
                 or offset.get('credit_cents') != [p['amount_cents'] for p in line['evidence']]
@@ -362,7 +382,9 @@ def build_rows(calc,result,snapshot=None):
                 raise ValueError('账单核销原件不唯一或金额无效')
             seen.add(ident)
             clearing.append({**base({'id':'clearing-proof:'+ident,'month':line['month']}),
-                '内容/订单':ident,'原流水关联':eid,'账单核销分':proof['amount_cents'],'付款分':0})
+                '内容/订单':(proof['expense_month']+' 运费 '+ident if freight else ident),'原流水关联':eid,'账单核销分':proof['amount_cents'],'付款分':0})
+    if freight_refs:
+        raise ValueError("缺少跨月运费原单")
     if unmatched_offsets:
         raise ValueError('缺少工厂材料抵扣明细')
     for row in waiting:

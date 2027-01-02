@@ -628,6 +628,8 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
         if offset and allocation_pending and cleared == amount and not problems:
             shown = '榉木采购抵工厂货款'
             parts.append(f"采购#{offset['purchase_id']}已抵{offset['month']}货款，逐单分摊待核")
+        elif event.get("freight_split") and allocation_pending and cleared == amount and not problems:
+            parts.append("跨月运费已抵账单，逐单分配待核")
         elif allocation_pending:
             parts.append('付款性质已确认，逐单核销待完成')
         if identity in unverified_budgets:
