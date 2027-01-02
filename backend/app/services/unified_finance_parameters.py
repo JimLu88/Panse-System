@@ -15,6 +15,8 @@ KEY = "fin_master_controls_v1"
 COLS = ("规则", "设置", "类型", "处理说明")
 RESULT = "生效值"
 PREVIEW = "总表开关试算利润变化"
+SPLIT_PRINCIPAL = "清算·历史本金按逐单实收抵扣"
+SPLIT_HELP = "同笔混合付款按原表行、订单及唯一足额回款逐单核销。余款继续待核，佣金另核，不新增收入和费用。"
 MATERIAL_OFFSET = "清算·榉木采购已抵工厂货款"
 MATERIAL_HELP = "仅核对同笔支付宝付款、采购和工厂账单抵扣行。逐单分摊另核，保留原成本，不把材料运费或定金当抵扣。"
 RENT_CLEAR = "清算·已确认包含在年租内的付款"
@@ -84,7 +86,7 @@ def item_expression(tid, fields, items, item_fields):
 
 
 def unit_for(name):
-    if name in cost.RULES or name in (MATERIAL_OFFSET, RENT_CLEAR, PHONE_REFUND, BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
+    if name in cost.RULES or name in (SPLIT_PRINCIPAL, MATERIAL_OFFSET, RENT_CLEAR, PHONE_REFUND, BALANCE_PAIR, DELIVERY_REVIEW, PRIOR_SALES, INCOME[0], '小红书暂停实收时按成本暂计', '错挂安装费按完工月预留'):
         return FLAG
     if name.endswith("（元）"):
         return MONEY
@@ -161,6 +163,33 @@ def plan_material_offsets(rows, spec, proof):
                     verified_spec=None)
     candidate = {**spec, "shape": shape(rows), "material_offset_documents": proof}
     material_scope({r["规则"]:r for r in rows}, candidate)
+    return dict(append=None, verified_spec=candidate)
+
+
+def historical_split_scope(rows, spec):
+    rule = rows.get(SPLIT_PRINCIPAL)
+    if rule is None and "historical_split_documents" not in spec:
+        return {}
+    if not rule or rule.get("处理说明") != SPLIT_HELP:
+        raise ValueError("缺历史本金分行核销开关或说明不符")
+    digest, keys = _receipt_keys(spec.get("historical_split_documents"), "历史本金分行核销")
+    return dict(historical_split_digest=digest, historical_split_keys=keys if check(rule) else [])
+
+
+def plan_historical_splits(rows, spec, proof):
+    """Append once. A missing or stale formula result must not activate the rule."""
+    old = [r for r in rows if r["规则"] != SPLIT_PRINCIPAL]
+    if (not old or "historical_split_documents" in spec or shape(old) != spec["shape"]
+            or len({r["规则"] for r in rows}) != len(rows)):
+        raise ValueError("历史本金分行核销原参数范围不符")
+    for row in rows:
+        check(row)
+    _receipt_keys(proof, "历史本金分行核销")
+    if len(old) == len(rows):
+        return dict(append={"规则": SPLIT_PRINCIPAL, "设置": "启用", "类型": FLAG, "处理说明": SPLIT_HELP},
+                    verified_spec=None)
+    candidate = {**spec, "shape": shape(rows), "historical_split_documents": proof}
+    historical_split_scope({r["规则"]:r for r in rows}, candidate)
     return dict(append=None, verified_spec=candidate)
 
 
@@ -534,6 +563,7 @@ def parse(rows, items, spec):
     if SLAB_PAYEES in words:
         scope.update(slab_scope(spec))
         scope["slab_payees"] = words[SLAB_PAYEES]
+    scope.update(historical_split_scope(by_name, spec))
     scope.update(material_scope(by_name, spec))
     scope.update(rent_scope(by_name, spec))
     scope.update(phone_refund_scope(by_name, spec))
@@ -542,6 +572,8 @@ def parse(rows, items, spec):
     scope.update(coupon_history(by_name, spec, window))
     scope.update(prior_sales_scope(by_name, spec))
     version_rows = sorted((k, r["设置"], live[k]) for k, r in by_name.items())
+    if "historical_split_digest" in scope:
+        version_rows.append(("historical_split_digest", scope["historical_split_digest"], 1))
     if "material_offset_digest" in scope:
         version_rows.append(("material_offset_digest", scope["material_offset_digest"], 1))
     if "rent_receipt_digest" in scope:

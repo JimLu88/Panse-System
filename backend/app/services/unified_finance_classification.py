@@ -512,14 +512,16 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             evidence.append(rid)
         principal = event.get('principal_receipts')
         if principal:
+            returned = sum(r['amount_cents'] for r in principal if type(r['amount_cents']) is int)
+            partial = event.get('partial_principal') is True
             if (accounted or noncost or problems or candidates[identity] or paired
                     or event.get('source_category') != 'refill_compensation'
                     or len({r['source_id'] for r in principal}) != len(principal)
                     or any(type(r['amount_cents']) is not int or r['amount_cents'] <= 0 for r in principal)
-                    or sum(r['amount_cents'] for r in principal) != amount):
+                    or not (0 < returned < amount if partial else returned == amount)):
                 problems.append('历史本金与已用款项或原收款不一致')
             else:
-                noncost = amount
+                noncost = returned
                 evidence.extend(r['source_id'] for r in principal)
         if not accounted and not problems and (event.get('kind') == 'internal_transfer' or rule['route'] == 'balance'):
             noncost = amount
@@ -552,6 +554,9 @@ def outflow_audit(normalized, result, *, settlement_links=None, unposted=()):
             if pair.get("unused_auto_copy"):
                 parts.append(f"自动售后#{pair['unused_auto_copy']}无销售单，不另扣赔付")
             parts.append("原表第%d、%d行同笔进出，仅核对现金净额，不抵订单费用" % tuple(pair["rows"]))
+        if principal and noncost and pending and partial:
+            shown = '历史本金部分收回'
+            parts.append('已按逐单实收核销，余款待核，不计收入或成本')
         if principal and noncost and not problems:
             shown = '历史本金已收回'
             parts.append('逐单收款与本金付款一致，佣金单独核销')

@@ -95,6 +95,18 @@ def attach(result, snapshot):
             'pending_cents':amount, 'profit_added_cents':0, 'needs_review':True,
             'treatment':'原预估继续扣；本付款/账单不再加成本，核实后只替换同单同项',
             'rule_version':VERSION})
+    for event in events.values():
+        if not event.get('partial_principal'):
+            continue
+        remaining = -event['amount_cents'] - sum(r['amount_cents'] for r in event['principal_receipts'])
+        identity = 'historical-clearing:' + event['id']
+        if not 0 < remaining < -event['amount_cents'] or identity in seen:
+            raise ValueError('历史本金部分核销余款不符')
+        pending.append(dict(id=identity, month=event['date'][:7], category='历史本金',
+            cash_event_id=event['id'], date=event['date'], name='历史本金部分收回',
+            transaction_no=event['transaction_no'], paid_evidence=True, pending_cents=remaining,
+            amount_cents=-event['amount_cents'], profit_added_cents=0, needs_review=True,
+            treatment='只核对未收回部分，历史本金不计销售或费用', rule_version=VERSION))
     groups = defaultdict(list)
     pending_groups = defaultdict(list)
     for span in result['formula_rows']:
@@ -261,6 +273,13 @@ def _clearing_rows(result):
         claims.add(parent)
         for item, label in ((principal,'历史本金'), (debit,'历史佣金')):
             identity = 'historical-clearing:' + item['id']
+            if item is principal and principal.get('partial_principal'):
+                row = waiting.get(identity, {})
+                remainder = -item['amount_cents'] - sum(v['amount_cents'] for v in lines)
+                if (not 0 < remainder < -item['amount_cents'] or row.get('pending_cents') != remainder
+                        or row.get('cash_event_id') != parent or not row.get('paid_evidence')):
+                    raise ValueError('历史核销余款与原收款不符')
+                continue
             if identity in waiting:
                 raise ValueError('历史核销重复')
             waiting[identity] = dict(id=identity, month=item['date'][:7], category=label,

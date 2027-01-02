@@ -261,6 +261,10 @@ def snapshot_from_session(db) -> dict:
         if tables.get('wanshifu_orders'):
             from app.services.unified_finance_settlement_evidence import snapshot_installation_reviews
             installation_evidence = snapshot_installation_reviews(db, tables)
+        split_evidence = {}
+        if "data_exceptions" in available and "supplier_bill_payments" in available and tables.get("refill_records"):
+            from app.services.unified_finance_historical_expenses import capture_split_reviews
+            split_evidence = capture_split_reviews(db)
         material_evidence = []
         if "data_exceptions" in available:
             from app.services.unified_finance_settlement_evidence import capture_material_reviews
@@ -292,6 +296,8 @@ def snapshot_from_session(db) -> dict:
     if any(posted_scope(r) for r in tables.get("account_balances", [])):
         out_raw["promotion_statement_evidence"] = capture(
             tables.get("imported_files", []), tables.get("promotion_flows", []))
+    if split_evidence:
+        out_raw["verified_historical_splits"] = split_evidence
     if material_evidence:
         out_raw["verified_material_offsets"] = material_evidence
     if rent_evidence:
@@ -380,7 +386,7 @@ class _Normalizer:
             required = {cost_policy.KEY, *cost_policy.PRICE_KEYS, *cost_policy.FEE_DEFAULTS, *income_policy.KEYS}
             if any(self.settings.get(k) in (None, '') for k in required):
                 raise ValueError('参数总表不完整，禁止回退默认值')
-            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys', 'balance_pair_keys', 'rent_receipt_keys', 'material_offset_keys')}
+            self.n['master_controls'] = {k: copy.deepcopy(v) for k, v in self.master.items() if k not in ('coupon_history', 'prior_sales', 'slab_payment_keys', 'delivery_payment_keys', 'balance_pair_keys', 'rent_receipt_keys', 'material_offset_keys', 'historical_split_keys')}
         self.rule_params = load_rule_parameters(self.settings)
         self.n["order_rule_parameters"] = copy.deepcopy(self.rule_params)
         self._beech_stats = {"count": 0, "total_cents": 0, "our_cents": 0, "factory_cents": 0}
@@ -3325,6 +3331,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         source_identity["verified_rent_evidence"] = raw["verified_rent_evidence"]
     if raw.get("verified_material_offsets"):
         source_identity["verified_material_offsets"] = raw["verified_material_offsets"]
+    if raw.get("verified_historical_splits"):
+        source_identity["verified_historical_splits"] = raw["verified_historical_splits"]
     if monthly_bill_evidence:
         source_identity['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     if status_evidence:
@@ -3345,6 +3353,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         fin_id["verified_rent_evidence"] = raw["verified_rent_evidence"]
     if raw.get("verified_material_offsets"):
         fin_id["verified_material_offsets"] = raw["verified_material_offsets"]
+    if raw.get("verified_historical_splits"):
+        fin_id["verified_historical_splits"] = raw["verified_historical_splits"]
     if monthly_bill_evidence:
         fin_id['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     financial_fingerprint = _digest(fin_id)
@@ -3375,6 +3385,8 @@ def build_snapshot(db=None, *, snapshot_path=None, supplements_path=None,
         result["verified_rent_evidence"] = raw["verified_rent_evidence"]
     if raw.get("verified_material_offsets"):
         result["verified_material_offsets"] = raw["verified_material_offsets"]
+    if raw.get("verified_historical_splits"):
+        result["verified_historical_splits"] = raw["verified_historical_splits"]
     if monthly_bill_evidence:
         result['supplier_monthly_bill_evidence'] = monthly_bill_evidence
     if status_evidence:

@@ -93,6 +93,65 @@ def historical_cash_key(row):
         'counterparty', 'remark', 'related_order_no')])
 
 
+def capture_split_reviews(db):
+    """Freeze only non-posting provenance. An edited/reopened review invalidates its proof."""
+    from sqlalchemy import select
+    from app.models.exception import DataException
+    from app.models.supplier_bill import SupplierBillPayment
+    from app.services.unified_finance_hash import canonical_digest
+    records = db.scalars(select(DataException).where(
+        DataException.source_table == 'alipay_flows', DataException.exception_type == 'finance_flow_review',
+        DataException.resolved_by == '05_principal_evidence_1230', DataException.status == 'resolved',
+        DataException.resolved_at.is_not(None))).all()
+    if not records:
+        return {}
+    used = set(db.scalars(select(SupplierBillPayment.flow_id)))
+    counts = Counter(x.source_pk for x in records)
+    result = {}
+    for row in records:
+        g = row.context.get('principal_evidence_v1') if isinstance(row.context, dict) else None
+        if (not isinstance(g, dict) or counts[row.source_pk] != 1 or str(g.get('id')) != row.source_pk
+                or g.get('scope') != 'principal_purpose_only' or g.get('financial_posting') is not False
+                or g.get('id') in used or g.get('commission_flow') in used):
+            continue
+        result[row.source_pk] = dict(review=canonical_digest(g), rows=canonical_digest(g.get('detail_rows')),
+            source=g.get('source_sha256'), file=g.get('source_file_id'), day=g.get('day'),
+            fee=g.get('commission_flow'), cents=g.get('principal_cents'))
+    return result
+
+
+def _split_members(n, proof, linked, fee_no):
+    """All allocation rows must still exist, even if only some receipts can be cleared."""
+    from app.services.unified_finance_hash import canonical_digest
+    from app.services.unified_finance_pricing import iso_day
+    members = proof['members']
+    review = n.source.get('verified_historical_splits', {}).get(str(proof['principal']['flow_id']))
+    expected = dict(review=proof['review'], rows=canonical_digest([m[:4] for m in members]),
+                    source=proof['source_sha256'], file=proof['source_file_id'], day=proof['day'],
+                    fee=proof['fee']['flow_id'], cents=proof['principal']['paid_cents'])
+    files = [r for r in n.tables.get('imported_files', []) if r['id'] == expected['file']]
+    if (review != expected or len(files) != 1 or files[0].get('file_hash') != expected['source']
+            or not re.fullmatch('[0-9a-f]{64}', expected['source'])
+            or len(members) != len(linked) or not linked):
+        return
+    by_id = {r['id']: r for r in linked}
+    if len(by_id) != len(members) or set(by_id) != {m[0] for m in members}:
+        return
+    for rid, line, gross, fee, no in members:
+        row = by_id[rid]
+        if (any(type(v) is not int for v in (rid, line, gross, fee)) or line < 1 or gross < 0 or fee <= 0
+                or not no or row.get('order_no') != no or row.get('alipay_flow_no') != fee_no
+                or amount(row.get('order_amount')) != gross or amount(row.get('commission')) != fee
+                or iso_day(row.get('refill_date')) != proof['day']):
+            return
+    if (sum(m[2] for m in members) != expected['cents']
+            or sum(m[3] for m in members) != proof['fee']['paid_cents']
+            or not all(line['record_id'] in by_id and by_id[line['record_id']]['order_no'] == line['order_no']
+                       for line in proof['lines'])):
+        return
+    return linked
+
+
 def _reviewed_groups(n):
     """Two original debits, explicit membership and one settled receipt per order.
 
@@ -103,11 +162,19 @@ def _reviewed_groups(n):
     from app.services.unified_finance_pricing import iso_day
     packet = n.source.get('cash_direction_evidence') or {}
     checks = packet.get('historical_groups', [])
-    if not checks:
+    keys = set((n.master or {}).get('historical_split_keys', []))
+    splits = [p for p in packet.get('historical_splits', []) if canonical_digest(p) in keys]
+    if not checks and not splits:
         return
-    if packet.get('historical_digest') != canonical_digest(checks):
+    if checks and packet.get('historical_digest') != canonical_digest(checks):
         raise ValueError('historical_group_digest')
-    for keys in ([p[role]['flow_id'] for p in checks for role in ('principal','fee')],
+    full = checks
+    checks = full + splits
+    members = [m for p in splits for m in p['members']]
+    for keys in ([m[0] for m in members] + [v['record_id'] for p in full for v in p['lines']],
+                 [m[4] for m in members] + [v['order_no'] for p in full for v in p['lines']],
+                 [(p['source_sha256'], m[1]) for p in splits for m in p['members']],
+                 [p[role]['flow_id'] for p in checks for role in ('principal','fee')],
                  [(p['document_sha256'], p[role]['source_line']) for p in checks for role in ('principal','fee')],
                  *([line[field] for p in checks for line in p['lines']]
                    for field in ('record_id','order_no','receipt_id','pay_no'))):
@@ -195,7 +262,8 @@ def _reviewed_groups(n):
             return
         return record
 
-    for proof in checks:
+    for pos, proof in enumerate(checks):
+        partial = pos >= len(full)
         sha = proof['document_sha256']
         if (not re.fullmatch('[a-f0-9]{64}', sha)
                 or packet.get('documents',{}).get(sha,{}).get('verified_original') is not True
@@ -226,11 +294,23 @@ def _reviewed_groups(n):
             continue
         lines = proof['lines']
         records = [operands(line, proof['day']) for line in lines]
-        if (not all(records) or sum(line['gross_cents'] for line in lines) != -cash['amount_cents']
-                or sum(line['fee_cents'] for line in lines) != -paid['amount_cents']):
+        if not all(records):
             continue
         fee_no = fee['transaction_no']
         linked = referenced[fee_no]
+        recovered = sum(line['gross_cents'] for line in lines)
+        if partial:
+            if (not 0 < recovered < -cash['amount_cents'] or pending
+                    or debit.get('reconciliation_type') != 'refill_compensation'
+                    or fee.get('reconciliation_type') != 'refill_transfer'
+                    or any(r.get('kind') == 'internal_transfer' for r in (cash, paid))):
+                continue
+            records = _split_members(n, proof, linked, fee_no)
+            if not records:
+                continue
+        elif (recovered != -cash['amount_cents']
+              or sum(line['fee_cents'] for line in lines) != -paid['amount_cents']):
+            continue
         components = {f"historical-expense:{r['id']}:commission": amount(r['commission']) for r in records}
         allocations = [a for a in n.n['allocations'] if a['component_id'] in components
                        or a['payment_id'] == 'payment:'+paid['id']]
@@ -258,6 +338,8 @@ def _reviewed_groups(n):
         if pending:
             n.n['period_expense_candidates'].remove(pending[0])
             n.n['gaps'] = [r for r in n.n['gaps'] if r.get('id') != 'expense_allocation_required:'+paid['id']]
+        if partial:
+            cash['partial_principal'] = True
         paid['principal_payment_id'] = cash['id']
         cash.update(kind='unclassified', source_category='refill_compensation',
                     historical_expense_original_category=debit['reconciliation_type'],
