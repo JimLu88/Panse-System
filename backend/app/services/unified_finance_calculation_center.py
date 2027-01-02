@@ -163,6 +163,8 @@ def install_inputs(calc):
         calc.ensure_input_field(key,field('原流水关联'))
     calc.ensure_input_field('foundation_25',field('退款流水关联'))
     calc.ensure_input_field('foundation_25',field('同笔入账关联'))
+    for key in ('calculation_01','calculation_16','foundation_25'):
+        calc.ensure_input_field(key,field('年租核销组'))
     calc.ensure_input_field('foundation_12',field('账单核销分',2,formatter='0'))
     for name in ('分类组',):
         calc.ensure_input_field('calculation_01',field(name))
@@ -182,9 +184,17 @@ def install_formulas(calc):
     paired=calc.filtered('calculation_16','流入分',dest,[('批次','批次'),('流水编号','同笔入账关联')])
     used=calc.filtered('foundation_12','付款分',dest,join)
     settled=calc.filtered('foundation_12','账单核销分',dest,join)
+    group=calc.ref(dest,'年租核销组')
+    by_rent=[('批次','批次'),('年租核销组','年租核销组')]
+    rent_total=calc.filtered('calculation_01','核算分',dest,by_rent)
+    rent_months=calc.filtered('calculation_01','金额已知',dest,by_rent)
+    rent_paid=calc.filtered('calculation_16','流出分',dest,by_rent)
+    own=calc.filtered('calculation_16','流出分',dest,by_rent+[('流水编号','原流水关联')])
+    rent=calc.formula(dest,'年租抵扣分',
+        f'IF({group}="",0,IF(AND({rent_months}=12,{rent_paid}<={rent_total},{own}>0),{own},-1))')
     # An unsupported negative remainder must fail comparison, never clamp it to zero.
     calc.formula(dest,'复核余款分',f'IF({calc.ref(dest,"原流水关联")}="",'
-                 f'{calc.ref(dest,"待核金额分")},{cash}-{used}-{settled}'
+                 f'{calc.ref(dest,"待核金额分")},{cash}-{used}-{settled}-{rent}'
                  f'-IF({calc.ref(dest,"退款流水关联")}="",0,{returned})'
                  f'-IF({calc.ref(dest,"同笔入账关联")}="",0,IF(AND({cash}>0,{paired}>0),{paired},-1)))')
     pending=calc.formula(key,'待核销分',calc.filtered('foundation_25','复核余款分',key,matches))
@@ -207,6 +217,16 @@ def _clearing_rows(result):
         raise ValueError('重复待核款项')
     claims = set()
     for debit in events.values():
+        rent = debit.get("annual_rent_id")
+        if rent:
+            identity = "annual-rent:" + debit["id"]
+            if (identity in waiting or debit["amount_cents"] >= 0 or debit.get("source_category") != "rent"
+                    or debit.get("kind") != "unclassified" or not rent.startswith("fixed:"+debit["date"][:4]+":")):
+                raise ValueError("年租付款核销凭据不符")
+            waiting[identity] = dict(id=identity, month=debit["date"][:7], category="房租",
+                cash_event_id=debit["id"], annual_rent_id=rent, paid_evidence=True, pending_cents=0,
+                transaction_no=debit["transaction_no"], name="年租内付款",
+                treatment="全年房租已逐月计入，付款只核销，不新增成本")
         pair = debit.get("balance_pair")
         if pair:
             rid = pair["receipt_id"]
@@ -268,6 +288,9 @@ def build_rows(calc,result,snapshot=None):
     def base(row):
         return calc.base_row(row)
     spans=[{'记录编号':f'{calc.batch}:{s["id"]}','分类组':_display_category(category(s['category']))} for s in result['formula_rows']]
+    rent_ids={r["annual_rent_id"] for r in result.get("formula_inputs",{}).get("cash_events",[]) if r.get("annual_rent_id")}
+    for span,row in zip(result['formula_rows'],spans):
+        row['年租核销组']=span['fixed_source_id'] if span.get('fixed_source_id') in rent_ids else ''
     pending=[]; clearing=[]
     inputs=result.get('formula_inputs',{})
     events={r['id']:r for r in inputs.get('cash_events',[])}
@@ -304,6 +327,7 @@ def build_rows(calc,result,snapshot=None):
         eid=row.get('cash_event_id') if row.get('paid_evidence') else None
         original=-events[eid]['amount_cents'] if eid else row.get('amount_cents')
         pending.append({**base(row),'内容/订单':row['name'],'分类组':_display_category(row['category']),
+            '年租核销组':row.get('annual_rent_id',''),
             '退款流水关联':row.get('refund_event_id',''),'同笔入账关联':row.get('paired_id',''),
             '原流水关联':eid or '', '待核金额分':original if type(original) is int else 0,
             '金额已知':int(type(row['pending_cents']) is int),'原流水号':row.get('transaction_no') or '',
@@ -317,12 +341,15 @@ def build_rows(calc,result,snapshot=None):
     return {'calculation_01':spans,'foundation_25':pending,'calculation_10':summary,'foundation_12':clearing}
 
 def expected_values(calc,result):
+    rent_amounts={row['id']:-row['amount_cents'] for row in result.get('formula_inputs',{}).get('cash_events',[])
+                  if row.get('annual_rent_id')}
     mapping={'原预估分':'estimate_cents','实际费用分':'actual_cents','替换预估分':'replaced_estimate_cents',
         '应扣费用分':'cost_cents','待核销分':'pending_cents','风险上限分':'exposure_cents'}
     mapping.update({name:mapping[source] for name,source in DISPLAY_COLUMNS.items()})
     return {'calculation_10':{f'{calc.batch}:{r["id"]}':{name:r[source] for name,source in mapping.items()}
             for r in result['datasets'].get('category_months',[])},
-            'foundation_25':{f'{calc.batch}:{r["id"]}':{'待核金额':r['pending_cents'],'复核余款分':r['pending_cents']}
+            'foundation_25':{f'{calc.batch}:{r["id"]}':{'待核金额':r['pending_cents'],'复核余款分':r['pending_cents'],
+                '年租抵扣分':rent_amounts.get(r.get('cash_event_id'),0)}
             for r in _clearing_rows(result)}}
 
 def formula_register(calc):

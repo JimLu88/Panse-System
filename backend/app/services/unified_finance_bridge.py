@@ -249,6 +249,7 @@ def inputs(calc,result,snapshot=None):
                     "期初分":item["opening_cents"],"期末分":item["closing_cents"],"可比":int(item["net_cents"] is not None)})
         intervals.append(row)
     ledger=[]
+    rent={r['id']:r['annual_rent_id'] for r in result.get('formula_inputs',{}).get('cash_events',[]) if r.get('annual_rent_id')}
     basis={r["id"]:r.get("direction_basis") or {} for r in ds.get("cash_events",[])}
     for e in ds.get("cash_ledger",ds.get("cash_events",[])):
         proof=basis.get(e["id"],{})
@@ -258,6 +259,7 @@ def inputs(calc,result,snapshot=None):
                   "还款" if proof.get("source_category") == "credit_repayment" else "原账单")
         row=calc.base_row(dict(id=e["id"],month=e["date"][:7]))
         row.update({"内容/订单":e["id"], "日期":e["date"],"账户":e["account_id"],
+                    "年租核销组":rent.get(e["id"],""),
                     "流水编号":e["id"],"收支类型":"内部划转" if e.get("kind")=="internal_transfer" else "其他流水",
                     "原件状态":e.get("statement_status",""),"资金状态":e.get("fund",""),"收支方向":e.get("direction",""),
                     "原件依据":source,"前笔余额分":proof.get("opening_cents",0),"本笔余额分":proof.get("closing_cents",0),

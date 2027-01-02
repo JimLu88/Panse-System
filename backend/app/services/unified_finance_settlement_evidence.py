@@ -914,6 +914,124 @@ def confirmed_service_payment(tables, order, category, actual, cutoff):
             'coverage':'confirmed_service_total_equals_saved_actual_and_unique_order_payment'}
 
 
+def capture_rent_reviews(db, flows):
+    """Read only structured, resolved rent confirmations within the source transaction."""
+    from sqlalchemy import select
+    from app.models.exception import DataException
+    ids = {str(r["id"]) for r in flows if r.get("reconciliation_type") == "rent"}
+    entries = []
+    for row in db.scalars(select(DataException).where(
+            DataException.source_table == "alipay_flows", DataException.source_pk.in_(ids),
+            DataException.exception_type == "finance_flow_review").order_by(DataException.id)):
+        ctx = row.context if isinstance(row.context, dict) else {}
+        receipt = ctx.get("confirmed_rent") or {}
+        phone = ctx.get("phone_statement_20261203") or {}
+        if (row.status != "resolved" or not row.resolved_at or not isinstance(receipt, dict)
+                or not isinstance(phone, dict) or not isinstance(receipt.get("proof"), dict)):
+            continue
+        p = receipt["proof"]
+        if (str(p.get("fid")) != row.source_pk or p.get("eid") != row.id
+                or phone.get("flow_id") != p["fid"] or phone.get("phone_status") != "交易成功"
+                or phone.get("phone_direction") != "支出" or not phone.get("transaction_no")
+                or phone["transaction_no"] != ctx.get("transaction_no") or receipt.get("cash_posted") is not False
+                or type(p.get("amt")) is not int or p["amt"] <= 0 or cents(phone.get("amount")) != -p["amt"]):
+            continue
+        entries.append(dict(flow_id=p["fid"], alert_id=row.id, amount=p["amt"], scope=p.get("payment_scope"),
+            confirmed=p.get("user_confirmed"), annual_rule=p.get("annual_rule"), annual_cents=p.get("annual_cents"),
+            document=phone.get("source_sha256"), line=phone.get("csv_line_end"), original=p.get("source"),
+            statement=phone.get("row_sha256"), transaction=hashlib.sha256(phone["transaction_no"].encode()).hexdigest()))
+    return entries
+
+
+def rent_receipt_key(row, receipt):
+    from app.services.unified_finance_cash_direction import transfer_source_digest
+    from app.services.unified_finance_hash import canonical_digest
+    return canonical_digest([transfer_source_digest(row), receipt])
+
+
+def clear_annual_rent(n):
+    """A confirmed receipt settles only the whole-year accrual. Never assign a payment month as a lease month."""
+    keys = set((n.master or {}).get("rent_receipt_keys", ()))
+    if not keys:
+        return
+    docs = (n.source.get("cash_direction_evidence") or {}).get("documents", {})
+    flows = n.tables.get("alipay_flows", [])
+    bank = {r["id"]:r for r in flows}
+    proofs = n.source.get("verified_rent_evidence", [])
+    approved = {p["flow_id"]:p for p in proofs}
+    if (len(approved) != len(proofs) or len(bank) != len(flows)
+            or len({p["alert_id"] for p in proofs}) != len(proofs)
+            or len({p["statement"] for p in proofs}) != len(proofs)
+            or len({(p["document"],p["line"]) for p in proofs}) != len(proofs)):
+        return
+    _, refs = _automatic_spend_mirrors(n.tables)
+    numbers = Counter(str(r.get("transaction_no") or "").split("_")[0] for r in flows)
+    refs = set(refs) | {r.get("pay_no") for k in ("order_settlements","prepay_ledgers") for r in n.tables.get(k, [])}
+    occupied = {r.get("flow_id") or r.get("alipay_flow_id")
+                for k in ("supplier_bill_payments","packing_payment_allocations","after_sales_payment_links")
+                for r in n.tables.get(k, [])}
+    used = {r.get("cash_event_id") for r in n.n["payments"]}
+    used.update(v for r in n.n["payments"] for v in r.get("refund_cash_event_ids", []))
+    used.update((r.get("source_basis") or {}).get("payment_cash_id") for r in n.n["components"])
+    groups = defaultdict(list)
+    for fid, proof in approved.items():
+        row = bank.get(fid, {})
+        eid = f"alipay:{fid}"
+        evt = n.cash_by_id.get(eid, {})
+        tx = row.get("transaction_no")
+        day = evt.get("date") or ""
+        if (not evt or not re.fullmatch(r"[0-9]{20,40}", str(tx)) or tx in refs or numbers[tx] != 1
+                or row.get("reconciliation_type") != "rent" or row.get("reconciliation_status") != "open"
+                or row.get("platform_order_no") or row.get("related_order_no") or not row.get("counterparty")
+                or row.get("account") != "主力号" or evt.get("account_id") != "account:主力号"
+                or evt.get("kind") != "unclassified" or evt.get("transaction_no") != tx
+                or evt.get("source_category") != "rent" or evt.get("source_id") != f"alipay_flows:{fid}"
+                or evt.get("amount_cents") != -proof["amount"] or cents(row.get("amount")) != -proof["amount"]
+                or evt.get("direction_basis") or evt.get("transfer_id") or eid in used or fid in occupied
+                or eid in n.budget_cash_ids or day != iso_day(row.get("transaction_time"))
+                or docs.get(proof["document"],{}).get("verified_original") is not True
+                or not all(re.fullmatch(r"[0-9a-f]{64}",str(proof[k])) for k in ("document","original","statement"))
+                or hashlib.sha256(tx.encode()).hexdigest() != proof["transaction"]
+                or not isinstance(proof["scope"],list) or not proof["scope"] or fid not in proof["scope"]
+                or any(type(i) is not int for i in proof["scope"]) or type(proof["line"]) is not int or proof["line"] < 1
+                or not proof["confirmed"] or proof["confirmed"] != iso_day(proof["confirmed"])
+                or rent_receipt_key(row, proof) not in keys):
+            continue
+        if any(cents(r.get("amount")) and cents(r["amount"]) > 0 and r.get("account")==row["account"]
+               and (r.get("counterparty")==row["counterparty"] or tx in str(r.get("remark") or "")) for r in flows):
+            continue
+        candidates = [v for v in n.n["period_expense_candidates"] if v.get("cash_event_id")==eid]
+        gaps = [v for v in n.n["gaps"] if v.get("id")=="expense_allocation_required:"+eid]
+        if (len(candidates) != 1 or len(gaps) != 1 or gaps[0].get("month") != day[:7]
+                or gaps[0].get("code") != "expense_allocation_required" or gaps[0].get("reserve_cents") is not None
+                or candidates[0] != dict(id="cash-cost:"+str(fid), month=day[:7], category="房租",
+                    source_id=evt["source_id"], cash_event_id=eid, amount_cents=proof["amount"],
+                    deduplication_confirmed=False, treatment="existing_cost_reserve_pending_allocation")):
+            continue
+        groups[day[:4]].append((proof, candidates[0], gaps[0]))
+    for year, items in groups.items():
+        fixed = [x for x in n.n["fixed_expenses"] if x["category"] in ("房租","rent")
+                 and x["start_month"] <= year+"-12" and x["end_month"] >= year+"-01"]
+        if len(fixed) != 1:
+            continue
+        annual = fixed[0]
+        group = sorted(p["flow_id"] for p,_,_ in items)
+        if (annual.get("frequency") != "total" or annual.get("source") != "system_settings.fin_fixed_cost_items"
+                or annual["start_month"] != year+"-01" or annual["end_month"] != year+"-12"
+                or annual.get("active_from_month") != annual["start_month"]
+                or annual.get("active_until_month") != annual["end_month"]
+                or annual["amount_cents"] != n.master["rent"]
+                or sum(p["amount"] for p,_,_ in items) > annual["amount_cents"]
+                or any(sorted(p["scope"]) != group or p["annual_rule"] != annual["rule_version"]
+                       or p["annual_cents"] != annual["amount_cents"] for p,_,_ in items)):
+            continue
+        for p,candidate,gap in items:
+            n.cash_by_id[candidate["cash_event_id"]]["annual_rent_id"] = annual["id"]
+            candidate.update(deduplication_confirmed=True, treatment="confirmed_annual_rent",
+                evidence=dict(fixed_id=annual["id"], alert_id=p["alert_id"], document=p["document"], line=p["line"]))
+            n.n["gaps"].remove(gap)
+
+
 def tax_cash_evidence(tables, cash_events, components, verified=None, claimed=()):
     """Sales-tax payments consume the same period's retained tax provision.
 
